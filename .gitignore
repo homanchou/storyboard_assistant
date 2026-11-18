@@ -1,0 +1,14 @@
+node_modules/
+dist/
+.vite/
+.pnpm-store/
+*.tsbuildinfo
+vite.config.js
+vite.config.d.ts
+*.local
+test-results/
+playwright-report/
+release/
+Storyboard Assistant-win32-*/
+Storyboard Assistant-darwin-*/
+testdata/electron-smoke-runtime/

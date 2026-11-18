@@ -1,0 +1,43 @@
+{
+  "name": "storyboard-assistant",
+  "productName": "Storyboard Assistant",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "main": "electron/main.cjs",
+  "scripts": {
+    "dev": "vite --host 127.0.0.1",
+    "dev:web": "vite --host 127.0.0.1 --port 4321 --strictPort",
+    "desktop": "concurrently --kill-others --success first \"pnpm dev:web\" \"pnpm desktop:launch\"",
+    "desktop:launch": "wait-on http-get://127.0.0.1:4321 && cross-env STORYBOARD_DEV_URL=http://127.0.0.1:4321 electron .",
+    "desktop:prod": "pnpm build && electron .",
+    "package:mac:prototype": "pnpm build && electron-packager . \"Storyboard Assistant\" --platform=darwin --arch=arm64 --out=release --overwrite --asar",
+    "package:win:prototype": "pnpm build && electron-packager . \"Storyboard Assistant\" --platform=win32 --arch=x64 --out=release --overwrite --asar",
+    "build": "tsc --noEmit -p tsconfig.app.json && vite build",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "@vitejs/plugin-react": "latest",
+    "vite": "latest",
+    "typescript": "latest",
+    "react": "latest",
+    "react-dom": "latest",
+    "lucide-react": "latest"
+  },
+  "devDependencies": {
+    "@types/react": "latest",
+    "@types/react-dom": "latest",
+    "@electron/packager": "latest",
+    "@testing-library/jest-dom": "latest",
+    "@testing-library/react": "latest",
+    "@testing-library/user-event": "latest",
+    "concurrently": "latest",
+    "cross-env": "latest",
+    "electron": "latest",
+    "jsdom": "latest",
+    "wait-on": "latest",
+    "vitest": "latest"
+  }
+}
