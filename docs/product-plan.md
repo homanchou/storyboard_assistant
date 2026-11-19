@@ -15,19 +15,18 @@ Storyboard Assistant is a local storyboard project manager and AI-assisted mutat
 - Contact sheets are exports of the selected timeline.
 - External files that disappear are marked offline, never silently removed.
 
-### Folder-backed projects
+### Workspace-backed projects
 
-The artist chooses a normal project folder. Storyboard Assistant stores generated artwork in visible subfolders and keeps relative pointers so the project can move as a unit.
+The artist chooses one projects directory during setup and can change it in Settings. Storyboard Assistant creates self-contained project folders beneath it. Imported files are copied into the active project, leaving the originals untouched.
 
 ```text
-Project/
-  Artwork/
-  References/
-Storyboard Assistant/
+Projects Directory/
+  Film Project/
+    project.json
+    Artwork/
+    References/
     Generated/
-    Previews/
     Contact Sheets/
-    project.json          # prototype; migrate to SQLite/WASM when needed
 ```
 
 Storyboard Assistant must not overwrite, rename, move, or delete artist-owned PSD files. Generated images are written as new files. Writing PSD files is out of scope initially; generated PNGs can be opened in Photoshop and saved as PSDs by the artist.
@@ -38,6 +37,8 @@ References are labeled project entities, not anonymous attachments. Initial refe
 
 ### Desktop and distribution
 
+- Treat React in the browser plus a local Node service as the primary iteration and automated-test environment.
+- Treat Electron as a thin packaging and native-capability adapter, not as the owner of product behavior.
 - Develop and test on Windows first.
 - Package the React interface in an Electron desktop shell.
 - Keep the implementation cross-packageable by preferring TypeScript, pure-JavaScript libraries, WebAssembly, Electron built-ins, and target-platform prebuilt binaries. Avoid native Node add-ons that require compilation on the target platform.
@@ -55,14 +56,14 @@ The private prototype uses a stable Electron shell plus dynamically downloadable
 - The update manifest declares bundle version, minimum shell version, download URL, digest, and signature.
 - Electron-runtime changes, native dependencies, entitlements, and shell API changes require a manual shell update during the unsigned prototype phase.
 
-## Next vertical slice: persistent desktop project
+## Current vertical slice: persistent local project
 
 The next slice turns the current ephemeral workflow mockup into a local project that survives restarts and interoperates with Photoshop.
 
 ### Test journey
 
-1. Launch Storyboard Assistant as an Electron app on Windows.
-2. Create or open a project folder.
+1. Run the local Node service and React UI with `pnpm dev`.
+2. Choose a projects directory once, then create or open a project in the app launcher.
 3. Add an existing PNG, JPEG, or PSD from the project folder.
 4. See the asset in a persistent library; PSDs receive a cached flattened preview when possible.
 5. Label reference images with type, name, aliases, and description.
@@ -72,7 +73,7 @@ The next slice turns the current ephemeral workflow mockup into a local project 
 9. Add any candidate to the timeline without losing the other candidates.
 10. Add or remove manual and generated artwork from the timeline, reorder it, and export a contact sheet.
 11. Restart Storyboard Assistant and confirm that the library, history, references, and timeline are unchanged.
-12. Save a new image into the watched project folder and confirm that Storyboard Assistant offers it in an inbox without modifying it.
+12. Open the project folder in Explorer/Finder when raw file access is needed.
 
 ### Explicit non-goals for this slice
 

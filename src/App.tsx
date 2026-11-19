@@ -24,6 +24,7 @@ import {
   Redo2,
   RefreshCw,
   RotateCcw,
+  Settings2,
   Sparkles,
   Trash2,
   Undo2,
@@ -33,7 +34,8 @@ import {
 import { DrawingCanvas } from './components/DrawingCanvas'
 import { demoCharacter, demoFrame } from './lib/demo'
 import { createProofVariants } from './lib/generator'
-import type { DesktopProject } from './desktop'
+import { createLocalServiceClient } from './lib/local-service'
+import type { DesktopAppState, DesktopProject } from './desktop'
 import type { Frame, Reference, Stroke, Tool, Variant } from './types'
 
 const initialFrame: Frame = {
@@ -72,12 +74,18 @@ export default function App() {
   const [contactOpen, setContactOpen] = useState(false)
   const [notice, setNotice] = useState('')
   const [project, setProject] = useState<DesktopProject | null>(null)
-  const [projectLoading, setProjectLoading] = useState(Boolean(window.storyboardDesktop))
+  const [desktopState, setDesktopState] = useState<DesktopAppState | null>(null)
+  const [projectLoading, setProjectLoading] = useState(true)
+  const [launcherOpen, setLauncherOpen] = useState(false)
+  const [settingsOpen, setSettingsOpen] = useState(false)
+  const [newProjectTitle, setNewProjectTitle] = useState('')
+  const [projectError, setProjectError] = useState('')
+  const [workspacePath, setWorkspacePath] = useState('')
   const frameInput = useRef<HTMLInputElement>(null)
   const refInput = useRef<HTMLInputElement>(null)
   const projectReady = useRef(false)
 
-  const desktop = window.storyboardDesktop
+  const desktop = useMemo(() => window.storyboardDesktop ?? createLocalServiceClient(), [])
 
   const activeFrame = frames.find((frame) => frame.id === activeId) ?? frames[0]
   const activeIndex = frames.findIndex((frame) => frame.id === activeId)
@@ -85,9 +93,16 @@ export default function App() {
   useEffect(() => {
     if (!desktop) return
     let mounted = true
-    desktop.getCurrentProject().then((snapshot) => {
+    desktop.getAppState().then((state) => {
       if (!mounted) return
-      if (snapshot) hydrateProject(snapshot)
+      setDesktopState(state)
+      setWorkspacePath(state.settings.workspaceRoot || state.settings.suggestedWorkspaceRoot || '')
+      if (state.currentProject) hydrateProject(state.currentProject)
+      else if (state.settings.workspaceRoot) setLauncherOpen(true)
+      setProjectLoading(false)
+    }).catch((error) => {
+      if (!mounted) return
+      setProjectError(`Local service unavailable: ${error instanceof Error ? error.message : 'unknown error'}`)
       setProjectLoading(false)
     })
     const unsubscribe = desktop.onProjectChanged(() => {
@@ -140,12 +155,57 @@ export default function App() {
     window.setTimeout(() => { projectReady.current = true }, 0)
   }
 
-  async function chooseProject() {
+  async function syncDesktopState() {
     if (!desktop) return
-    const snapshot = await desktop.chooseProjectFolder()
-    if (!snapshot) return
-    hydrateProject(snapshot)
-    flash(`Opened ${snapshot.metadata.title}`)
+    setDesktopState(await desktop.getAppState())
+  }
+
+  async function chooseWorkspaceRoot() {
+    if (!desktop) return
+    setProjectError('')
+    try {
+      const state = desktop.platform === 'browser'
+        ? await desktop.setWorkspaceRoot(workspacePath)
+        : await desktop.chooseWorkspaceRoot()
+      if (!state) return
+      setDesktopState(state)
+      setWorkspacePath(state.settings.workspaceRoot || state.settings.suggestedWorkspaceRoot || '')
+      if (state.currentProject) hydrateProject(state.currentProject)
+      else setProject(null)
+      setSettingsOpen(false)
+      setLauncherOpen(true)
+    } catch (error) {
+      setProjectError(error instanceof Error ? error.message : 'Could not change the projects directory')
+    }
+  }
+
+  async function createProject() {
+    if (!desktop || !newProjectTitle.trim()) return
+    setProjectError('')
+    try {
+      const snapshot = await desktop.createProject({ title: newProjectTitle.trim() })
+      hydrateProject(snapshot)
+      await syncDesktopState()
+      setNewProjectTitle('')
+      setLauncherOpen(false)
+      flash(`Created ${snapshot.metadata.title}`)
+    } catch (error) {
+      setProjectError(error instanceof Error ? error.message : 'Could not create the project')
+    }
+  }
+
+  async function openProject(rootPath: string) {
+    if (!desktop) return
+    setProjectError('')
+    try {
+      const snapshot = await desktop.openProject(rootPath)
+      hydrateProject(snapshot)
+      await syncDesktopState()
+      setLauncherOpen(false)
+      flash(`Opened ${snapshot.metadata.title}`)
+    } catch (error) {
+      setProjectError(error instanceof Error ? error.message : 'Could not open the project')
+    }
   }
 
   async function refreshProject() {
@@ -187,10 +247,30 @@ export default function App() {
     flash(`${additions.length} reference${additions.length === 1 ? '' : 's'} added`)
   }
 
-  function loadDemo() {
+  async function loadDemo() {
     const demoId = crypto.randomUUID()
-    setFrames([{ ...initialFrame, id: demoId, imageUrl: demoFrame }])
-    setReferences([{ id: crypto.randomUUID(), name: 'Character turnaround', url: demoCharacter }])
+    let frameUrl = demoFrame
+    let framePath: string | undefined
+    let referenceUrl = demoCharacter
+    let referencePath: string | undefined
+    if (desktop && project) {
+      try {
+        const [savedFrame, savedReference] = await Promise.all([
+          desktop.writeImport({ bucket: 'Artwork', filename: 'demo-frame.svg', dataUrl: demoFrame }),
+          desktop.writeImport({ bucket: 'References', filename: 'character-turnaround.svg', dataUrl: demoCharacter }),
+        ])
+        frameUrl = savedFrame.imageUrl
+        framePath = savedFrame.filePath
+        referenceUrl = savedReference.imageUrl
+        referencePath = savedReference.filePath
+        await refreshProject()
+      } catch (error) {
+        flash(`Demo import failed: ${error instanceof Error ? error.message : 'unknown error'}`)
+        return
+      }
+    }
+    setFrames([{ ...initialFrame, id: demoId, imageUrl: frameUrl, filePath: framePath }])
+    setReferences([{ id: crypto.randomUUID(), name: 'Character turnaround', url: referenceUrl, filePath: referencePath }])
     setActiveId(demoId)
     setStrokes([])
     setVariants([])
@@ -256,6 +336,9 @@ export default function App() {
         await refreshProject()
       }
       setVariants(nextVariants)
+    } catch (error) {
+      console.error('Proof generation failed', error)
+      flash(`Proofs failed: ${error instanceof Error ? error.message : 'unknown error'}`)
     } finally {
       setGenerating(false)
     }
@@ -282,8 +365,8 @@ export default function App() {
     flash(`Candidate ${variant.label} added as frame ${child.number}`)
   }
 
-  function nudgeCamera(direction: 'left' | 'right' | 'up' | 'down') {
-    const phrase = { left: 'pan camera left', right: 'pan camera right', up: 'move camera higher', down: 'move camera lower' }[direction]
+  function nudgeComposition(direction: 'left' | 'right' | 'up' | 'down') {
+    const phrase = { left: 'recrop left', right: 'recrop right', up: 'recrop higher', down: 'recrop lower' }[direction]
     setInstruction((current) => current ? `${current}; ${phrase}` : phrase)
   }
 
@@ -335,11 +418,12 @@ export default function App() {
           <span className="brand-mark"><Film size={20} /></span>
           <div><strong>STORYBOARD</strong><small>ASSISTANT</small></div>
         </div>
-        <button className="project-title" onClick={chooseProject} disabled={!desktop}>
-          <span>{project?.metadata.title || (desktop ? 'Choose a project folder' : 'Browser prototype')}</span><ChevronDown size={14} />
+        <button className="project-title" onClick={() => setLauncherOpen(true)} disabled={!desktop}>
+          <span>{project?.metadata.title || (desktop ? 'Choose or create a project' : 'Browser prototype')}</span><ChevronDown size={14} />
         </button>
         <div className="top-actions">
-          <span className="engine-pill"><span className="pulse" /> {desktop ? 'Desktop project' : 'Browser prototype'}</span>
+          <span className="engine-pill"><span className="pulse" /> {desktop.platform === 'browser' ? 'Local Node service' : 'Electron adapter'}</span>
+          {desktop && <button className="icon-button" aria-label="Settings" title="Settings" onClick={() => setSettingsOpen(true)}><Settings2 size={17} /></button>}
           <button className="button ghost" onClick={() => setContactOpen(true)}><Grid2X2 size={16} /> Contact sheet</button>
         </div>
       </header>
@@ -364,7 +448,10 @@ export default function App() {
           <div className="project-files">
             <div className="panel-heading">
               <span><Inbox size={12} /> PROJECT FILES <b>{project.assets.length}</b></span>
-              <button aria-label="Refresh project files" onClick={refreshProject}><RefreshCw size={14} /></button>
+              <div className="panel-heading-actions">
+                <button aria-label="Open project folder" title="Open project folder" onClick={() => desktop.openProjectFolder()}><FolderOpen size={14} /></button>
+                <button aria-label="Refresh project files" title="Refresh project files" onClick={refreshProject}><RefreshCw size={14} /></button>
+              </div>
             </div>
             <div className="asset-list">
               {project.assets.slice(0, 4).map((asset) => (
@@ -413,7 +500,7 @@ export default function App() {
           {!activeFrame?.imageUrl && (
             <div className="import-actions">
               <button className="button primary" onClick={() => frameInput.current?.click()}><ImagePlus size={17} /> Import first frame</button>
-              <button className="button ghost light" onClick={loadDemo}><Play size={16} /> Load demo project</button>
+              <button className="button ghost light" onClick={() => loadDemo()}><Play size={16} /> Load demo project</button>
             </div>
           )}
           <input ref={frameInput} hidden type="file" accept="image/*" onChange={(event) => importFrame(event.target.files?.[0])} />
@@ -433,19 +520,20 @@ export default function App() {
                 if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') generate()
               }}
             />
-            <div className="camera-pad" aria-label="Camera nudges">
-              <button onClick={() => nudgeCamera('up')}><ArrowUp size={15} /></button>
-              <button onClick={() => nudgeCamera('left')}><ArrowLeft size={15} /></button>
+            <div className="camera-pad" aria-label="2D composition nudges" title="Recrops the current drawing; this is not a 3D scene camera">
+              <button onClick={() => nudgeComposition('up')}><ArrowUp size={15} /></button>
+              <button onClick={() => nudgeComposition('left')}><ArrowLeft size={15} /></button>
               <span><Layers3 size={15} /></span>
-              <button onClick={() => nudgeCamera('right')}><ArrowRight size={15} /></button>
-              <button onClick={() => nudgeCamera('down')}><ArrowDown size={15} /></button>
+              <button onClick={() => nudgeComposition('right')}><ArrowRight size={15} /></button>
+              <button onClick={() => nudgeComposition('down')}><ArrowDown size={15} /></button>
             </div>
             <button className="generate-button" onClick={generate} disabled={generating}>
               {generating ? <LoaderCircle className="spin" size={18} /> : <Sparkles size={18} />}
-              {generating ? 'Making proofs' : 'Make 4 proofs'}
+              {generating ? 'Making proofs' : 'Make 4 composition proofs'}
               <kbd>⌘ ↵</kbd>
             </button>
           </div>
+          <div className="proof-scope">Current prototype: 2D crop, scale, contrast, and redline proofs only. Pose and scene changes require the image-model slice.</div>
           {!instruction && !strokes.length && activeFrame?.imageUrl && (
             <div className="prompt-suggestions">
               {examplePrompts.map((prompt) => <button key={prompt} onClick={() => setInstruction(prompt)}>{prompt}</button>)}
@@ -503,15 +591,71 @@ export default function App() {
         </div>
       )}
 
-      {desktop && !projectLoading && !project && (
+      {desktop && !projectLoading && (!desktopState?.settings.workspaceRoot || launcherOpen || !project) && (
         <div className="modal-backdrop project-backdrop">
-          <section className="project-welcome">
-            <span className="welcome-icon"><FolderOpen size={30} /></span>
-            <small>LOCAL DESKTOP WORKSPACE</small>
-            <h1>Open a storyboard project</h1>
-            <p>Choose any folder. Storyboard Assistant will create its own non-destructive workspace alongside your Photoshop files.</p>
-            <button className="button primary" onClick={chooseProject}><FolderOpen size={17} /> Choose project folder</button>
-            <div><HardDrive size={14} /> Artwork stays on this computer</div>
+          {!desktopState?.settings.workspaceRoot ? (
+            <section className="project-welcome">
+              <span className="welcome-icon"><FolderOpen size={30} /></span>
+              <small>ONE-TIME SETUP</small>
+              <h1>Choose a home for your projects</h1>
+              <p>Storyboard Assistant will create one self-contained folder per project here. Imported artwork is copied into the project, so source files stay untouched.</p>
+              {desktop.platform === 'browser' && (
+                <input className="workspace-path-input" value={workspacePath} onChange={(event) => setWorkspacePath(event.target.value)} aria-label="Projects directory" />
+              )}
+              {projectError && <p className="form-error">{projectError}</p>}
+              <button className="button primary" onClick={chooseWorkspaceRoot}><FolderOpen size={17} /> {desktop.platform === 'browser' ? 'Use this directory' : 'Choose projects directory'}</button>
+              <div><HardDrive size={14} /> You can change this later in Settings</div>
+            </section>
+          ) : (
+            <section className="project-launcher">
+              <div className="launcher-head">
+                <div><small>PROJECTS</small><h1>Storyboard Assistant</h1><p title={desktopState.settings.workspaceRoot}>{desktopState.settings.workspaceRoot}</p></div>
+                {project && <button className="icon-button dark" aria-label="Close project launcher" onClick={() => setLauncherOpen(false)}><X size={19} /></button>}
+              </div>
+              <div className="new-project-row">
+                <input
+                  value={newProjectTitle}
+                  onChange={(event) => setNewProjectTitle(event.target.value)}
+                  onKeyDown={(event) => { if (event.key === 'Enter') createProject() }}
+                  placeholder="New project name"
+                  autoFocus
+                />
+                <button className="button primary" disabled={!newProjectTitle.trim()} onClick={createProject}><Plus size={16} /> Create project</button>
+              </div>
+              {projectError && <p className="form-error">{projectError}</p>}
+              <div className="project-list">
+                {desktopState.projects.map((item) => (
+                  <button key={item.projectId} className={project?.rootPath === item.rootPath ? 'current' : ''} onClick={() => openProject(item.rootPath)}>
+                    <span className="project-list-icon"><Film size={18} /></span>
+                    <span><strong>{item.title}</strong><small>Updated {new Date(item.updatedAt).toLocaleString()}</small></span>
+                    {project?.rootPath === item.rootPath && <em>OPEN</em>}
+                  </button>
+                ))}
+                {!desktopState.projects.length && <div className="empty-project-list">No projects yet. Name the first one above.</div>}
+              </div>
+              <div className="launcher-footer">
+                <button className="button" onClick={() => desktop.openWorkspaceFolder()}><FolderOpen size={15} /> Open projects directory</button>
+                <button className="button" onClick={() => setSettingsOpen(true)}><Settings2 size={15} /> Settings</button>
+              </div>
+            </section>
+          )}
+        </div>
+      )}
+
+      {desktop && settingsOpen && desktopState?.settings.workspaceRoot && (
+        <div className="modal-backdrop settings-backdrop" onMouseDown={() => setSettingsOpen(false)}>
+          <section className="settings-modal" onMouseDown={(event) => event.stopPropagation()}>
+            <div className="settings-head">
+              <div><small>SETTINGS</small><h2>Project storage</h2></div>
+              <button className="icon-button dark" aria-label="Close settings" onClick={() => setSettingsOpen(false)}><X size={19} /></button>
+            </div>
+            <label>Projects directory</label>
+            <div className={`path-field ${desktop.platform === 'browser' ? 'editable' : ''}`}><FolderOpen size={17} />{desktop.platform === 'browser' ? <input value={workspacePath} onChange={(event) => setWorkspacePath(event.target.value)} /> : <span>{desktopState.settings.workspaceRoot}</span>}</div>
+            <p>Every project gets its own folder containing <b>project.json</b>, Artwork, References, Generated proofs, and Contact Sheets.</p>
+            <div className="settings-actions">
+              <button className="button" onClick={() => desktop.openWorkspaceFolder()}><FolderOpen size={15} /> Open folder</button>
+              <button className="button primary" onClick={chooseWorkspaceRoot}>{desktop.platform === 'browser' ? 'Save directory' : 'Change directory'}</button>
+            </div>
           </section>
         </div>
       )}

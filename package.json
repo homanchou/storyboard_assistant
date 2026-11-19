@@ -6,8 +6,10 @@
   "type": "module",
   "main": "electron/main.cjs",
   "scripts": {
-    "dev": "vite --host 127.0.0.1",
+    "dev": "concurrently --kill-others --success first \"pnpm service\" \"pnpm dev:browser\"",
+    "dev:browser": "vite --host 127.0.0.1 --port 4317 --strictPort",
     "dev:web": "vite --host 127.0.0.1 --port 4321 --strictPort",
+    "service": "node server/index.mjs",
     "desktop": "concurrently --kill-others --success first \"pnpm dev:web\" \"pnpm desktop:launch\"",
     "desktop:launch": "wait-on http-get://127.0.0.1:4321 && cross-env STORYBOARD_DEV_URL=http://127.0.0.1:4321 electron .",
     "desktop:prod": "pnpm build && electron .",

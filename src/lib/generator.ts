@@ -14,10 +14,10 @@ export function inferCameraIntent(instruction: string): CameraIntent {
 
   if (/push|closer|close[- ]?up|zoom in|tighter/.test(text)) zoom = 1.14
   if (/pull|wider|wide shot|zoom out|more room/.test(text)) zoom = 0.9
-  if (/camera (?:to the )?left|pan left|move left/.test(text)) panX = -0.08
-  if (/camera (?:to the )?right|pan right|move right/.test(text)) panX = 0.08
-  if (/camera (?:up|higher)|tilt up/.test(text)) panY = -0.06
-  if (/camera (?:down|lower)|tilt down/.test(text)) panY = 0.06
+  if (/camera (?:to the )?left|pan left|move left|recrop left/.test(text)) panX = -0.1
+  if (/camera (?:to the )?right|pan right|move right|recrop right/.test(text)) panX = 0.1
+  if (/camera (?:up|higher)|tilt up|recrop higher/.test(text)) panY = -0.08
+  if (/camera (?:down|lower)|tilt down|recrop lower/.test(text)) panY = 0.08
 
   return { zoom, panX, panY }
 }
@@ -26,7 +26,7 @@ function loadImage(src: string): Promise<HTMLImageElement> {
   return new Promise((resolve, reject) => {
     const image = new Image()
     image.onload = () => resolve(image)
-    image.onerror = reject
+    image.onerror = () => reject(new Error('The current frame could not be read. Re-import it and try again.'))
     image.src = src
   })
 }
@@ -61,10 +61,10 @@ export async function createProofVariants(
   const height = 540
   const intent = inferCameraIntent(instruction)
   const recipes = [
-    { label: 'A', description: 'Instruction-forward', zoom: intent.zoom, x: intent.panX, y: intent.panY, contrast: 1 },
-    { label: 'B', description: 'Tighter acting', zoom: intent.zoom * 1.06, x: intent.panX - 0.02, y: intent.panY, contrast: 1.06 },
-    { label: 'C', description: 'More environment', zoom: intent.zoom * 0.92, x: intent.panX + 0.02, y: intent.panY, contrast: 0.96 },
-    { label: 'D', description: 'Graphic alternate', zoom: intent.zoom, x: -intent.panX, y: intent.panY - 0.02, contrast: 1.18 },
+    { label: 'A', description: 'Directed 2D recrop', zoom: intent.zoom, x: intent.panX, y: intent.panY, contrast: 1 },
+    { label: 'B', description: 'Tighter 2D crop', zoom: intent.zoom * 1.1, x: intent.panX - 0.025, y: intent.panY, contrast: 1.06 },
+    { label: 'C', description: 'Wider 2D crop', zoom: intent.zoom * 0.86, x: intent.panX + 0.025, y: intent.panY, contrast: 0.96 },
+    { label: 'D', description: 'Graphic 2D alternate', zoom: intent.zoom * 1.02, x: -intent.panX, y: intent.panY - 0.025, contrast: 1.18 },
   ]
 
   return recipes.map((recipe, index) => {

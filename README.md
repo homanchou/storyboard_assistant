@@ -4,14 +4,14 @@ A local-first proof of concept for a storyboard mutation workflow. Import an art
 
 ## Run it
 
-```powershell
+```bash
 pnpm install
-pnpm desktop
+pnpm dev
 ```
 
-The Electron app opens in its own window. Choose a project folder; Storyboard Assistant creates `Artwork`, `References`, and `Storyboard Assistant` subfolders without modifying existing PSD files.
+Open `http://127.0.0.1:4317`. Vite serves the React UI and a local Node service on port 4318 owns filesystem access. On first run, choose one projects directory; the app creates one self-contained folder per project beneath it.
 
-For browser-only interface development, run `pnpm dev` and open `http://127.0.0.1:4317`.
+Electron is now a packaging adapter rather than the primary development loop. Use `pnpm desktop` only when validating native dialogs, app packaging, or platform behavior.
 
 ## Test it
 
@@ -28,10 +28,11 @@ pnpm build
 - Short natural-language camera intent (push/pull, pan, tilt)
 - Four instant local candidate proofs
 - Reorderable contact sheet and JPG export
-- Electron desktop shell with sandboxed renderer IPC
-- Native project-folder selection and recent-project restore
-- Watched project folder and visible project-file inbox
+- Browser-first React UI backed by a local Node filesystem service
+- One configurable projects directory and an in-app project launcher
+- Self-contained project folders with imported artwork copied into the project
+- Electron shell retained as a sandboxed packaging adapter
 - Persistent frame/reference workspace metadata
 - All generated proof candidates written to timestamped job folders
 
-The candidate generator is intentionally a local proof engine. It applies camera-like transforms so the complete product loop is testable without credentials or waiting on an image API. The boundary lives in `src/lib/generator.ts`; the next slice can replace it with provider adapters while retaining the same `Variant[]` result.
+The candidate generator is intentionally a local 2D composition proof engine. It recrops, scales, adjusts contrast, and includes redlines; it does not change acting or move a 3D camera. The boundary lives in `src/lib/generator.ts`; the next slice can replace it with provider adapters while retaining the same `Variant[]` result.

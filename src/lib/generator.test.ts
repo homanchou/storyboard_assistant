@@ -9,8 +9,16 @@ describe('inferCameraIntent', () => {
   it('recognizes direction and framing together', () => {
     expect(inferCameraIntent('Pan camera right and make it wider')).toEqual({
       zoom: 0.9,
-      panX: 0.08,
+      panX: 0.1,
       panY: 0,
+    })
+  })
+
+  it('recognizes explicit 2D recrop controls', () => {
+    expect(inferCameraIntent('recrop left; recrop higher')).toEqual({
+      zoom: 1,
+      panX: -0.1,
+      panY: -0.08,
     })
   })
 

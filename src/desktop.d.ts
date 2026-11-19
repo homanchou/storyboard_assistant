@@ -13,7 +13,6 @@ export type ProjectAsset = {
 
 export type DesktopProject = {
   rootPath: string
-  internalPath: string
   metadata: {
     schemaVersion: number
     projectId: string
@@ -26,11 +25,27 @@ export type DesktopProject = {
   assets: ProjectAsset[]
 }
 
-declare global {
-  interface Window {
-    storyboardDesktop?: {
+export type DesktopProjectSummary = {
+  rootPath: string
+  projectId: string
+  title: string
+  createdAt: string
+  updatedAt: string
+}
+
+export type DesktopAppState = {
+  settings: { workspaceRoot: string | null; suggestedWorkspaceRoot?: string }
+  projects: DesktopProjectSummary[]
+  currentProject: DesktopProject | null
+}
+
+export type StoryboardDesktopApi = {
       platform: string
-      chooseProjectFolder(): Promise<DesktopProject | null>
+      getAppState(): Promise<DesktopAppState>
+      chooseWorkspaceRoot(): Promise<DesktopAppState | null>
+      setWorkspaceRoot(rootPath: string): Promise<DesktopAppState>
+      createProject(input: { title: string }): Promise<DesktopProject>
+      openProject(rootPath: string): Promise<DesktopProject>
       getCurrentProject(): Promise<DesktopProject | null>
       refreshProject(): Promise<DesktopProject | null>
       saveWorkspace(workspace: { frames: Frame[]; references: Reference[] }): Promise<boolean | null>
@@ -44,8 +59,14 @@ declare global {
         candidates: Variant[]
       }): Promise<{ jobId: string; candidates: Variant[] }>
       showInFolder(relativePath: string): Promise<boolean>
+      openProjectFolder(): Promise<boolean>
+      openWorkspaceFolder(): Promise<boolean>
       onProjectChanged(callback: (payload: { filename: string }) => void): () => void
-    }
+}
+
+declare global {
+  interface Window {
+    storyboardDesktop?: StoryboardDesktopApi
   }
 }
 
