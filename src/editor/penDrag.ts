@@ -5,7 +5,7 @@
  * and sends the same drag events (dragstart, dragenter, dragover, dragleave, drop, dragend) with a DataTransfer of its
  * own, so every drop target works unchanged. A mouse is left to the browser.
  * As with the mouse, the item's picture stays under the pen where it was picked up, and a cursor follows the pen: a
- * grabbing hand, a no-entry sign over places that take no drop, an arrow over places that do (the system hides the
+ * grabbing hand, a no-entry sign over places that take no drop, a closed fist over places that do (let go there; the system hides the
  * pen's own cursor while it drags).
  */
 const THRESHOLD = 6 // px of movement before a press becomes a drag (a tap stays a click)
@@ -41,15 +41,18 @@ export function installPenDrag(): () => void {
     if (s.ghost) s.ghost.style.transform = `translate(${ev.clientX - s.ox}px, ${ev.clientY - s.oy}px)`
     if (s.cursor) s.cursor.style.transform = `translate(${ev.clientX}px, ${ev.clientY}px)`
   }
-  // the cursor: hand (picked up), no-entry (no drop here), arrow (drop here); its hot spot is the pen's point
+  // the cursor: hand (picked up), no-entry (no drop here), fist (let go to drop here); its hot spot is the pen's point
   const ICONS = {
     hand: '<path d="M8 13V5.5a1.5 1.5 0 0 1 3 0V12M11 11.5v-8a1.5 1.5 0 0 1 3 0v8M14 11.5V5a1.5 1.5 0 0 1 3 0v7M17 12V8a1.5 1.5 0 0 1 3 0v6.5' +
       'a7 7 0 0 1-7 7h-1.5a6 6 0 0 1-4.6-2.2L3.6 14.6a1.6 1.6 0 0 1 2.4-2L8 15" fill="#fff" stroke="#000" stroke-width="1.4" stroke-linejoin="round"/>',
     no: '<circle cx="12" cy="12" r="8" fill="#fff" stroke="#000" stroke-width="1.4"/><circle cx="12" cy="12" r="6" fill="none" ' +
       'stroke="#c62828" stroke-width="2.4"/><path d="M7.8 16.2l8.4-8.4" stroke="#c62828" stroke-width="2.4"/>',
-    arrow: '<path d="M3 2l14 11.5-6.2.6 3.7 7.3-2.6 1.3-3.6-7.4L3 19.5z" fill="#fff" stroke="#000" stroke-width="1.3" stroke-linejoin="round"/>',
+    fist: '<path d="M6.5 10.5V9a1.6 1.6 0 0 1 3.2 0v-.6a1.6 1.6 0 0 1 3.2 0v.2a1.6 1.6 0 0 1 3.2 0v.6a1.6 1.6 0 0 1 3.2 0V15' +
+      'a6.5 6.5 0 0 1-6.5 6.5h-1.2a5.5 5.5 0 0 1-4.4-2.2l-1.9-2.6a1.6 1.6 0 0 1 2.4-2.1l.8.9z" fill="#fff" stroke="#000" ' +
+      'stroke-width="1.4" stroke-linejoin="round"/><path d="M9.7 9v2.5M12.9 8.6v2.9M16.1 9.2v2.6" stroke="#000" stroke-width="1.2" ' +
+      'stroke-linecap="round"/>',
   }
-  const HOT: Record<keyof typeof ICONS, [number, number]> = { hand: [-12, -6], no: [-12, -12], arrow: [-3, -2] }
+  const HOT: Record<keyof typeof ICONS, [number, number]> = { hand: [-12, -6], no: [-12, -12], fist: [-12, -10] }
   const cursorEl = () => {
     const c = document.createElement('div')
     c.style.cssText = 'position:fixed;left:0;top:0;width:0;height:0;pointer-events:none;z-index:100001'
@@ -97,7 +100,7 @@ export function installPenDrag(): () => void {
       s.over = el
     }
     s.accepted = !!el && !fire('dragover', el, ev, s.dt)
-    show(s.accepted ? 'arrow' : el === s.src || s.src.contains(el) ? 'hand' : 'no')
+    show(s.accepted ? 'fist' : el === s.src || s.src.contains(el) ? 'hand' : 'no')
   }
   const finish = (ev: PointerEvent, drop: boolean) => {
     const st = s
