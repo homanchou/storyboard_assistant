@@ -1,0 +1,22 @@
+/* Image > Filters… (Filters.tsx) */
+.ed-dialog.flt { width: min(1180px, 96vw); height: min(780px, 92vh); display: flex; flex-direction: column; padding: 14px 16px; }
+.flt-body { flex: 1; min-height: 0; display: grid; grid-template-columns: 260px 1fr; gap: 14px; }
+.flt-side { display: flex; flex-direction: column; gap: 8px; overflow-y: auto; min-height: 0; padding-right: 2px; }
+.flt-side .ed-hint { margin: 0; }
+.flt-list { display: flex; flex-direction: column; border: 1px solid var(--ed-line); border-radius: 4px; overflow: hidden; flex: none; }
+.flt-list button { text-align: left; background: var(--ed-panel-2); border: 0; padding: 6px 9px; font-size: 12px; color: var(--ed-dim); }
+.flt-list button + button { border-top: 1px solid var(--ed-line); }
+.flt-list button:hover { color: var(--ed-text); }
+.flt-list button.on { background: var(--ed-accent-2); color: var(--ed-text); }
+.flt-controls { display: flex; flex-direction: column; gap: 8px; }
+.flt-note { color: var(--ed-text) !important; }
+.flt-btns { display: flex; gap: 6px; flex-wrap: wrap; margin-top: auto; padding-top: 6px; }
+.flt-btns .ed-btn { flex: 1; justify-content: center; }
+.flt-main { display: flex; flex-direction: column; gap: 6px; min-width: 0; min-height: 0; }
+.flt-view { position: relative; flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; border-radius: 4px; cursor: zoom-out; user-select: none;
+  background: repeating-conic-gradient(#3a3a3a 0 25%, #2e2e2e 0 50%) 0 0 / 16px 16px; }
+.flt-view canvas { max-width: 100%; max-height: 100%; object-fit: contain; background: repeating-conic-gradient(#ccc 0 25%, #fff 0 50%) 0 0 / 12px 12px; box-shadow: 0 2px 12px rgba(0, 0, 0, 0.5); }
+.flt-working { position: absolute; top: 8px; right: 8px; color: var(--ed-text); }
+.flt-tag { position: absolute; top: 8px; left: 8px; background: rgba(0, 0, 0, 0.7); color: #fff; font-size: 11px; padding: 2px 6px; border-radius: 3px; }
+.flt-viewbar { display: flex; align-items: center; gap: 14px; flex: none; }
+.flt-viewbar .ed-hint { margin: 0; }

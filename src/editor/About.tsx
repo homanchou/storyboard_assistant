@@ -10,7 +10,7 @@ const STATUS: Record<Status, string> = { ready: 'Ready', partly: 'Partly there',
 
 const AIMS: { aim: string; status: Status; note: string }[] = [
   { aim: 'Less task switching: Photoshop and Bridge in one app', status: 'partly',
-    note: 'Frames, assets, layers, brush, eraser, lasso, move / scale / rotate, undo and a timeline in one window. Not yet: opening PSDs, text, shapes, fill, layer masks, blend modes, or browsing folders outside the project.' },
+    note: 'Frames, assets, layers, brush, eraser, lasso, move / scale / rotate, undo and a timeline in one window. Image > Filters: Gaussian blur, sharpen (unsharp mask), hue / saturation / lightness, desaturate, brightness / contrast and find edges (dark lines on white, or lines only), previewed live and applied to the layer or inside the selection, or copied. Not yet: opening PSDs, text, shapes, fill, layer masks, blend modes, or browsing folders outside the project.' },
   { aim: 'Change the camera angle to find shots for backgrounds', status: 'ready',
     note: 'Image > Simulate camera move: pan, tilt, dolly, truck, pedestal, arc, crane, zoom and dutch on a photo or painting, with a grey box of the room (outdoors: open ground) to steer by; the AI fills what the new view shows. Big moves are still rough: for a true 3D view, make a 3D model instead.' },
   { aim: 'Make backgrounds look hand drawn', status: 'ready',
