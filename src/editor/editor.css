@@ -681,3 +681,6 @@ input.ed-dur { width: 52px; background: var(--ed-panel-2); border-color: var(--e
 .am-prompt h4 { margin: 0; font-size: 12px; display: flex; align-items: center; gap: 5px; }
 .am-prompt .am-exp { font-weight: normal; font-size: 10px; opacity: .65; border: 1px solid currentColor; border-radius: 8px; padding: 0 5px; }
 .am-prompt textarea { width: 100%; box-sizing: border-box; resize: vertical; font: inherit; font-size: 12px; }
+
+/* a pen or finger on something draggable drags it (penDrag.ts), not the page */
+.ed [draggable="true"] { touch-action: none; }
