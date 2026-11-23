@@ -4,13 +4,17 @@
  * not reliably start from a Wacom pen. For a pen or touch press on a draggable element this follows the pointer itself
  * and sends the same drag events (dragstart, dragenter, dragover, dragleave, drop, dragend) with a DataTransfer of its
  * own, so every drop target works unchanged. A mouse is left to the browser.
+ * As with the mouse, the item's picture stays under the pen where it was picked up, and a cursor follows the pen: a
+ * grabbing hand, a no-entry sign over places that take no drop, an arrow over places that do (the system hides the
+ * pen's own cursor while it drags).
  */
 const THRESHOLD = 6 // px of movement before a press becomes a drag (a tap stays a click)
 
 export function installPenDrag(): () => void {
   let s: {
     id: number; src: HTMLElement; x0: number; y0: number; started: boolean
-    dt: DataTransfer; over: Element | null; accepted: boolean; ghost: HTMLElement | null
+    dt: DataTransfer; over: Element | null; accepted: boolean; ghost: HTMLElement | null; cursor: HTMLElement | null
+    ox: number; oy: number // where in the item it was picked up
   } | null = null
 
   const fire = (type: string, target: Element, ev: PointerEvent, dt: DataTransfer) => {
@@ -24,18 +28,41 @@ export function installPenDrag(): () => void {
   const ghostOf = (src: HTMLElement) => {
     const r = src.getBoundingClientRect()
     const g = src.cloneNode(true) as HTMLElement
-    const k = Math.min(1, 160 / Math.max(1, r.width))
     g.style.cssText += `;position:fixed;left:0;top:0;width:${r.width}px;height:${r.height}px;margin:0;pointer-events:none;` +
-      `z-index:100000;opacity:.75;transform-origin:0 0;box-shadow:0 4px 14px rgba(0,0,0,.45)`
-    g.dataset.k = String(k)
+      'z-index:100000;opacity:.6;box-sizing:border-box' 
     // canvases do not clone their pixels
     const from = src.querySelectorAll('canvas'), to = g.querySelectorAll('canvas')
     to.forEach((c, i) => { try { c.getContext('2d')?.drawImage(from[i], 0, 0) } catch { /* (a WebGL canvas: left blank) */ } })
     document.body.appendChild(g)
     return g
   }
-  const place = (g: HTMLElement, ev: PointerEvent) => {
-    g.style.transform = `translate(${ev.clientX + 8}px, ${ev.clientY + 8}px) scale(${g.dataset.k})`
+  const place = (ev: PointerEvent) => {
+    if (!s) return
+    if (s.ghost) s.ghost.style.transform = `translate(${ev.clientX - s.ox}px, ${ev.clientY - s.oy}px)`
+    if (s.cursor) s.cursor.style.transform = `translate(${ev.clientX}px, ${ev.clientY}px)`
+  }
+  // the cursor: hand (picked up), no-entry (no drop here), arrow (drop here); its hot spot is the pen's point
+  const ICONS = {
+    hand: '<path d="M8 13V5.5a1.5 1.5 0 0 1 3 0V12M11 11.5v-8a1.5 1.5 0 0 1 3 0v8M14 11.5V5a1.5 1.5 0 0 1 3 0v7M17 12V8a1.5 1.5 0 0 1 3 0v6.5' +
+      'a7 7 0 0 1-7 7h-1.5a6 6 0 0 1-4.6-2.2L3.6 14.6a1.6 1.6 0 0 1 2.4-2L8 15" fill="#fff" stroke="#000" stroke-width="1.4" stroke-linejoin="round"/>',
+    no: '<circle cx="12" cy="12" r="8" fill="#fff" stroke="#000" stroke-width="1.4"/><circle cx="12" cy="12" r="6" fill="none" ' +
+      'stroke="#c62828" stroke-width="2.4"/><path d="M7.8 16.2l8.4-8.4" stroke="#c62828" stroke-width="2.4"/>',
+    arrow: '<path d="M3 2l14 11.5-6.2.6 3.7 7.3-2.6 1.3-3.6-7.4L3 19.5z" fill="#fff" stroke="#000" stroke-width="1.3" stroke-linejoin="round"/>',
+  }
+  const HOT: Record<keyof typeof ICONS, [number, number]> = { hand: [-12, -6], no: [-12, -12], arrow: [-3, -2] }
+  const cursorEl = () => {
+    const c = document.createElement('div')
+    c.style.cssText = 'position:fixed;left:0;top:0;width:0;height:0;pointer-events:none;z-index:100001'
+    document.body.appendChild(c)
+    return c
+  }
+  const show = (kind: keyof typeof ICONS) => {
+    const c = s?.cursor
+    if (!c || c.dataset.kind === kind) return
+    c.dataset.kind = kind
+    const [hx, hy] = HOT[kind]
+    c.innerHTML = `<svg width="24" height="24" viewBox="0 0 24 24" style="position:absolute;left:${hx}px;top:${hy}px;` +
+      `filter:drop-shadow(0 1px 1px rgba(0,0,0,.4))">${ICONS[kind]}</svg>`
   }
 
   const down = (ev: PointerEvent) => {
@@ -45,7 +72,9 @@ export function installPenDrag(): () => void {
     const src = t.closest<HTMLElement>('[draggable="true"]')
     if (!src) return
     ev.preventDefault() // (no native drag, no text selection; the click still comes)
-    s = { id: ev.pointerId, src, x0: ev.clientX, y0: ev.clientY, started: false, dt: new DataTransfer(), over: null, accepted: false, ghost: null }
+    const r = src.getBoundingClientRect()
+    s = { id: ev.pointerId, src, x0: ev.clientX, y0: ev.clientY, started: false, dt: new DataTransfer(), over: null, accepted: false,
+      ghost: null, cursor: null, ox: ev.clientX - r.left, oy: ev.clientY - r.top }
   }
   const move = (ev: PointerEvent) => {
     if (!s || ev.pointerId !== s.id) return
@@ -55,9 +84,11 @@ export function installPenDrag(): () => void {
       s.started = true
       if (!fire('dragstart', s.src, ev, s.dt)) { s = null; return } // the element refused to be dragged
       s.ghost = ghostOf(s.src)
+      s.cursor = cursorEl()
+      show('hand')
     }
     ev.preventDefault()
-    if (s.ghost) place(s.ghost, ev)
+    place(ev)
     if (!ev.buttons) return finish(ev, false) // (the pen left without a release: no drop)
     const el = under(ev)
     if (el !== s.over) {
@@ -66,12 +97,14 @@ export function installPenDrag(): () => void {
       s.over = el
     }
     s.accepted = !!el && !fire('dragover', el, ev, s.dt)
+    show(s.accepted ? 'arrow' : el === s.src || s.src.contains(el) ? 'hand' : 'no')
   }
   const finish = (ev: PointerEvent, drop: boolean) => {
     const st = s
     s = null
     if (!st || !st.started) return
     st.ghost?.remove()
+    st.cursor?.remove()
     const el = under(ev) ?? st.over
     if (drop && el && st.accepted) fire('drop', el, ev, st.dt)
     else if (st.over) fire('dragleave', st.over, ev, st.dt)
@@ -97,6 +130,7 @@ export function installPenDrag(): () => void {
     window.removeEventListener('pointercancel', cancel, true)
     window.removeEventListener('dragstart', native, true)
     s?.ghost?.remove()
+    s?.cursor?.remove()
     s = null
   }
 }
