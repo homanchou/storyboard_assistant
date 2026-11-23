@@ -3,19 +3,24 @@
  *   move (picker): free transform of the active layer. Drag inside = move, handles = scale (corners keep
  *     proportions, Shift = free, Alt = from the centre), Ctrl + side handle = skew, just outside a corner =
  *     rotate (Shift = 15° steps). Clicking another layer's pixels selects that layer.
- *   brush / eraser: paint on the active layer (inside the lasso selection, if there is one). Alt+click with
- *     the brush picks a colour.
+ *   brush / eraser / dodge / burn: paint on, erase, lighten or darken the active layer with the brush's tip
+ *     (brushes.ts), inside the lasso selection if there is one. Alt+click with the brush picks a colour.
  *   lasso: freehand selection, used by Delete and by the AI actions.
  * Wheel = zoom at the cursor, Space+drag or middle-drag = pan.
  */
 import { useEffect, useRef, useState } from 'react'
 import {
-  alphaAt, apply, composite, contentBounds, ctx2d, invert, mul, polygonPath, rotateAbout, scaleAbout, skewAbout, translate,
+  alphaAt, apply, composite, contentBounds, ctx2d, invert, mul, rotateAbout, scaleAbout, skewAbout, translate,
   type FrameDoc, type Layer, type Mat, type Pt,
 } from './doc'
+import { Stroke, type Brush } from './brushes'
 
-export type Tool = 'move' | 'brush' | 'eraser' | 'lasso'
-export type Brush = { size: number; softness: number; flow: number }
+export type Tool = 'move' | 'brush' | 'eraser' | 'dodge' | 'burn' | 'lasso'
+export type { Brush }
+/** The tools that paint with a brush tip. */
+export const isPaintTool = (t: Tool): t is 'brush' | 'eraser' | 'dodge' | 'burn' => t === 'brush' || t === 'eraser' || t === 'dodge' || t === 'burn'
+const STROKE_MODE = { brush: 'paint', eraser: 'erase', dodge: 'dodge', burn: 'burn' } as const
+const STROKE_LABEL = { brush: 'Brush', eraser: 'Eraser', dodge: 'Dodge', burn: 'Burn' } as const
 
 type Props = {
   doc: FrameDoc | null
@@ -45,7 +50,7 @@ const HANDLES: Handle[] = [
 type Hit = { kind: 'handle'; h: Handle } | { kind: 'move' } | { kind: 'rotate' } | { kind: 'none' }
 type Drag =
   | { kind: 'pan'; sx: number; sy: number; vx: number; vy: number }
-  | { kind: 'paint'; layer: Layer; last: Pt; stamp: HTMLCanvasElement; rest: number }
+  | { kind: 'paint'; layer: Layer; stroke: Stroke }
   | { kind: 'lasso' }
   | { kind: 'move'; layer: Layer; start: Pt; m0: Mat }
   | { kind: 'scale'; layer: Layer; h: Handle; m0: Mat }
@@ -54,26 +59,6 @@ type Drag =
 const ROTATE_CURSOR = `url("data:image/svg+xml,${encodeURIComponent(
   '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><path d="M5 12a7 7 0 1 1 3 5.7" fill="none" stroke="white" stroke-width="4"/><path d="M5 12a7 7 0 1 1 3 5.7" fill="none" stroke="black" stroke-width="1.6"/><path d="M2 9l3 4 3-4" fill="black" stroke="white" stroke-width="1"/></svg>',
 )}") 12 12, crosshair`
-
-/** Distance between dabs for a brush of radius r (10% of the diameter). */
-export const dabStep = (r: number) => Math.max(0.5, 2 * r * 0.1)
-/** Opacity of one dab, so a pass builds up like Photoshop's flow at its 25% spacing (see paintSegment). */
-export const dabAlpha = (flow: number, r: number) => 1 - Math.pow(1 - Math.min(1, flow), dabStep(r) / (2 * r * 0.25))
-
-export function makeStamp(size: number, softness: number, color: string) {
-  const d = Math.max(2, Math.ceil(size) + 2)
-  const c = document.createElement('canvas')
-  c.width = c.height = d
-  const x = ctx2d(c)
-  const g = x.createRadialGradient(d / 2, d / 2, 0, d / 2, d / 2, size / 2)
-  const hard = Math.min(0.98, Math.max(0, 1 - softness))
-  g.addColorStop(0, color)
-  g.addColorStop(hard, color)
-  g.addColorStop(1, color + '00')
-  x.fillStyle = g
-  x.fillRect(0, 0, d, d)
-  return c
-}
 
 let checkerTile: HTMLCanvasElement | null = null
 function checker(x: CanvasRenderingContext2D) {
@@ -167,7 +152,7 @@ export default function Workspace(props: Props) {
     const { tool } = p.current
     if (!p.current.doc) return 'default' // nothing open: no brush circle is drawn, so keep the system cursor
     if (space.current) return 'grab'
-    if (tool === 'brush' || tool === 'eraser') return e?.altKey && tool === 'brush' ? 'copy' : 'none'
+    if (isPaintTool(tool)) return e?.altKey && tool === 'brush' ? 'copy' : 'none'
     if (tool === 'lasso') return 'crosshair'
     const hit = hitTest(s)
     if (hit.kind === 'move') return 'move'
@@ -182,39 +167,13 @@ export default function Workspace(props: Props) {
     return 'default'
   }
 
-  // --- painting ------------------------------------------------------------------------------------------
-  /** Dabs along a→b, evenly spaced along the whole stroke (`rest` = distance since the last dab; < 0 for the
-   *  first dab of a stroke). Returns the new `rest`.
-   *  Flow works like Photoshop's: it is the opacity of one dab at Photoshop's default spacing (25% of the
-   *  diameter), so a single pass at 16% flow builds to about 50% on a hard brush. We place dabs closer
-   *  together for smoother strokes, so each one gets proportionally less. */
-  const paintSegment = (l: Layer, a: Pt, b: Pt, pressure: number, stamp: HTMLCanvasElement, rest: number) => {
-    const { brush, tool, selection } = p.current
-    const x = ctx2d(l.canvas)
-    x.save()
-    x.setTransform(...invert(l.matrix))
-    if (selection) { polygonPath(x, selection); x.clip() }
-    const r = Math.max(0.5, (brush.size / 2) * pressure)
-    const step = dabStep(r)
-    x.globalAlpha = dabAlpha(brush.flow, r)
-    x.globalCompositeOperation = tool === 'eraser' ? 'destination-out' : 'source-over'
-    const dab = (q: Pt) => x.drawImage(stamp, q.x - r, q.y - r, 2 * r, 2 * r)
-    if (rest < 0) { dab(a); rest = 0 }
-    const dist = Math.hypot(b.x - a.x, b.y - a.y)
-    let t = step - rest
-    for (; t <= dist; t += step) dab({ x: a.x + ((b.x - a.x) * t) / dist, y: a.y + ((b.y - a.y) * t) / dist })
-    x.restore()
-    l.bounds = null
-    need.current = true
-    return dist - (t - step)
-  }
-
   // --- pointer --------------------------------------------------------------------------------------------
   const local = (e: React.PointerEvent | PointerEvent): Pt => {
     const r = canvas.current!.getBoundingClientRect()
     return { x: e.clientX - r.left, y: e.clientY - r.top }
   }
-  const pressureOf = (e: PointerEvent | React.PointerEvent) => (e.pointerType === 'pen' ? 0.15 + 0.85 * (e.pressure || 0.5) : 1)
+  /** pen pressure 0..1 (a mouse presses fully); the brush maps it to size and opacity */
+  const pressureOf = (e: PointerEvent | React.PointerEvent) => (e.pointerType === 'pen' ? e.pressure || 0.5 : 1)
 
   const onPointerDown = (e: React.PointerEvent) => {
     const s = local(e)
@@ -227,7 +186,7 @@ export default function Workspace(props: Props) {
     }
     if (!doc || e.button !== 0) return
     const f = toFrame(s)
-    if (tool === 'brush' || tool === 'eraser') {
+    if (isPaintTool(tool)) {
       if (tool === 'brush' && e.altKey) { // eyedropper
         const px = composite(doc, { background: '#ffffff' })
         const d = ctx2d(px).getImageData(Math.max(0, Math.min(doc.width - 1, Math.floor(f.x))), Math.max(0, Math.min(doc.height - 1, Math.floor(f.y))), 1, 1).data
@@ -237,9 +196,13 @@ export default function Workspace(props: Props) {
       const l = active()
       if (!l) return p.current.onStatus('Add a layer to draw on')
       if (!l.visible) return p.current.onStatus(`"${l.name}" is hidden: show it to draw on it`)
-      p.current.onBeforeChange(tool === 'brush' ? 'Brush' : 'Eraser')
-      const stamp = makeStamp(p.current.brush.size, p.current.brush.softness, tool === 'eraser' ? '#000000' : p.current.color)
-      drag.current = { kind: 'paint', layer: l, last: f, stamp, rest: paintSegment(l, f, f, pressureOf(e), stamp, -1) }
+      p.current.onBeforeChange(STROKE_LABEL[tool])
+      const stroke = new Stroke(l, p.current.brush, STROKE_MODE[tool], p.current.color, p.current.selection)
+      stroke.down(f, pressureOf(e))
+      stroke.flush()
+      l.bounds = null
+      need.current = true
+      drag.current = { kind: 'paint', layer: l, stroke }
       return
     }
     if (tool === 'lasso') {
@@ -274,7 +237,7 @@ export default function Workspace(props: Props) {
     if (!d) {
       const c = hoverCursor(s, e)
       if (c !== cursor) setCursor(c)
-      if (p.current.tool === 'brush' || p.current.tool === 'eraser') need.current = true
+      if (isPaintTool(p.current.tool)) need.current = true
       return
     }
     const f = toFrame(s)
@@ -284,11 +247,10 @@ export default function Workspace(props: Props) {
       need.current = true
     } else if (d.kind === 'paint') {
       const events = 'getCoalescedEvents' in e.nativeEvent ? e.nativeEvent.getCoalescedEvents() : []
-      for (const ev of events.length ? events : [e.nativeEvent]) {
-        const q = toFrame(local(ev))
-        d.rest = paintSegment(d.layer, d.last, q, pressureOf(ev), d.stamp, d.rest)
-        d.last = q
-      }
+      for (const ev of events.length ? events : [e.nativeEvent]) d.stroke.move(toFrame(local(ev)), pressureOf(ev))
+      d.stroke.flush()
+      d.layer.bounds = null
+      need.current = true
     } else if (d.kind === 'lasso') {
       const pts = lasso.current!
       const last = pts[pts.length - 1]
@@ -330,7 +292,7 @@ export default function Workspace(props: Props) {
     drag.current = null
     if (!d) return
     if (d.kind === 'pan') setCursor(space.current ? 'grab' : 'default')
-    else if (d.kind === 'paint') p.current.onChanged(d.layer.id, 'pixels')
+    else if (d.kind === 'paint') { d.stroke.end(); p.current.onChanged(d.layer.id, 'pixels') }
     else if (d.kind === 'lasso') {
       const pts = lasso.current
       lasso.current = null
@@ -440,7 +402,7 @@ export default function Workspace(props: Props) {
           x.strokeRect(q.x - 4, q.y - 4, 8, 8)
         }
       }
-      if ((tool === 'brush' || tool === 'eraser') && pointer.current && !drag.current?.kind.startsWith('pan')) {
+      if (isPaintTool(tool) && pointer.current && !drag.current?.kind.startsWith('pan')) {
         const r = Math.max(1, (brush.size / 2) * v.z)
         x.beginPath()
         x.arc(pointer.current.x, pointer.current.y, r, 0, Math.PI * 2)

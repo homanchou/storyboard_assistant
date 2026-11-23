@@ -1,6 +1,6 @@
 /**
  * Storyboard editor: a Photoshop-like work area for one frame at a time, with
- *   left    tools (picker / brush / eraser / lasso), their options and the two colour swatches
+ *   left    tools (picker / brush / eraser / dodge / burn / lasso), their options and the two colour swatches
  *   centre  the open frame (Workspace)
  *   right   layers (+ AI actions on the active layer) and every frame in the project
  *   bottom  the timeline: the frames picked for the animatic, in order
@@ -27,7 +27,9 @@ import {
   polygonPath, selectionMask, toFrameCanvas, uid, alphaBox, cloneCanvas, type FrameDoc, type Layer, type Pt,
 
 } from './doc'
-import Workspace, { dabAlpha, dabStep, makeStamp, type Brush, type Tool } from './Workspace'
+import Workspace, { isPaintTool, type Tool } from './Workspace'
+import { BrushOptions, useBrushTools } from './BrushPanel'
+import { Flame, SunDim } from 'lucide-react'
 import './editor.css'
 
 type Snapshot = { layers: Layer[]; activeId: string | null; label: string }
@@ -170,8 +172,7 @@ export default function Editor() {
   const [camMoves, setCamMoves] = useState<CamMoves>({ ...NO_MOVE })
   const [camScene, setCamScene] = useState<CamScene>({ depth: 3, mm: 31 })
   const [camSource, setCamSource] = useState<{ key: string; canvas: HTMLCanvasElement } | null>(null)
-  const [brush, setBrush] = useState<Brush>({ size: 6, softness: 0.15, flow: 1 })
-  const [eraser, setEraser] = useState<Brush>({ size: 24, softness: 0.3, flow: 1 })
+  const brushTools = useBrushTools() // brush, eraser, dodge and burn settings, and the brush tips (BrushPanel.tsx)
   const [fg, setFg] = useState('#1a1a1a')
   const [bg, setBg] = useState('#ffffff')
   const [status, setStatus] = useState('')
@@ -1189,13 +1190,12 @@ export default function Editor() {
     if (k === 'v') setTool('move')
     else if (k === 'b') setTool('brush')
     else if (k === 'e') setTool('eraser')
+    else if (k === 'o') setTool(tool === 'dodge' ? 'burn' : 'dodge')
     else if (k === 'l') setTool('lasso')
     else if (k === 'x') { setFg(bg); setBg(fg) }
     else if (k === 'd') { setFg('#1a1a1a'); setBg('#ffffff') }
     else if (k === '[' || k === ']') {
-      const f = k === ']' ? 1.2 : 1 / 1.2
-      if (tool === 'eraser') setEraser((b) => ({ ...b, size: Math.max(1, Math.min(400, Math.round(b.size * f) || 1)) }))
-      else setBrush((b) => ({ ...b, size: Math.max(1, Math.min(400, Math.round(b.size * f) || 1)) }))
+      brushTools.scale(isPaintTool(tool) ? tool : 'brush', k === ']' ? 1.2 : 1 / 1.2)
     } else if (k === 'delete' || k === 'backspace') { if (selection) { e.preventDefault(); clearSelection() } }
     else if (k === 'escape') setSelection(null)
   }
@@ -1205,8 +1205,7 @@ export default function Editor() {
     return () => window.removeEventListener('keydown', on)
   }, [])
 
-  const curBrush = tool === 'eraser' ? eraser : brush
-  const setCurBrush = (b: Partial<Brush>) => (tool === 'eraser' ? setEraser((x) => ({ ...x, ...b })) : setBrush((x) => ({ ...x, ...b })))
+  const curBrush = brushTools.get(isPaintTool(tool) ? tool : 'brush')
   // (the AI actions — aiChange, aiAdd, openCamera — are kept but have no buttons for now)
   const layersTopFirst = doc ? [...doc.layers].reverse() : []
   const clipButtons = (
@@ -1252,6 +1251,8 @@ export default function Editor() {
           <ToolButton on={tool === 'move'} onClick={() => setTool('move')} label="Picker: move, scale, rotate, skew (V)"><MousePointer2 size={18} /></ToolButton>
           <ToolButton on={tool === 'brush'} onClick={() => setTool('brush')} label="Pen / brush (B)"><BrushIcon size={18} /></ToolButton>
           <ToolButton on={tool === 'eraser'} onClick={() => setTool('eraser')} label="Eraser (E)"><Eraser size={18} /></ToolButton>
+          <ToolButton on={tool === 'dodge'} onClick={() => setTool('dodge')} label="Dodge: lighten (O)"><SunDim size={18} /></ToolButton>
+          <ToolButton on={tool === 'burn'} onClick={() => setTool('burn')} label="Burn: darken (O)"><Flame size={18} /></ToolButton>
           <ToolButton on={tool === 'lasso'} onClick={() => setTool('lasso')} label="Lasso (L)"><Lasso size={18} /></ToolButton>
         </div>
         <div className={`ed-options ${stage3 || planEd ? 'm3-on' : ''}`}>
@@ -1265,16 +1266,7 @@ export default function Editor() {
               onPreview={setPreview} onApply={applyAdjust} onCancel={cancelAdjust}
               camera={<CameraControls moves={camMoves} scene={camScene} onMoves={setCamMoves} />} />
           )}
-          {!adjust && (tool === 'brush' || tool === 'eraser') && (
-            <>
-              <h4>{tool === 'brush' ? 'Brush' : 'Eraser'}</h4>
-              <Slider label="Size" value={curBrush.size} min={1} max={200} unit="px" onChange={(v) => setCurBrush({ size: v })} />
-              <Slider label="Softness" value={Math.round(curBrush.softness * 100)} min={0} max={100} unit="%" onChange={(v) => setCurBrush({ softness: v / 100 })} />
-              <Slider label="Flow" value={Math.round(curBrush.flow * 100)} min={1} max={100} unit="%" onChange={(v) => setCurBrush({ flow: v / 100 })} />
-              <BrushPreview brush={curBrush} color={tool === 'eraser' ? '#888888' : fg} />
-              <p className="ed-hint">[ ] size{tool === 'brush' ? ' · Alt+click picks a colour' : ''}{selection ? ' · paints inside the selection only' : ''}</p>
-            </>
-          )}
+          {!adjust && isPaintTool(tool) && <BrushOptions tool={tool} tools={brushTools} color={fg} selection={!!selection} onStatus={setStatus} />}
           {!adjust && tool === 'move' && (
             <>
               <h4>Picker</h4>
@@ -1561,56 +1553,6 @@ function Slider({ label, value, min, max, unit, onChange }: { label: string; val
       <em>{unit}</em>
     </label>
   )
-}
-
-/** A sample stroke, painted with the same dabs, spacing and flow as the real brush: one rising stroke that
- *  loops over itself in the middle. A single pass shows what one stroke lays down at this flow; where the loop
- *  crosses, the second pass builds up darker, as it would on the canvas. At 100% flow it is solid throughout.
- *  Softness shows on the edges; the ends taper slightly. Big brushes are drawn smaller. */
-function BrushPreview({ brush, color }: { brush: Brush; color: string }) {
-  const ref = useRef<HTMLCanvasElement>(null)
-  useEffect(() => {
-    const c = ref.current!
-    const x = ctx2d(c)
-    const W = c.width, H = c.height, k = W / 160 // canvas px per CSS px
-    x.clearRect(0, 0, W, H)
-    const size = Math.max(1, Math.min(brush.size, 14) * k)
-    const stamp = makeStamp(size, brush.softness, color)
-    // a prolate cycloid: moving right, it runs backwards for a moment at t = 0.5, which makes the loop;
-    // the slope makes it a rising stroke rather than a symmetric curve
-    const raw = (t: number) => {
-      const a = t * Math.PI * 2
-      return { x: t + 0.32 * Math.sin(a), y: -0.3 * Math.cos(a) - 0.35 * t }
-    }
-    const N = 400
-    const pts = Array.from({ length: N + 1 }, (_, i) => raw(i / N))
-    const xs = pts.map((p) => p.x), ys = pts.map((p) => p.y)
-    const x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys)
-    const pad = size / 2 + 3 * k
-    const fit = (p: { x: number; y: number }) => ({
-      x: pad + ((p.x - x0) / (x1 - x0)) * (W - 2 * pad),
-      y: pad + ((p.y - y0) / (y1 - y0)) * (H - 2 * pad),
-    })
-    let prev = fit(pts[0]), rest = 0
-    for (let i = 0; i <= N; i++) {
-      const t = i / N
-      const q = fit(pts[i])
-      const pressure = Math.max(0.35, Math.min(1, t / 0.08, (1 - t) / 0.12))
-      const r = Math.max(0.5, (size / 2) * pressure)
-      const step = dabStep(r)
-      x.globalAlpha = dabAlpha(brush.flow, r)
-      const dist = Math.hypot(q.x - prev.x, q.y - prev.y)
-      let s = i === 0 ? 0 : step - rest
-      for (; s <= dist; s += step) {
-        const f = dist ? s / dist : 0
-        x.drawImage(stamp, prev.x + (q.x - prev.x) * f - r, prev.y + (q.y - prev.y) * f - r, 2 * r, 2 * r)
-      }
-      rest = dist - (s - step)
-      prev = q
-    }
-    x.globalAlpha = 1
-  }, [brush, color])
-  return <canvas ref={ref} width={320} height={100} className="ed-brush-preview" />
 }
 
 function LayerRow({ layer, active, dropMark, onSelect, onToggle, onRename, onDragOverRow, onDrop, onAsset, onDragEnd }: {

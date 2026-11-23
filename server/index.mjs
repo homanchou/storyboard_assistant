@@ -5,6 +5,7 @@ import os from 'node:os'
 import { spawn } from 'node:child_process'
 import { ProjectStore } from './project-store.mjs'
 import { EditorStore } from './editor-store.mjs'
+import { BrushStore } from './brush-store.mjs'
 
 const port = Number(process.env.STORYBOARD_SERVICE_PORT || 4318)
 const appData = process.env.STORYBOARD_APP_DATA || path.join(os.homedir(), '.storyboard-assistant')
@@ -14,6 +15,7 @@ const store = new ProjectStore({
 })
 
 const editor = new EditorStore({ appData })
+const brushes = new BrushStore({ appData })
 
 function json(response, status, value) {
   response.writeHead(status, {
@@ -149,6 +151,16 @@ async function editorRoute(request, response, url) {
     const target = editor.filePath(q('slug'), q('path'))
     if (!fs.existsSync(target) || !fs.statSync(target).isFile()) return json(response, 404, { error: 'File not found' })
     response.writeHead(200, { 'content-type': mimeForExtension(path.extname(target)), 'cache-control': 'no-store' })
+    return fs.createReadStream(target).pipe(response)
+  }
+  // imported brush tips (brush-store.mjs): kept with the app, shared by every project
+  if (route === 'GET /api/ed/brushes') return json(response, 200, brushes.list())
+  if (route === 'POST /api/ed/brushes') return json(response, 200, brushes.add((await body(request)).brushes))
+  if (route === 'POST /api/ed/brushes/delete') return json(response, 200, brushes.remove((await body(request)).ids))
+  if (route === 'GET /api/ed/brushes/file') {
+    const target = brushes.file(q('id'))
+    if (!fs.existsSync(target)) return json(response, 404, { error: 'Brush not found' })
+    response.writeHead(200, { 'content-type': 'image/png', 'cache-control': 'max-age=31536000, immutable' })
     return fs.createReadStream(target).pipe(response)
   }
   return json(response, 404, { error: 'Not found' })

@@ -1,0 +1,15 @@
+/* The painting tools' options (BrushPanel.tsx). */
+.br-name { font-weight: 400; color: var(--ed-dim); text-transform: none; letter-spacing: 0; margin-left: 4px; }
+.br-picker { max-height: 190px; overflow-y: auto; display: flex; flex-direction: column; gap: 4px; padding-right: 2px; }
+.br-set { font-size: 10.5px; color: var(--ed-dim); margin: 2px 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.br-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(34px, 1fr)); gap: 3px; }
+.br-tip { position: relative; aspect-ratio: 1; padding: 0; border: 1px solid var(--ed-line); border-radius: 3px; background: #f2f2f2; cursor: pointer; }
+.br-tip canvas { width: 100%; height: 100%; display: block; }
+.br-tip.on { outline: 2px solid var(--ed-accent); outline-offset: -1px; }
+.br-del { position: absolute; top: -4px; right: -4px; width: 14px; height: 14px; border-radius: 50%; background: #444; color: #fff; display: none; align-items: center; justify-content: center; }
+.br-tip:hover .br-del { display: flex; }
+.br-row { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 12px; color: var(--ed-dim); }
+.br-row select { background: var(--ed-panel-2); color: inherit; border: 1px solid var(--ed-line); border-radius: 3px; font-size: 12px; padding: 1px 4px; }
+.br-more { display: flex; align-items: center; gap: 3px; background: none; border: 0; padding: 0; color: var(--ed-dim); font-size: 12px; cursor: pointer; }
+.br-dyn { display: flex; flex-direction: column; gap: 6px; }
+.br-check { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--ed-dim); }

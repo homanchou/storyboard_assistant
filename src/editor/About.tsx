@@ -34,7 +34,7 @@ const AIMS: { aim: string; status: Status; note: string }[] = [
   { aim: 'Use reference images (characters, settings) in AI prompts: lasso fixes, inbetweens', status: 'partly',
     note: 'An asset can be the starting picture for new AI assets (edits, turnarounds, the room next door). Not yet: picking character or setting references for a fix under the lasso or an inbetween.' },
   { aim: 'Draw in a hand-drawn style', status: 'partly',
-    note: 'A pressure-sensitive brush (size, softness, flow), and Board style for backgrounds. Not yet: pencil texture, line smoothing, or tidying rough lines into the artist\'s line.' },
+    note: 'A pressure-sensitive brush with tips: round hard and soft, grainy pencil, charcoal, flat marker and tapering ink, with spacing, size and angle jitter, the angle following the stroke, and pressure on size and opacity. Photoshop brushes (.abr, sampled tips with their spacing and jitter) can be imported and are kept for every project. Dodge and burn lighten or darken shadows, midtones or highlights with the same tips. Board style for backgrounds. Not yet: Photoshop\'s texture, dual brush and other brush dynamics, a taper at the end of a stroke, line smoothing, or tidying rough lines into the artist\'s line.' },
 ]
 
 export default function About({ onClose }: { onClose: () => void }) {
