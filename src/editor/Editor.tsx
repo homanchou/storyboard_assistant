@@ -85,7 +85,7 @@ export default function Editor() {
   const [am, setAm] = useState<AmOpen | null>(null)
   const closeAm = useCallback(() => setAm(null), [])
   const [pasteTo, setPasteTo] = useState<PasteTo>('layers')
-  useEffect(() => installPenDrag(), []) // drag and drop with a pen or a finger (penDrag.ts)
+  useEffect(() => installPenDrag(), []) // drag and drop inside the editor, mouse, pen or finger alike (penDrag.ts)
   const newSetPlan = async () => {
     const p = projectRef.current
     if (!p) return

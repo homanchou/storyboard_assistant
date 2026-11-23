@@ -1,12 +1,12 @@
 /**
- * Drag and drop with a pen (or a finger). The editor's drags (layers to reorder, frames to the timeline, assets onto
- * layers, frames and the canvas) use the browser's HTML drag and drop, which a mouse starts but Chrome on Windows does
- * not reliably start from a Wacom pen. For a pen or touch press on a draggable element this follows the pointer itself
- * and sends the same drag events (dragstart, dragenter, dragover, dragleave, drop, dragend) with a DataTransfer of its
- * own, so every drop target works unchanged. A mouse is left to the browser.
- * As with the mouse, the item's picture stays under the pen where it was picked up, and a cursor follows the pen: a
- * grabbing hand, a no-entry sign over places that take no drop, a closed fist over places that do (let go there; the system hides the
- * pen's own cursor while it drags).
+ * Drag and drop inside the editor, the same with a mouse, a pen or a finger. The editor's drags (layers to reorder,
+ * frames to the timeline, assets onto layers, frames and the canvas) are written for HTML drag and drop, which Chrome on
+ * Windows does not reliably start from a Wacom pen, and whose cursor a page cannot change. So a press on a draggable
+ * element is followed here instead: it sends the same drag events (dragstart, dragenter, dragover, dragleave, drop,
+ * dragend) with a DataTransfer of its own, so every drop target works unchanged, and the browser's own drag is stopped.
+ * The item's picture stays under the pointer where it was picked up, and a drawn cursor follows it: an open hand, a
+ * no-entry sign over places that take no drop, a closed fist over places that do (let go there). Esc cancels.
+ * Files dragged in from the desktop are the browser's, as before; items cannot be dragged out of the app.
  */
 const THRESHOLD = 6 // px of movement before a press becomes a drag (a tap stays a click)
 
@@ -15,7 +15,9 @@ export function installPenDrag(): () => void {
     id: number; src: HTMLElement; x0: number; y0: number; started: boolean
     dt: DataTransfer; over: Element | null; accepted: boolean; ghost: HTMLElement | null; cursor: HTMLElement | null
     ox: number; oy: number // where in the item it was picked up
+    last: PointerEvent
   } | null = null
+  let hide: HTMLStyleElement | null = null // the system cursor, hidden while the drawn one shows
 
   const fire = (type: string, target: Element, ev: PointerEvent, dt: DataTransfer) => {
     const e = new DragEvent(type, { bubbles: true, cancelable: type !== 'dragleave' && type !== 'dragend', composed: true,
@@ -69,18 +71,19 @@ export function installPenDrag(): () => void {
   }
 
   const down = (ev: PointerEvent) => {
-    if (ev.pointerType === 'mouse' || ev.button !== 0 || s) return
+    if (ev.button !== 0 || s) return
     const t = ev.target as HTMLElement | null
     if (!t || t.closest('input, textarea, select, [contenteditable="true"]')) return
     const src = t.closest<HTMLElement>('[draggable="true"]')
     if (!src) return
-    ev.preventDefault() // (no native drag, no text selection; the click still comes)
+    if (ev.pointerType !== 'mouse') ev.preventDefault() // (a pen: no gesture, no selection; the click still comes)
     const r = src.getBoundingClientRect()
     s = { id: ev.pointerId, src, x0: ev.clientX, y0: ev.clientY, started: false, dt: new DataTransfer(), over: null, accepted: false,
-      ghost: null, cursor: null, ox: ev.clientX - r.left, oy: ev.clientY - r.top }
+      ghost: null, cursor: null, ox: ev.clientX - r.left, oy: ev.clientY - r.top, last: ev }
   }
   const move = (ev: PointerEvent) => {
     if (!s || ev.pointerId !== s.id) return
+    s.last = ev
     if (!s.started) {
       if (Math.hypot(ev.clientX - s.x0, ev.clientY - s.y0) < THRESHOLD) return
       if (!ev.buttons) { s = null; return } // (the release was missed: it was only a hover)
@@ -89,6 +92,10 @@ export function installPenDrag(): () => void {
       s.ghost = ghostOf(s.src)
       s.cursor = cursorEl()
       show('hand')
+      try { s.src.setPointerCapture(s.id) } catch { /* (the window listeners follow it anyway) */ }
+      hide = document.createElement('style')
+      hide.textContent = '*, *::before, *::after { cursor: none !important; } ::selection { background: transparent; }'
+      document.head.appendChild(hide)
     }
     ev.preventDefault()
     place(ev)
@@ -108,6 +115,9 @@ export function installPenDrag(): () => void {
     if (!st || !st.started) return
     st.ghost?.remove()
     st.cursor?.remove()
+    hide?.remove()
+    hide = null
+    try { st.src.releasePointerCapture(st.id) } catch { /* already released */ }
     const el = under(ev) ?? st.over
     if (drop && el && st.accepted) fire('drop', el, ev, st.dt)
     else if (st.over) fire('dragleave', st.over, ev, st.dt)
@@ -119,19 +129,34 @@ export function installPenDrag(): () => void {
   }
   const up = (ev: PointerEvent) => { if (s && ev.pointerId === s.id) finish(ev, true) }
   const cancel = (ev: PointerEvent) => { if (s && ev.pointerId === s.id) finish(ev, false) }
-  const native = (e: DragEvent) => { if (s && e.isTrusted) e.preventDefault() } // (the browser's own drag, should it start too)
+  const native = (e: DragEvent) => { if (s && e.isTrusted) e.preventDefault() } // (the browser's own drag: ours instead)
+  const select = (e: Event) => { if (s) e.preventDefault() } // (no text selection while pressing on an item)
+  const key = (e: KeyboardEvent) => {
+    if (e.key !== 'Escape' || !s?.started) return
+    e.preventDefault()
+    e.stopImmediatePropagation()
+    finish(s.last, false)
+  }
+  const blur = () => { if (s) finish(s.last, false) }
 
   window.addEventListener('pointerdown', down, true)
   window.addEventListener('pointermove', move, true)
   window.addEventListener('pointerup', up, true)
   window.addEventListener('pointercancel', cancel, true)
   window.addEventListener('dragstart', native, true)
+  window.addEventListener('selectstart', select, true)
+  window.addEventListener('keydown', key, true)
+  window.addEventListener('blur', blur)
   return () => {
     window.removeEventListener('pointerdown', down, true)
     window.removeEventListener('pointermove', move, true)
     window.removeEventListener('pointerup', up, true)
     window.removeEventListener('pointercancel', cancel, true)
     window.removeEventListener('dragstart', native, true)
+    window.removeEventListener('selectstart', select, true)
+    window.removeEventListener('keydown', key, true)
+    window.removeEventListener('blur', blur)
+    hide?.remove()
     s?.ghost?.remove()
     s?.cursor?.remove()
     s = null
