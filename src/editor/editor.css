@@ -670,13 +670,11 @@ input.ed-dur { width: 52px; background: var(--ed-panel-2); border-color: var(--e
 .ed-asset-actions { display: flex; gap: 6px; padding: 0 8px 6px; flex-wrap: wrap; }
 .ed-asset-actions .ed-btn { flex: 1; justify-content: center; padding: 4px 6px; font-size: 12px; }
 .ed-asset-shot { left: auto; right: 4px; }
-/* Ctrl+V pastes into the panel clicked last: said on its header while something is copied */
-.ed.has-clip.paste-assets .ed-assets > .ed-panel-head,
-.ed.has-clip.paste-frames .ed-frames > .ed-panel-head,
-.ed.has-clip.paste-layers .ed-layers > .ed-panel-head { box-shadow: inset 0 -2px 0 var(--ed-accent); }
-.ed.has-clip.paste-assets .ed-assets > .ed-panel-head > span:first-child::after,
-.ed.has-clip.paste-frames .ed-frames > .ed-panel-head > span:first-child::after,
-.ed.has-clip.paste-layers .ed-layers > .ed-panel-head > span:first-child::after { content: 'Ctrl+V pastes here'; margin-left: 8px; font-size: 10px; color: var(--ed-accent); text-transform: none; letter-spacing: 0; font-weight: 500; }
+/* Ctrl+V pastes into the panel clicked last: it flashes when it becomes the target, and when pasted into */
+.ed-flash { position: relative; }
+.ed-flash::after { content: ''; position: absolute; inset: 0; pointer-events: none; z-index: 5; border-radius: inherit;
+  background: var(--ed-accent); animation: ed-flash .45s ease-out forwards; }
+@keyframes ed-flash { from { opacity: .22; } to { opacity: 0; } }
 
 /* Change with AI on a floor plan (the asset manager's left panel) */
 .am-prompt { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--line, #333); display: flex; flex-direction: column; gap: 6px; }

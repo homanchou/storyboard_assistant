@@ -484,7 +484,6 @@ export default function Editor() {
       navigator.clipboard?.write([new ClipboardItem({ 'image/png': png })]).catch(() => {})
     } catch { /* no clipboard access */ }
     if (cut) clearSelection('Cut')
-    setStatus(`${cut ? 'Cut' : merged ? 'Copied everything visible' : 'Copied'} ${b.w}×${b.h} px${merged ? '' : ` from ${from}`}: Ctrl+V pastes it into the panel clicked last (Layers, Project frames or Project assets)`)
   }
   const pasteClip = (c: Clip) => {
     const d = docRef.current
@@ -500,7 +499,6 @@ export default function Editor() {
     insertAbove(l, active)
     setSelection(null)
     changed(l)
-    setStatus(`Pasted as a new layer${s < 1 ? ` (scaled to ${Math.round(s * 100)}%)` : ''}: the Picker (V) moves it`)
   }
   /** Copied pixels as a new frame (fitted into the project's frame shape, after the open one), which opens. */
   const pasteFrame = async (c: Clip) => {
@@ -513,7 +511,6 @@ export default function Editor() {
       setProject(fresh)
       projectRef.current = fresh
       pickFrame(f.id)
-      setStatus(`Pasted as a new frame "${f.name}"`)
     } catch (e) { setStatus(`Could not make a frame: ${(e as Error).message}`) }
   }
   /** Copied pixels as a new picture asset. */
@@ -522,10 +519,12 @@ export default function Editor() {
     if (!p) return
     try {
       setAssets(await api.addAsset(p.slug, short(c.name, 60), c.canvas.toDataURL('image/png'), c.shot))
-      setStatus(`Pasted as a new asset "${short(c.name, 40)}"${c.shot ? ' (it keeps its 3D camera)' : ''}`)
     } catch (e) { setStatus(`Could not add the asset: ${(e as Error).message}`) }
   }
-  const pasteInto = (c: Clip) => (pasteTo === 'frames' ? pasteFrame(c) : pasteTo === 'assets' ? pasteAsset(c) : pasteClip(c))
+  const pasteInto = (c: Clip) => {
+    flashPanel(pasteTo)
+    return pasteTo === 'frames' ? pasteFrame(c) : pasteTo === 'assets' ? pasteAsset(c) : pasteClip(c)
+  }
   /** Ctrl+V: an image another program put on the system clipboard, else (or if it is this app's own copy) the copy,
    *  into the panel clicked last: Layers (or the canvas) a new layer, Project frames a new frame, Project assets an asset. */
   const onPaste = useRef<(e: ClipboardEvent | null) => void>(() => {})
@@ -828,7 +827,6 @@ export default function Editor() {
       const png = new Promise<Blob>((res, rej) => canvas.toBlob((bl) => (bl ? res(bl) : rej(new Error('png'))), 'image/png'))
       navigator.clipboard?.write([new ClipboardItem({ 'image/png': png })]).catch(() => {})
     } catch { /* this app's copy still pastes */ }
-    setStatus(`Copied "${short(name, 40)}": close the asset, click Layers, Project frames or Project assets, and press Ctrl+V`)
   }
 
   // --- frames and timeline ----------------------------------------------------------------------------------------------
@@ -1205,7 +1203,7 @@ export default function Editor() {
       const t = e.target as HTMLElement
       const to: PasteTo | null = t.closest('.ed-assets') ? 'assets' : t.closest('.ed-frames, .ed-timeline') ? 'frames'
         : t.closest('.ed-layers, .ed-main, .ed-tools') ? 'layers' : null
-      if (to && to !== pasteTo) setPasteTo(to)
+      if (to && to !== pasteTo) { setPasteTo(to); flashPanel(to) }
     }}>
       <header className="ed-top">
         <button className="ed-logo" onClick={() => setAbout(true)} title="About Storyboard Assistant: what it is for, what works so far">Storyboard</button>
@@ -1834,4 +1832,15 @@ function AdjustPreview({ doc, layerId, preview }: { doc: FrameDoc; layerId: stri
     x.globalAlpha = 1
   }, [doc, layerId, preview])
   return <div className="am-picture"><canvas ref={ref} /></div>
+}
+
+/** A brief flash over the panel Ctrl+V pastes into (Layers, Project frames, Project assets). */
+const PASTE_PANEL: Record<PasteTo, string> = { layers: '.ed-layers', frames: '.ed-frames', assets: '.ed-assets' }
+function flashPanel(to: PasteTo) {
+  const el = document.querySelector<HTMLElement>(PASTE_PANEL[to])
+  if (!el) return
+  el.classList.remove('ed-flash')
+  void el.offsetWidth // (restarts the animation)
+  el.classList.add('ed-flash')
+  el.addEventListener('animationend', () => el.classList.remove('ed-flash'), { once: true })
 }
