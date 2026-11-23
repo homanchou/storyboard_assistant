@@ -23,6 +23,7 @@ import ProjectPicker from './ProjectPicker'
 import { fromPrediction, newPlan, planPicture, type PredictedPlan } from './SetPlan'
 import ExportDialog, { fmtTime, runtime } from './ExportDialog'
 import About from './About'
+import Filters from './Filters'
 import {
   alphaMask, changedMask, cloneLayer, composite, ctx2d, IDENTITY, silhouette, imageData, loadImage, newCanvas, newLayer,
   polygonPath, selectionMask, toFrameCanvas, uid, alphaBox, cloneCanvas, type FrameDoc, type Layer, type Pt,
@@ -74,6 +75,7 @@ export default function Editor() {
   const [pickerError, setPickerError] = useState('')
   const [exporting, setExporting] = useState(false)
   const [about, setAbout] = useState(false)
+  const [filtering, setFiltering] = useState(false) // Image > Filters…
   const [shaping, setShaping] = useState(false) // Project > Frame shape…
   const [maker, setMaker] = useState<{ canvas: HTMLCanvasElement; name: string } | null>(null) // Make 3D model…
   // the asset manager (a modal over the storyboard): a project asset open to look at, change, or take shots from
@@ -729,7 +731,7 @@ export default function Editor() {
       icon: { camera: <Camera size={14} />, levels: <SunMedium size={14} />, prompt: <Sparkles size={14} />, sketch: <PenLine size={14} /> }[a.kind],
       disabled: !layer || !!adjust || waits(a),
       run: () => startAdjust(a.kind),
-    }))] })
+    })), { label: 'Filters… (blur, sharpen, hue, find edges…)', icon: <Wand2 size={14} />, disabled: !layer || !!adjust, run: () => setFiltering(true) }] })
   }
   /** Predict floor plan (a picture asset): the AI sketches a floor plan around the picture's camera (measured from its
    *  depth indoors), kept as a new floor plan asset and opened; the 3D view starts where the picture was taken. */
@@ -1408,6 +1410,16 @@ export default function Editor() {
       )}
       {menu && <ContextMenu menu={menu} onClose={closeMenu} />}
       {about && <About onClose={() => setAbout(false)} />}
+      {filtering && doc && active && <Filters doc={doc} layer={active} selection={selection} onClose={() => setFiltering(false)}
+        onCopy={(canvas, x, y, name) => setClip({ canvas, x, y, name })}
+        onApply={(l, canvas, label) => {
+          setFiltering(false)
+          if (!docRef.current?.layers.includes(l)) return setStatus('The layer is gone: nothing was changed')
+          pushUndo(short(label, 40))
+          l.canvas = canvas
+          changed(l)
+          setStatus(`${short(label, 40)}: applied to "${short(l.name, 24)}". Ctrl+Z undoes it`)
+        }} />}
       {shaping && <FrameShapeDialog width={project.frameWidth} height={project.frameHeight} frames={project.frames.length}
         onApply={applyShape} onClose={() => setShaping(false)} />}
       {maker && <ModelMaker source={maker.canvas} name={maker.name} onKeep={keepModel} onClose={() => setMaker(null)} />}
