@@ -677,3 +677,9 @@ input.ed-dur { width: 52px; background: var(--ed-panel-2); border-color: var(--e
 .ed.has-clip.paste-assets .ed-assets > .ed-panel-head > span:first-child::after,
 .ed.has-clip.paste-frames .ed-frames > .ed-panel-head > span:first-child::after,
 .ed.has-clip.paste-layers .ed-layers > .ed-panel-head > span:first-child::after { content: 'Ctrl+V pastes here'; margin-left: 8px; font-size: 10px; color: var(--ed-accent); text-transform: none; letter-spacing: 0; font-weight: 500; }
+
+/* Change with AI on a floor plan (the asset manager's left panel) */
+.am-prompt { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--line, #333); display: flex; flex-direction: column; gap: 6px; }
+.am-prompt h4 { margin: 0; font-size: 12px; display: flex; align-items: center; gap: 5px; }
+.am-prompt .am-exp { font-weight: normal; font-size: 10px; opacity: .65; border: 1px solid currentColor; border-radius: 8px; padding: 0 5px; }
+.am-prompt textarea { width: 100%; box-sizing: border-box; resize: vertical; font: inherit; font-size: 12px; }

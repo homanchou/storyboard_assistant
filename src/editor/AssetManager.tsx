@@ -11,7 +11,7 @@
  */
 import { useEffect, useRef, useState } from 'react'
 import { Box, Camera, Copy, House, Map as MapIcon, Sparkles, Trash2, X, Check } from 'lucide-react'
-import { api, type Asset } from './api'
+import { aiGenerate, api, type Asset } from './api'
 import { CameraControls, CameraView, NO_MOVE, type CamMoves, type CamScene } from './CameraTool'
 import { ModelPanel, ModelStage, ShotBar, newStage, type ShotMeta, type Stage3D, type StageHandle } from './Model3D'
 import { PlanPanel, PlanView, cleanPlan, planPicture, type PlanState } from './SetPlan'
@@ -35,6 +35,7 @@ type Props = {
   onDelete: (a: Asset) => void
   onStatus: (s: string) => void
   assetImage: (id: string) => Promise<HTMLCanvasElement>
+  onBusy: (label: string) => { job: string; done: () => void } | null // the busy card while an AI request runs
 }
 
 export default function AssetManager(props: Props) {
@@ -113,7 +114,10 @@ function View3D({ props, stage, setStage }: { props: Props; stage: Stage3D; setS
   const { copied, copy } = useShot(props, stage, handle)
   return (
     <>
-      <aside className="ed-options am-left"><ModelPanel stage={stage} onChange={change} handle={handle} /></aside>
+      <aside className="ed-options am-left">
+        <ModelPanel stage={stage} onChange={change} handle={handle} />
+        {!stage.plan && <ModelPrompt props={props} stage={stage} handle={handle} />}
+      </aside>
       <section className="am-center">
         <div className="am-view">
           <ModelStage stage={stage} aspect={props.frame.width / props.frame.height} handle={handle} onChange={change} onClose={props.onClose} />
@@ -185,13 +189,110 @@ function PlanBody(props: Props & { tab: 'plan' | '3d'; setTab: (t: 'plan' | '3d'
     <div className="am-body">
       {tab === 'plan' || !stage ? (
         <>
-          <aside className="ed-options am-left"><PlanPanel state={ed} set={setEd} /></aside>
+          <aside className="ed-options am-left">
+            <PlanPanel state={ed} set={setEd} />
+            <PlanPrompt props={props} state={ed} set={setEd} />
+          </aside>
           <section className="am-center"><div className="am-view">
             <PlanView key={open.asset.id} state={ed} set={setEd} onGenerate={() => setTab('3d')} />
           </div></section>
         </>
       ) : <View3D props={props} stage={stage} setStage={setStage} />}
       {source && <SourceCard image={source} />}
+    </div>
+  )
+}
+
+/** Change with AI (experimental): the plan rewritten from words by the local vision model (planedit.py). The
+ *  answer replaces the plan as one step, so Ctrl+Z puts it back. */
+function PlanPrompt({ props, state, set }: { props: Props; state: PlanState; set: React.Dispatch<React.SetStateAction<PlanState | null>> }) {
+  const [text, setText] = useState('')
+  const [last, setLast] = useState('')
+  const run = async () => {
+    const instruction = text.trim()
+    if (!instruction || !props.aiReady) return
+    const b = props.onBusy(`Changing the plan: "${instruction.slice(0, 60)}" (usually 10–30 s)`)
+    if (!b) return
+    const before = state.plan
+    try {
+      const res = await fetch('/ai/planedit', { method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ plan: before, instruction, job: b.job }) })
+      const body = await res.json().catch(() => ({}))
+      if (!res.ok) throw new Error(body.detail || body.error || `The AI service answered ${res.status}`)
+      const plan = cleanPlan(body.plan)
+      if (!plan.rooms.length) throw new Error('the answer had no rooms')
+      set((s) => s && { ...s, plan, sel: null, past: [...s.past.slice(-80), s.plan], future: [] })
+      const d = (k: 'rooms' | 'openings' | 'props' | 'figures') => (plan[k]?.length ?? 0) - (before[k]?.length ?? 0)
+      const parts = ([['rooms', 'room'], ['openings', 'opening'], ['props', 'prop'], ['figures', 'stand-in']] as const)
+        .map(([k, w]) => [d(k), w] as const).filter(([n]) => n).map(([n, w]) => `${n > 0 ? '+' : ''}${n} ${w}${Math.abs(n) === 1 ? '' : 's'}`)
+      setLast(instruction)
+      setText('')
+      props.onStatus(`Changed the plan${parts.length ? ` (${parts.join(', ')})` : ''}. A guess: check it, Ctrl+Z puts it back`)
+    } catch (e) {
+      props.onStatus(`Could not change the plan: ${(e as Error).message}`)
+    } finally { b.done() }
+  }
+  return (
+    <div className="am-prompt">
+      <h4><Sparkles size={13} /> Change with AI <span className="am-exp">experimental</span></h4>
+      <textarea rows={3} value={text} placeholder="e.g. add a 3 × 4 m kitchen south of the room, through a doorway; brick walls; a table with four chairs"
+        onChange={(e) => setText(e.target.value)}
+        onKeyDown={(e) => { e.stopPropagation(); if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); run() } }} />
+      <button className="ed-btn" onClick={run} disabled={!text.trim() || !props.aiReady}>Change the plan (Ctrl+Enter)</button>
+      {last && <p className="ed-hint">Last: “{last}”. Ctrl+Z puts the plan back.</p>}
+      {!props.aiReady && <p className="ed-hint">The AI {props.aiWait === 'off' ? 'service is not running' : 'is loading…'}</p>}
+    </div>
+  )
+}
+
+/** Change with AI on a 3D model (experimental): the model is photographed as it is turned now, the picture changed by
+ *  the prompt, and the result goes to Make 3D model, which builds a new model (the original stays as it was). The
+ *  new mesh is rebuilt from that one view, so its back is a guess and some detail is lost each time. */
+function ModelPrompt({ props, stage, handle }: { props: Props; stage: Stage3D; handle: React.MutableRefObject<StageHandle | null> }) {
+  const [text, setText] = useState('')
+  const run = async () => {
+    const want = text.trim()
+    const h = handle.current
+    if (!want || !h || !props.aiReady) return
+    const b = props.onBusy(`Changing "${stage.asset.name.slice(0, 30)}": "${want.slice(0, 50)}"`)
+    if (!b) return
+    try {
+      // the model as big as it will go in a square (the edit sees detail), on a plain light background
+      const shot = h.capture(2048, 2048)
+      const px = ctx2d(shot).getImageData(0, 0, shot.width, shot.height).data
+      let x0 = shot.width, y0 = shot.height, x1 = -1, y1 = -1
+      for (let y = 0; y < shot.height; y += 2) for (let x = 0; x < shot.width; x += 2) {
+        if (px[(y * shot.width + x) * 4 + 3] > 8) { if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y }
+      }
+      if (x1 < 0) throw new Error('nothing of the model is in view')
+      const side = Math.max(x1 - x0, y1 - y0) * 1.25
+      const flat = newCanvas(1024, 1024)
+      const x = ctx2d(flat)
+      x.fillStyle = '#ebeae6'; x.fillRect(0, 0, 1024, 1024)
+      x.drawImage(shot, (x0 + x1) / 2 - side / 2, (y0 + y1) / 2 - side / 2, side, side, 0, 0, 1024, 1024)
+      const prompt = `${want.replace(/[.\s]+$/, '')}. Keep everything else the same: the same object, the same grey clay material, ` +
+        'the same view and the same plain light background.'
+      const r = await aiGenerate(prompt, flat.toDataURL('image/png'), 'same', 7)
+      const img = new Image()
+      img.src = r.image
+      await img.decode()
+      const out = newCanvas(img.naturalWidth, img.naturalHeight)
+      ctx2d(out).drawImage(img, 0, 0)
+      setText('')
+      props.onStatus('Changed the picture of the model: check it in Make 3D model, then make the new model (the original stays)')
+      props.onMakeModel(out, `${stage.asset.name.slice(0, 22)} + ${want.slice(0, 20)}`)
+    } catch (e) {
+      props.onStatus(`Could not change the model: ${(e as Error).message}`)
+    } finally { b.done() }
+  }
+  return (
+    <div className="am-prompt">
+      <h4><Sparkles size={13} /> Change with AI <span className="am-exp">experimental</span></h4>
+      <textarea rows={3} value={text} placeholder="e.g. add a tall round tower on the right; make the roof flat; add a balcony"
+        onChange={(e) => setText(e.target.value)}
+        onKeyDown={(e) => { e.stopPropagation(); if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); run() } }} />
+      <button className="ed-btn" onClick={run} disabled={!text.trim() || !props.aiReady}>Change it (Ctrl+Enter)</button>
+      <p className="ed-hint">Turn the model so the change shows, then describe it. A new model is made from this view (about 40 s); the back is a guess.</p>
     </div>
   )
 }

@@ -573,6 +573,16 @@ export default function Editor() {
     return () => { live = false; window.clearInterval(t); setBusyStage('') }
   }
 
+  /** An AI request started from the asset manager: the busy card (with the service's stages) until done() is called;
+   *  null while another request runs. */
+  const busyJob = (label: string) => {
+    if (busy) return null
+    const job = Math.random().toString(36).slice(2, 12)
+    setBusy(label)
+    const stop = watchJob(job)
+    return { job, done: () => { stop(); setBusy(''); setBusyStage('') } }
+  }
+
   // --- AI on the active layer ------------------------------------------------------------------------------------------
   const runAi = async (label: string, job: () => Promise<string>) => {
     if (busy) return
@@ -1394,7 +1404,7 @@ export default function Editor() {
           aiReady={ai === 'ready'} aiWait={ai === 'off' ? 'off' : aiLoading} onClose={closeAm} onAssets={setAssets}
           onOpen={setAm} onCopy={copyFromAsset} onPredict={predictPlan} onMakeModel={makeModel}
           onGenerate={(a) => setGen({ source: a })} onDelete={setDelAsk} onStatus={setStatus}
-          assetImage={(id) => assetImage(id)} />
+          assetImage={(id) => assetImage(id)} onBusy={busyJob} />
       )}
       {menu && <ContextMenu menu={menu} onClose={closeMenu} />}
       {about && <About onClose={() => setAbout(false)} />}
