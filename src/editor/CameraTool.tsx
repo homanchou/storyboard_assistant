@@ -219,7 +219,8 @@ export function describeMoves(m: CamMoves, s: CamScene) {
     .join(', ')
 }
 
-/** One drag-to-change camera move. The pointer is locked while dragging: no edge, no end. */
+/** One drag-to-change camera move: press, drag, release. With a mouse the pointer is locked while dragging (no edge,
+ *  no end); a pen or touch drags normally (a pen is absolute: locking it gives no movement and can lose the release). */
 function Scrub({ def, value, scene, onChange }: { def: MoveDef; value: number; scene: CamScene; onChange: (v: number) => void }) {
   const [drag, setDrag] = useState(false)
   const latest = useRef(value)
@@ -228,27 +229,45 @@ function Scrub({ def, value, scene, onChange }: { def: MoveDef; value: number; s
     if (e.button !== 0) return
     e.preventDefault()
     const el = e.currentTarget
+    const id = e.pointerId
+    const mouse = e.pointerType === 'mouse'
     let v = latest.current
+    let lx = e.clientX, ly = e.clientY
     setDrag(true)
-    try { Promise.resolve(el.requestPointerLock()).catch(() => {}) } catch { /* not supported: a normal drag */ }
-    const move = (ev: MouseEvent) => {
-      const d = (def.axis === 'x' ? ev.movementX : -ev.movementY) * (ev.shiftKey ? 0.2 : 1)
+    try { el.setPointerCapture(id) } catch { /* (the window listeners below follow the drag anyway) */ }
+    if (mouse) try { Promise.resolve(el.requestPointerLock()).catch(() => {}) } catch { /* not supported: a normal drag */ }
+    const move = (ev: PointerEvent) => {
+      if (ev.pointerId !== id) return
+      const locked = document.pointerLockElement === el
+      const dx = locked ? ev.movementX : ev.clientX - lx, dy = locked ? ev.movementY : ev.clientY - ly
+      lx = ev.clientX
+      ly = ev.clientY
+      if (!mouse && !ev.buttons) return end() // (a release that was missed: hovering never changes the value)
+      const d = (def.axis === 'x' ? dx : -dy) * (ev.shiftKey ? 0.2 : 1)
       if (!d) return
       v = def.step(v, d, scene.depth)
       onChange(v)
     }
-    const up = () => {
-      document.removeEventListener('mousemove', move)
-      document.removeEventListener('mouseup', up)
+    const end = (ev?: PointerEvent) => {
+      if (ev && ev.pointerId !== id) return
+      window.removeEventListener('pointermove', move)
+      window.removeEventListener('pointerup', end)
+      window.removeEventListener('pointercancel', end)
+      window.removeEventListener('blur', blur)
+      try { el.releasePointerCapture(id) } catch { /* already released */ }
       if (document.pointerLockElement) document.exitPointerLock()
       setDrag(false)
     }
-    document.addEventListener('mousemove', move)
-    document.addEventListener('mouseup', up)
+    const blur = () => end()
+    window.addEventListener('pointermove', move)
+    window.addEventListener('pointerup', end)
+    window.addEventListener('pointercancel', end)
+    window.addEventListener('blur', blur)
   }
   const changed = value !== NO_MOVE[def.key]
   return (
     <button className={`ed-cam-move ${drag ? 'drag' : ''} ${changed ? 'on' : ''} axis-${def.axis}`} onPointerDown={start}
+      style={{ touchAction: 'none' }} // (a pen or finger drags the value; Windows Ink does not take it for a gesture)
       onDoubleClick={() => onChange(NO_MOVE[def.key])}
       title={`${def.name}: ${def.hint}. Drag ${def.axis === 'x' ? 'left / right' : 'up / down'} (Shift: fine); double-click resets.`}>
       <svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">{def.glyph}</svg>
