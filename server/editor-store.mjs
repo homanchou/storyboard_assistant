@@ -341,6 +341,7 @@ export class EditorStore {
   }
 
   docInfo(p, kind, f) {
+    // (a shot: see cleanShot)
     return {
       id: f.id, name: f.name, width: f.width, height: f.height, updated: f.updated, created: f.created,
       ...(kind === 'frames' ? { text: f.text ?? {} } : {}),
@@ -350,6 +351,8 @@ export class EditorStore {
       // a set plan asset: its plan, beside a picture of it from above
       ...(kind === 'assets' && fs.existsSync(p.path(kind, f.id, PLAN_FILE))
         ? { plan: this.fileUrl(p.id, `${kind}/${f.id}/${PLAN_FILE}`, f.updated) } : {}),
+      // a picture taken in a 3D view: where (the plan or model asset, and the camera), to pick the camera up again
+      ...(kind === 'assets' && f.layers?.[0]?.shot ? { shot: f.layers[0].shot } : {}),
       thumb: fs.existsSync(p.path(kind, f.id, 'thumb.jpg'))
         ? this.fileUrl(p.id, `${kind}/${f.id}/thumb.jpg`, f.updated)
         : f.layers?.[0]?.file ? this.fileUrl(p.id, `${kind}/${f.id}/${f.layers[0].file}`, f.updated) : null,
@@ -397,6 +400,8 @@ export class EditorStore {
         layer.file = file
       }
       if (l.note) layer.note = String(l.note)
+      const shot = cleanShot(l.shot)
+      if (shot) layer.shot = shot
       return layer
     })
     const keep = new Set(layers.map((l) => l.file))
@@ -408,7 +413,7 @@ export class EditorStore {
   }
 
   /** A new frame or asset from an image (data URL, copied into the project), or blank at width x height; `after` an existing one. */
-  addFrame(id, { name, image, width, height, after, kind }) {
+  addFrame(id, { name, image, width, height, after, kind, shot }) {
     kind = this.kindOf(kind)
     const p = this.p(id)
     const fid = newId()
@@ -431,7 +436,7 @@ export class EditorStore {
       }
       const file = mime === 'image/png' ? 'bg.png' : 'bg.jpg'
       fs.writeFileSync(path.join(folder, file), buf)
-      layers = [{ id: 'bg', name: 'Background', visible: true, opacity: 1, matrix, file }]
+      layers = [{ id: 'bg', name: 'Background', visible: true, opacity: 1, matrix, file, ...(cleanShot(shot) ? { shot: cleanShot(shot) } : {}) }]
     }
     const list = p.ids(kind)
     const now = Date.now()
@@ -517,7 +522,7 @@ export class EditorStore {
 
   // --- assets: the same documents as frames, in assets/; these keep the asset routes working ------------
   assets(id) { return this.docList(this.p(id), 'assets') }
-  addAsset(id, { name, image }) { this.addFrame(id, { name: name || 'Asset', image, kind: 'assets' }); return this.assets(id) }
+  addAsset(id, { name, image, shot }) { this.addFrame(id, { name: name || 'Asset', image, kind: 'assets', shot }); return this.assets(id) }
   /** A 3D model as an asset: the GLB (data URL or base64) and a picture of it (PNG data URL) for its tile. */
   addModelAsset(id, { name, glb, image }) {
     const buf = Buffer.from(String(glb).replace(/^data:[^,]*,/, ''), 'base64')
@@ -648,4 +653,12 @@ function run(cmd, args, cwd) {
     child.on('error', (e) => reject(e.code === 'ENOENT' ? new Error(`${cmd} is not installed`) : e))
     child.on('close', (code) => (code === 0 ? resolve() : reject(new Error(`${cmd} failed: ${err.trim().slice(-400)}`))))
   })
+}
+
+/** A picture's 3D camera (see ShotMeta in src/editor/Model3D.tsx): kept with a layer or an asset as given, if it is
+ *  small and names its source asset. */
+function cleanShot(shot) {
+  if (!shot || typeof shot !== 'object' || typeof shot.asset !== 'string') return null
+  const json = JSON.stringify(shot)
+  return json.length < 4000 ? JSON.parse(json) : null
 }

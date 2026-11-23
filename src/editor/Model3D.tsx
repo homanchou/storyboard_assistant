@@ -10,7 +10,7 @@ import { useEffect, useRef, useState } from 'react'
 import * as THREE from 'three'
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
-import { Box, Check, Copy, ImagePlus, Layers, Loader2, RotateCcw, X } from 'lucide-react'
+import { Box, Check, Copy, Loader2, RotateCcw, X } from 'lucide-react'
 import type { Asset } from './api'
 import { CameraControls, NO_MOVE, type CamMoves } from './CameraTool'
 import { buildSet, setStart, type Plan } from './SetPlan'
@@ -119,6 +119,8 @@ export function photograph(m: Model, w: number, h: number, from?: { camera: THRE
     camera.quaternion.copy(from.camera.quaternion)
     camera.fov = from.camera.fov
     camera.zoom = from.camera.zoom
+    camera.near = from.camera.near // (the cutaway: walls nearer than it are not drawn)
+    camera.far = Math.max(camera.far, from.camera.far)
     // the same lens across the wider of the two shapes
     const a0 = from.camera.aspect, a1 = w / h
     if (Math.abs(a0 - a1) > 1e-3) camera.fov = (2 * Math.atan(Math.tan((from.camera.fov * Math.PI) / 360) * Math.max(1, a0 / a1)) * 180) / Math.PI
@@ -385,17 +387,29 @@ export function ModelMaker({ source, name, onKeep, onClose }: {
  * camera moves (pan, tilt, dolly, truck, pedestal, arc, crane, zoom, dutch) go on top of that, as on a real crew.
  */
 type Rig = { yaw: number; pitch: number; dist: number; target: THREE.Vector3 }
-export type StageHandle = { capture: (w: number, h: number) => HTMLCanvasElement; home: () => void }
+/** The rig as plain numbers (kept with a shot, to pick the camera up again later). */
+export type ShotRig = { yaw: number; pitch: number; dist: number; target: number[] }
+/** Where a picture taken in a 3D view came from: that plan or model asset, and the camera exactly, so "Simulate
+ *  camera move" on the picture (as a layer or an asset) reopens the 3D view there instead of guessing from depth. */
+export type ShotMeta = { asset: string; rig: ShotRig; moves: CamMoves; lens: number; near: number }
+export type StageHandle = {
+  capture: (w: number, h: number) => HTMLCanvasElement; home: () => void
+  rig: () => ShotRig // the camera's base position now (the moves go on top)
+}
 export type Stage3D = {
   asset: Asset; moves: CamMoves; lens: number; look: 'clay' | 'colour'; grid: boolean
   dist: number; coloured: boolean; state: 'loading' | 'ready' | 'error'; error?: string
   plan?: Plan // a set built from a set plan (in metres, flown through), instead of the asset's GLB
+  near: number // the cutaway: nothing nearer the camera than this (metres in a set) is drawn, so a wall behind it vanishes
+  shot?: ShotMeta // start here (a picture's camera picked up again), not at the plan's start or the model's home
 }
+const rigFromShot = (r: ShotRig): Rig => ({ yaw: r.yaw, pitch: r.pitch, dist: r.dist, target: new THREE.Vector3(r.target[0], r.target[1], r.target[2]) })
 /** A set's first lens: the picture's own when it was predicted from one (so the start view matches it), else 24 mm. */
 const planLens = (plan: Plan) => plan.projection
   ? Math.round(Math.max(14, Math.min(135, 18 / Math.tan(THREE.MathUtils.degToRad(plan.projection.hfov) / 2)))) : 24
-export const newStage = (asset: Asset, plan?: Plan): Stage3D =>
-  ({ asset, plan, moves: { ...NO_MOVE }, lens: plan ? planLens(plan) : 35, look: 'clay', grid: true, dist: 4, coloured: false, state: 'loading' })
+export const newStage = (asset: Asset, plan?: Plan, shot?: ShotMeta): Stage3D =>
+  ({ asset, plan, moves: shot ? { ...NO_MOVE, ...shot.moves } : { ...NO_MOVE }, lens: shot?.lens ?? (plan ? planLens(plan) : 35),
+    look: 'clay', grid: true, dist: 4, coloured: false, state: 'loading', near: shot?.near ?? 0, shot })
 
 const homeRig = (lens: number, aspect: number): Rig => {
   const vfov = (vfovFor(lens, aspect) * Math.PI) / 180
@@ -407,7 +421,7 @@ function lookDir(r: Rig) {
   return new THREE.Vector3(-Math.cos(r.pitch) * Math.sin(r.yaw), -Math.sin(r.pitch), -Math.cos(r.pitch) * Math.cos(r.yaw))
 }
 
-function pose(cam: THREE.PerspectiveCamera, r: Rig, m: CamMoves, lens: number, aspect: number) {
+function pose(cam: THREE.PerspectiveCamera, r: Rig, m: CamMoves, lens: number, aspect: number, near = 0) {
   const d2r = THREE.MathUtils.degToRad
   const yaw = r.yaw + d2r(m.arc), pitch = THREE.MathUtils.clamp(r.pitch + d2r(m.crane), -1.55, 1.55)
   const dir = new THREE.Vector3(Math.cos(pitch) * Math.sin(yaw), Math.sin(pitch), Math.cos(pitch) * Math.cos(yaw))
@@ -418,7 +432,7 @@ function pose(cam: THREE.PerspectiveCamera, r: Rig, m: CamMoves, lens: number, a
   cam.rotation.set(-pitch + d2r(m.tilt), yaw - d2r(m.pan), -d2r(m.roll))
   cam.aspect = aspect
   cam.fov = vfovFor(lens * m.zoom, aspect)
-  cam.near = Math.max(0.005, r.dist / 500)
+  cam.near = Math.max(0.005, r.dist / 500, near)
   cam.updateProjectionMatrix()
 }
 
@@ -432,14 +446,14 @@ export function ModelStage({ stage, aspect, handle, onChange, onClose }: {
   const canvas = useRef<HTMLCanvasElement>(null)
   const t = useRef<{ renderer: THREE.WebGLRenderer; scene: THREE.Scene; camera: THREE.PerspectiveCamera; grid: THREE.GridHelper } | null>(null)
   const model = useRef<Model | null>(null)
-  const rig = useRef<Rig>(stage.plan ? setStart(stage.plan) : homeRig(stage.lens, aspect))
+  const rig = useRef<Rig>(stage.shot ? rigFromShot(stage.shot.rig) : stage.plan ? setStart(stage.plan) : homeRig(stage.lens, aspect))
   const latest = useRef(stage)
   latest.current = stage
   const [drag, setDrag] = useState<'' | 'tumble' | 'pan' | 'dolly'>('')
   const draw = () => {
     const x = t.current
     if (!x) return
-    pose(x.camera, rig.current, latest.current.moves, latest.current.lens, aspect)
+    pose(x.camera, rig.current, latest.current.moves, latest.current.lens, aspect, latest.current.near)
     x.renderer.render(x.scene, x.camera)
   }
 
@@ -455,7 +469,7 @@ export function ModelStage({ stage, aspect, handle, onChange, onClose }: {
     handle.current = {
       capture: (w, h) => {
         const cam = new THREE.PerspectiveCamera()
-        pose(cam, rig.current, latest.current.moves, latest.current.lens, w / h)
+        pose(cam, rig.current, latest.current.moves, latest.current.lens, w / h, latest.current.near)
         return model.current ? photograph(model.current, w, h, { camera: cam }) : document.createElement('canvas')
       },
       home: () => {
@@ -464,6 +478,7 @@ export function ModelStage({ stage, aspect, handle, onChange, onClose }: {
         onChange({ dist: rig.current.dist })
         draw()
       },
+      rig: () => { const r = rig.current; return { yaw: r.yaw, pitch: r.pitch, dist: r.dist, target: [r.target.x, r.target.y, r.target.z] } },
     }
     return () => { renderer.dispose(); t.current = null; handle.current = null }
   }, []) // eslint-disable-line react-hooks/exhaustive-deps
@@ -476,7 +491,7 @@ export function ModelStage({ stage, aspect, handle, onChange, onClose }: {
         if (stage.plan) { // a set: built here, at its real size
           const set = await buildSet(stage.plan)
           loaded = { root: set.root, coloured: false, triangles: set.triangles }
-          rig.current = setStart(stage.plan)
+          if (!stage.shot) rig.current = setStart(stage.plan)
         } else {
           const r = await fetch(stage.asset.model!)
           if (!r.ok) throw new Error(`could not read the file (${r.status})`)
@@ -506,7 +521,7 @@ export function ModelStage({ stage, aspect, handle, onChange, onClose }: {
     }
     draw()
   },
-    [stage.look, stage.grid, stage.moves, stage.lens]) // eslint-disable-line react-hooks/exhaustive-deps
+    [stage.look, stage.grid, stage.moves, stage.lens, stage.near]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // fit the view in the main area at the frame's shape
   useEffect(() => {
@@ -529,8 +544,7 @@ export function ModelStage({ stage, aspect, handle, onChange, onClose }: {
     const key = (e: KeyboardEvent) => {
       const tg = e.target as HTMLElement | null
       if (tg instanceof HTMLInputElement || tg instanceof HTMLTextAreaElement) return
-      if (e.key === 'Escape') onClose()
-      else if ((e.key === 'f' || e.key === 'F') && !e.ctrlKey && !e.metaKey) handle.current?.home() // (Maya: F frames)
+      if ((e.key === 'f' || e.key === 'F') && !e.ctrlKey && !e.metaKey) handle.current?.home() // (Maya: F frames)
     }
     window.addEventListener('keydown', key)
     return () => window.removeEventListener('keydown', key)
@@ -643,19 +657,19 @@ export function ModelStage({ stage, aspect, handle, onChange, onClose }: {
       <div className="m3-stage-hud">
         <Box size={13} /> {stage.asset.name}{stage.plan ? ' (3D set)' : ''} · {Math.round(stage.lens * stage.moves.zoom)} mm
         <span>{stage.plan
-          ? 'Left-drag look round · middle-drag pan · right-drag or wheel dolly · WASD / arrows fly, Q E down / up, Shift faster · F back to the start · Esc back to the plan'
-          : 'Left-drag tumble · middle-drag pan · right-drag or wheel dolly · F frames it · Esc closes'}</span>
+          ? 'Left-drag look round · middle-drag pan · right-drag or wheel dolly · WASD / arrows fly, Q E down / up, Shift faster · F back to the start'
+          : 'Left-drag tumble · middle-drag pan · right-drag or wheel dolly · F frames it'}</span>
       </div>
     </div>
   )
 }
 
-/** The left panel while a 3D asset is in the main view: the crew's moves, the lens, and taking the view. */
-export function ModelPanel({ stage, frameName, onChange, handle, onLayer, onPicture, onCopy, onClose }: {
-  stage: Stage3D; frameName: string | null
+/** The left panel of a 3D view: the crew's moves and the look. The lens, the cutaway and taking the shot are in the
+ *  bar under the view (ShotBar). */
+export function ModelPanel({ stage, onChange, handle }: {
+  stage: Stage3D
   onChange: (s: Partial<Stage3D>) => void
   handle: React.MutableRefObject<StageHandle | null>
-  onLayer: () => void; onPicture: () => void; onCopy: () => void; onClose: () => void
 }) {
   const ready = stage.state === 'ready'
   return (
@@ -664,21 +678,36 @@ export function ModelPanel({ stage, frameName, onChange, handle, onLayer, onPict
       <p className="ed-hint">Mouse in the view, as in Maya: left-drag tumbles, middle-drag pans, right-drag or the wheel dollies. Or drag the moves below.
         {stage.plan && ' WASD or the arrow keys fly the camera; Q and E go down and up; Shift goes faster.'}</p>
       <CameraControls moves={stage.moves} scene={{ depth: stage.dist, mm: stage.lens }} onMoves={(moves) => onChange({ moves })} />
-      <LensSlider lens={stage.lens} onLens={(lens) => onChange({ lens })} />
       <label className="m3-check"><input type="checkbox" checked={stage.grid} onChange={(e) => onChange({ grid: e.target.checked })} />
-        {stage.plan ? ' Wall looks and the 1 m floor grid (off: plain grey; shows in captures)' : ' Ground grid (not in captures)'}</label>
+        {stage.plan ? ' Wall looks and the 1 m floor grid (off: plain grey; shows in shots)' : ' Ground grid (not in shots)'}</label>
       {stage.coloured && (
         <button className="ed-btn" onClick={() => onChange({ look: stage.look === 'clay' ? 'colour' : 'clay' })}>{stage.look === 'clay' ? 'Show colours' : 'Show as clay'}</button>
       )}
       <button className="ed-btn" onClick={() => handle.current?.home()} disabled={!ready}><RotateCcw size={14} /> {stage.plan ? 'Back to the start (F)' : 'Frame the model (F)'}</button>
-      <h4>Capture this view</h4>
-      <button className="ed-btn primary" onClick={onLayer} disabled={!ready || !frameName}
-        title={frameName ? `A new top layer of “${frameName}”, at the frame's size` : 'Open a frame first'}>
-        <Layers size={14} /> {frameName ? `New layer in “${frameName.slice(0, 18)}”` : 'New layer (open a frame first)'}
+    </div>
+  )
+}
+
+/** Under a 3D view: the lens, the cutaway (sets), and Copy: the shot goes on the clipboard, to paste where it is
+ *  wanted (Layers: a new layer; Project frames: a new frame; Project assets: a new picture asset). */
+export function ShotBar({ stage, onChange, onCopy, copied }: {
+  stage: Stage3D; onChange: (s: Partial<Stage3D>) => void; onCopy: () => void; copied: boolean
+}) {
+  const ready = stage.state === 'ready'
+  return (
+    <div className="m3-shotbar">
+      <LensSlider lens={stage.lens} onLens={(lens) => onChange({ lens })} />
+      {stage.plan && (
+        <label className="m3-near" title="Walls nearer the camera than this are not drawn: back the camera out through a wall and cut it away">
+          <span>Cut away walls nearer than</span>
+          <input type="range" min={0} max={60} value={Math.round(stage.near * 10)} onChange={(e) => onChange({ near: Number(e.target.value) / 10 })} />
+          <b>{stage.near ? `${stage.near.toFixed(1)} m` : 'off'}</b>
+        </label>
+      )}
+      <button className={`ed-btn primary m3-copy ${copied ? 'done' : ''}`} onClick={onCopy} disabled={!ready}
+        title="Copy the shot (at the frame's shape). Then click Layers, Project frames or Project assets and press Ctrl+V">
+        {copied ? <Check size={14} /> : <Copy size={14} />} {copied ? 'Copied' : 'Copy shot'}
       </button>
-      <button className="ed-btn" onClick={onPicture} disabled={!ready}><ImagePlus size={14} /> Save as a picture asset</button>
-      <button className="ed-btn" onClick={onCopy} disabled={!ready} title="Then open a frame, pick a layer and Ctrl+V"><Copy size={14} /> Copy (paste with Ctrl+V)</button>
-      <button className="ed-btn" onClick={onClose}><X size={14} /> {stage.plan ? 'Back to the plan (Esc)' : 'Close 3D view (Esc)'}</button>
     </div>
   )
 }

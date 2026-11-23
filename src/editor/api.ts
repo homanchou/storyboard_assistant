@@ -1,3 +1,4 @@
+import type { ShotMeta } from './Model3D'
 import type { Mat } from './doc'
 
 /** An open project. `slug` is its id; `file` is its .sba project file and `home` the folder it lives in. */
@@ -9,6 +10,7 @@ export type RecentProject = { id: string; title: string; file: string; display: 
 export type FrameText = { dialogue?: string; action?: string }
 export type FrameInfo = { id: string; name: string; width: number; height: number; updated: number; created: number; thumb: string | null; text?: FrameText
   model?: string // a 3D model asset: its GLB's address
+  shot?: ShotMeta // a picture taken in a 3D view: its plan or model asset and camera (to pick the camera up again)
   plan?: string // a set plan asset: its plan's address
 }
 export type Project = ProjectInfo & {
@@ -26,7 +28,7 @@ export type Asset = FrameInfo & { url: string }
 const asAssets = (xs: FrameInfo[]): Asset[] => xs.map((a) => ({ ...a, url: a.thumb ?? '' }))
 export type LayerJson = {
   id: string; name: string; visible: boolean; opacity: number; matrix: Mat
-  file?: string | null; url?: string | null; image?: string; note?: string
+  file?: string | null; url?: string | null; image?: string; note?: string; shot?: ShotMeta
 }
 export type FrameJson = { id: string; name: string; width: number; height: number; layers: LayerJson[]; activeLayer: string | null; updated?: number }
 
@@ -69,10 +71,10 @@ export const api = {
   frame: (slug: string, id: string, kind: DocKind = 'frames') => call<FrameJson>('GET', `/api/ed/frame?${q({ slug, id, kind })}`),
   saveFrame: (slug: string, frame: FrameJson, thumb?: string, kind: DocKind = 'frames') =>
     call<FrameJson>('PUT', '/api/ed/frame', { slug, frame, thumb, kind }),
-  addFrame: (slug: string, body: { name?: string; image?: string; width?: number; height?: number; after?: string; kind?: DocKind }) =>
+  addFrame: (slug: string, body: { name?: string; image?: string; width?: number; height?: number; after?: string; kind?: DocKind; shot?: ShotMeta }) =>
     call<FrameJson>('POST', '/api/ed/frames', { slug, ...body }),
   assets: async (slug: string) => asAssets(await call<FrameInfo[]>('GET', `/api/ed/assets?${q({ slug })}`)),
-  addAsset: async (slug: string, name: string, image: string) => asAssets(await call<FrameInfo[]>('POST', '/api/ed/assets', { slug, name, image })),
+  addAsset: async (slug: string, name: string, image: string, shot?: ShotMeta) => asAssets(await call<FrameInfo[]>('POST', '/api/ed/assets', { slug, name, image, shot })),
   addModelAsset: async (slug: string, name: string, glb: string, image: string) =>
     asAssets(await call<FrameInfo[]>('POST', '/api/ed/assets/model', { slug, name, glb, image })),
   /** A new set plan asset; answers its id and the assets. */

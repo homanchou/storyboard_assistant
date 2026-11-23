@@ -8,7 +8,7 @@
  */
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Box, Brush as BrushIcon, Camera, ChevronDown as Caret, Copy, Eraser, Eye, EyeOff, FilePlus2, Film, FolderOpen, ImagePlus, Lasso, LogOut, MousePointer2,
-  Info, PenLine, Plus, RectangleHorizontal, Redo2, RotateCcw, Sparkles, SunMedium, Trash2, Undo2, Wand2, X, ArrowLeftRight, ChevronUp, ChevronDown, House } from 'lucide-react'
+  Info, PenLine, Plus, RectangleHorizontal, Redo2, RotateCcw, Sparkles, SunMedium, Trash2, Undo2, Wand2, X, ArrowLeftRight, ChevronUp, ChevronDown, House, Loader2 } from 'lucide-react'
 import AdjustPanel, { ADJUSTMENTS, type AdjKind, type Preview, type Target } from './Adjust'
 import AssetGenerator from './AssetGenerator'
 import { CameraControls, CameraView, NO_MOVE, type CamMoves, type CamScene } from './CameraTool'
@@ -17,9 +17,10 @@ import '../lab/lab.css'
 import { aiEdit, aiHealth, api, readFileAsDataUrl, type Asset, type DocKind, type FrameInfo, type FrameJson, type FrameText, type Project } from './api'
 import ShotNotes from './ShotNotes'
 import { FrameShapeDialog, ratioText, refit, type Shape } from './FrameShape'
-import { ModelMaker, ModelPanel, ModelStage, bufferToBase64, loadGlb, modelPicture, newStage, type Stage3D, type StageHandle } from './Model3D'
+import { ModelMaker, bufferToBase64, loadGlb, modelPicture, type ShotMeta } from './Model3D'
+import AssetManager, { type AmOpen } from './AssetManager'
 import ProjectPicker from './ProjectPicker'
-import { PlanPanel, PlanView, cleanPlan, fromPrediction, newPlan, planPicture, type Plan, type PlanState, type PredictedPlan } from './SetPlan'
+import { fromPrediction, newPlan, planPicture, type PredictedPlan } from './SetPlan'
 import ExportDialog, { fmtTime, runtime } from './ExportDialog'
 import About from './About'
 import {
@@ -32,7 +33,9 @@ import './editor.css'
 
 type Snapshot = { layers: Layer[]; activeId: string | null; label: string }
 /** Copied pixels and where they were in their frame (frame px). */
-type Clip = { canvas: HTMLCanvasElement; x: number; y: number; name: string }
+type Clip = { canvas: HTMLCanvasElement; x: number; y: number; name: string; shot?: ShotMeta }
+/** Where Ctrl+V puts what was copied: the panel clicked last (the canvas counts as Layers). */
+type PasteTo = 'layers' | 'frames' | 'assets'
 const HISTORY = 40
 const OPEN_PROJECT = 'storyboard.openProject' // (sessionStorage: this tab's project, so a reload stays in it)
 
@@ -73,61 +76,21 @@ export default function Editor() {
   const [about, setAbout] = useState(false)
   const [shaping, setShaping] = useState(false) // Project > Frame shape…
   const [maker, setMaker] = useState<{ canvas: HTMLCanvasElement; name: string } | null>(null) // Make 3D model…
-  const [stage3, setStage3] = useState<Stage3D | null>(null) // a 3D asset in the main view, driven like a camera
-  const stageHandle = useRef<StageHandle | null>(null)
-  const changeStage = useCallback((s: Partial<Stage3D>) => setStage3((x) => x && { ...x, ...s }), [])
-  const closeStage = useCallback(() => setStage3(null), [])
-  // a set plan asset open in the main view (its 3D set, when generated, is stage3 on top of it)
-  const [planEd, setPlanEd] = useState<PlanState | null>(null)
-  const planBase = useRef<Plan | null>(null) // the plan as last saved
-  const planDirty = useRef<{ slug: string; id: string; plan: Plan } | null>(null)
-  const planTimer = useRef(0)
-  /** Save the open plan now if it changed (its picture too, for the asset's tile). */
-  const flushPlan = () => {
-    window.clearTimeout(planTimer.current)
-    const d = planDirty.current
-    planDirty.current = null
-    if (!d) return
-    planBase.current = d.plan
-    api.savePlan(d.slug, d.id, d.plan, planPicture(d.plan).toDataURL('image/png'))
-      .then(setAssets).catch((e) => setStatus(`Could not save the plan: ${(e as Error).message}`))
-  }
-  useEffect(() => {
-    const p = projectRef.current
-    if (!planEd || !p || planEd.plan === planBase.current) return
-    planDirty.current = { slug: p.slug, id: planEd.asset.id, plan: planEd.plan }
-    window.clearTimeout(planTimer.current)
-    planTimer.current = window.setTimeout(flushPlan, 800)
-  }, [planEd?.plan]) // eslint-disable-line react-hooks/exhaustive-deps
-  const closePlan = () => { flushPlan(); setPlanEd(null) }
-  const openPlan = async (a: Asset) => {
-    if (planEd?.asset.id === a.id) return setStage3(null)
-    closePlan()
-    setStage3(null)
-    try {
-      const r = await fetch(a.plan!)
-      if (!r.ok) throw new Error(`could not read it (${r.status})`)
-      const plan = cleanPlan(await r.json())
-      planBase.current = plan
-      setPlanEd({ asset: a, plan, sel: null, tool: 'select', past: [], future: [] })
-    } catch (e) { setStatus(`Could not open the plan: ${(e as Error).message}`) }
-  }
+  // the asset manager (a modal over the storyboard): a project asset open to look at, change, or take shots from
+  const [am, setAm] = useState<AmOpen | null>(null)
+  const closeAm = useCallback(() => setAm(null), [])
+  const [pasteTo, setPasteTo] = useState<PasteTo>('layers')
   const newSetPlan = async () => {
     const p = projectRef.current
     if (!p) return
     try {
       const plan = newPlan()
-      const r = await api.addPlanAsset(p.slug, 'Set plan', plan, planPicture(plan).toDataURL('image/png'))
+      const r = await api.addPlanAsset(p.slug, 'Floor plan', plan, planPicture(plan).toDataURL('image/png'))
       setAssets(r.assets)
       const a = r.assets.find((x) => x.id === r.id)
-      if (a) { setNav({ where: 'assets', id: a.id }); await openPlan(a) }
-      setStatus('New set plan: draw rooms, put in doors and windows, then Generate 3D set')
-    } catch (e) { setStatus(`Could not make a set plan: ${(e as Error).message}`) }
-  }
-  const generateSet = () => {
-    if (!planEd?.plan.rooms.length) return
-    flushPlan()
-    setStage3(newStage(planEd.asset, planEd.plan))
+      if (a) { setNav({ where: 'assets', id: a.id }); setAm({ asset: a, tab: 'plan' }) }
+      setStatus('New floor plan: draw rooms, put in doors and windows, then the 3D view (top right) to fly through it')
+    } catch (e) { setStatus(`Could not make a floor plan: ${(e as Error).message}`) }
   }
   const projectRef = useRef(project)
   projectRef.current = project
@@ -181,6 +144,7 @@ export default function Editor() {
   const [aiLoading, setAiLoading] = useState('') // what the AI service is loading while it starts
   const [prompt, setPrompt] = useState('')
   const [busy, setBusy] = useState('')
+  const [busyStage, setBusyStage] = useState('') // what the AI service says a busy job is doing now (watchJob)
 
   useEffect(() => {
     let stop = false
@@ -215,7 +179,7 @@ export default function Editor() {
             canvas = newCanvas(img.naturalWidth, img.naturalHeight)
             ctx2d(canvas).drawImage(img, 0, 0)
           } else canvas = newCanvas(f.width, f.height)
-          return { id: l.id, name: l.name, visible: l.visible, opacity: l.opacity, matrix: l.matrix ?? [...IDENTITY], canvas, dirty: false, note: l.note }
+          return { id: l.id, name: l.name, visible: l.visible, opacity: l.opacity, matrix: l.matrix ?? [...IDENTITY], canvas, dirty: false, note: l.note, shot: l.shot }
         }))
         if (!layers.length) layers.push({ ...newLayer('Background', f.width, f.height, '#ffffff'), id: 'bg' })
         // an asset is one plain image: one made with several layers (or a moved one) is flattened, and saved so when opened
@@ -279,8 +243,7 @@ export default function Editor() {
 
   const closeProject = async () => {
     await flushSave()
-    closePlan()
-    setStage3(null)
+    setAm(null)
     sessionStorage.removeItem(OPEN_PROJECT)
     cache.current.clear()
     histories.current.clear()
@@ -327,7 +290,7 @@ export default function Editor() {
     const body: FrameJson = {
       id: d.id, name: d.name, width: d.width, height: d.height, activeLayer: d.activeId,
       layers: d.layers.map((l) => ({ id: l.id, name: l.name, visible: l.visible, opacity: l.opacity, matrix: l.matrix,
-        note: l.note, image: l.dirty ? l.canvas.toDataURL('image/png') : undefined })),
+        note: l.note, shot: l.shot, image: l.dirty ? l.canvas.toDataURL('image/png') : undefined })),
     }
     sent.forEach((l) => (l.dirty = false))
     const thumb = composite(d, { background: '#ffffff', scale: Math.min(1, 320 / d.width) }).toDataURL('image/jpeg', 0.85)
@@ -511,13 +474,14 @@ export default function Editor() {
     if (!b) return setStatus(`Nothing to copy: the ${selection ? 'selected area' : 'layer'} of ${from} is empty${merged ? '' : ' (Shift+Ctrl+C copies everything visible)'}`)
     const canvas = newCanvas(b.w, b.h)
     ctx2d(canvas).drawImage(full, -b.x, -b.y)
-    setClip({ canvas, x: b.x, y: b.y, name: merged ? `${short(d.name, 20)} (merged)` : d.kind === 'assets' ? d.name : active!.name })
+    setClip({ canvas, x: b.x, y: b.y, name: merged ? `${short(d.name, 20)} (merged)` : d.kind === 'assets' ? d.name : active!.name,
+      shot: !merged && !selection ? active!.shot : undefined })
     try { // the system clipboard too, for other programs (needs the page focused; never essential)
       const png = new Promise<Blob>((res, rej) => canvas.toBlob((bl) => (bl ? res(bl) : rej(new Error('png'))), 'image/png'))
       navigator.clipboard?.write([new ClipboardItem({ 'image/png': png })]).catch(() => {})
     } catch { /* no clipboard access */ }
     if (cut) clearSelection('Cut')
-    setStatus(`${cut ? 'Cut' : merged ? 'Copied everything visible' : 'Copied'} ${b.w}×${b.h} px${merged ? '' : ` from ${from}`}: Ctrl+V pastes it as a new layer in any frame`)
+    setStatus(`${cut ? 'Cut' : merged ? 'Copied everything visible' : 'Copied'} ${b.w}×${b.h} px${merged ? '' : ` from ${from}`}: Ctrl+V pastes it into the panel clicked last (Layers, Project frames or Project assets)`)
   }
   const pasteClip = (c: Clip) => {
     const d = docRef.current
@@ -529,20 +493,46 @@ export default function Editor() {
     const at = fits ? { x: c.x, y: c.y } : { x: (d.width - s * w) / 2, y: (d.height - s * h) / 2 }
     pushUndo('Paste')
     const l: Layer = { id: uid(), name: short(c.name, 30), visible: true, opacity: 1, matrix: [s, 0, 0, s, at.x, at.y],
-      canvas: cloneCanvas(c.canvas), dirty: true, note: 'pasted' }
+      canvas: cloneCanvas(c.canvas), dirty: true, note: c.shot ? '3D shot' : 'pasted', ...(c.shot ? { shot: c.shot } : {}) }
     insertAbove(l, active)
     setSelection(null)
     changed(l)
     setStatus(`Pasted as a new layer${s < 1 ? ` (scaled to ${Math.round(s * 100)}%)` : ''}: the Picker (V) moves it`)
   }
-  /** Ctrl+V: an image another program put on the system clipboard, else (or if it is this app's own copy) the copy. */
+  /** Copied pixels as a new frame (fitted into the project's frame shape, after the open one), which opens. */
+  const pasteFrame = async (c: Clip) => {
+    const p = projectRef.current
+    if (!p) return
+    try {
+      const after = docRef.current?.kind === 'frames' ? docRef.current.id : undefined
+      const f = await api.addFrame(p.slug, { name: short(c.name, 40), image: c.canvas.toDataURL('image/png'), after, shot: c.shot })
+      const fresh = await api.project(p.slug)
+      setProject(fresh)
+      projectRef.current = fresh
+      pickFrame(f.id)
+      setStatus(`Pasted as a new frame "${f.name}"`)
+    } catch (e) { setStatus(`Could not make a frame: ${(e as Error).message}`) }
+  }
+  /** Copied pixels as a new picture asset. */
+  const pasteAsset = async (c: Clip) => {
+    const p = projectRef.current
+    if (!p) return
+    try {
+      setAssets(await api.addAsset(p.slug, short(c.name, 60), c.canvas.toDataURL('image/png'), c.shot))
+      setStatus(`Pasted as a new asset "${short(c.name, 40)}"${c.shot ? ' (it keeps its 3D camera)' : ''}`)
+    } catch (e) { setStatus(`Could not add the asset: ${(e as Error).message}`) }
+  }
+  const pasteInto = (c: Clip) => (pasteTo === 'frames' ? pasteFrame(c) : pasteTo === 'assets' ? pasteAsset(c) : pasteClip(c))
+  /** Ctrl+V: an image another program put on the system clipboard, else (or if it is this app's own copy) the copy,
+   *  into the panel clicked last: Layers (or the canvas) a new layer, Project frames a new frame, Project assets an asset. */
   const onPaste = useRef<(e: ClipboardEvent | null) => void>(() => {})
   const pasteSeen = useRef(true)
   onPaste.current = async (e: ClipboardEvent | null) => {
     pasteSeen.current = true
     const t = (e?.target ?? document.activeElement) as HTMLElement | null
     if (t instanceof HTMLInputElement || t instanceof HTMLTextAreaElement || t?.isContentEditable) return
-    if (!docRef.current) return
+    if (am || adjust || document.querySelector('.ed-modal')) return // (a modal is open: nothing changes underneath it)
+    if (!docRef.current && pasteTo === 'layers') return
     e?.preventDefault()
     const file = Array.from(e?.clipboardData?.items ?? []).find((i) => i.type.startsWith('image/'))?.getAsFile()
     if (file) {
@@ -551,11 +541,11 @@ export default function Editor() {
         if (!(clip && img.width === clip.canvas.width && img.height === clip.canvas.height)) {
           const canvas = newCanvas(img.width, img.height)
           ctx2d(canvas).drawImage(img, 0, 0)
-          return pasteClip({ canvas, x: -1, y: -1, name: 'Pasted image' })
+          return pasteInto({ canvas, x: -1, y: -1, name: 'Pasted image' })
         }
       } catch { /* not an image the browser can read: fall back to the app's own copy */ }
     }
-    if (clip) pasteClip(clip)
+    if (clip) pasteInto(clip)
     else setStatus('Nothing to paste: select an area and copy it first (Ctrl+C)')
   }
   useEffect(() => {
@@ -563,6 +553,25 @@ export default function Editor() {
     window.addEventListener('paste', on)
     return () => window.removeEventListener('paste', on)
   }, [])
+
+  /** While an AI request with this job id runs: what the service says it is doing (loading a model, waiting for the
+   *  GPU, a step of the work) shows on the busy card. Returns the stop function. */
+  const watchJob = (job: string) => {
+    let live = true
+    const poll = async () => {
+      try {
+        const r = await (await fetch(`/ai/progress?ids=${job}`)).json() as {
+          ready: boolean; service: { stage: string } | null; jobs: Record<string, { stage: string; frac: number | null }> }
+        if (!live) return
+        const j = r.jobs[job]
+        setBusyStage(!r.ready && r.service ? `The AI is starting: ${r.service.stage}` : j?.stage
+          ? `${j.stage}${j.frac != null ? ` (${Math.round(j.frac * 100)}%)` : ''}` : 'Sending the picture to the AI')
+      } catch { if (live) setBusyStage('Waiting for the AI service') }
+    }
+    poll()
+    const t = window.setInterval(poll, 700)
+    return () => { live = false; window.clearInterval(t); setBusyStage('') }
+  }
 
   // --- AI on the active layer ------------------------------------------------------------------------------------------
   const runAi = async (label: string, job: () => Promise<string>) => {
@@ -614,6 +623,14 @@ export default function Editor() {
     const layer = d?.layers.find((l) => l.id === d.activeId)
     if (!d || !layer) return setStatus('Pick a layer to adjust first')
     if (!layer.visible) return setStatus(`"${layer.name}" is hidden: show it to adjust it`)
+    if (kind === 'camera' && layer.shot) { // taken in a 3D view: pick that camera up again (copy the new shot back)
+      const from = assetsRef.current.find((x) => x.id === layer.shot!.asset && (x.plan || x.model))
+      if (from) {
+        setAm({ asset: from, tab: '3d', shot: layer.shot })
+        return setStatus(`"${short(layer.name, 24)}" was taken in the 3D view of "${short(from.name, 24)}": move the camera, Copy shot, then Ctrl+V on Layers`)
+      }
+      setStatus(`The 3D asset this layer was taken in is gone: simulating the move from the picture's depth instead`)
+    }
     if (ADJUSTMENTS.find((a) => a.kind === kind)?.ai && kind !== 'camera' && ai !== 'ready')
       return setStatus(ai === 'off' ? 'The AI service is not running' : `The AI service is still loading: ${aiLoading || 'starting'}`)
     const alone = composite(d, { only: { ...layer, opacity: 1 } })
@@ -702,70 +719,63 @@ export default function Editor() {
       icon: { camera: <Camera size={14} />, levels: <SunMedium size={14} />, prompt: <Sparkles size={14} />, sketch: <PenLine size={14} /> }[a.kind],
       disabled: !layer || !!adjust || waits(a),
       run: () => startAdjust(a.kind),
-    })), {
-      label: 'Make 3D model…' + (ai === 'ready' ? '' : ai === 'off' ? ' (AI off)' : ` (AI loading: ${aiLoading.replace(/ \(.*\)$/, '') || 'starting'})`),
-      icon: <Box size={14} />, disabled: !layer || !!adjust || ai !== 'ready', run: makeModel,
-    }, {
-      label: 'Predict set plan…' + (ai === 'ready' ? '' : ai === 'off' ? ' (AI off)' : ' (AI loading)'),
-      icon: <House size={14} />, disabled: !d || !!adjust || !!busy || ai !== 'ready', run: predictPlan,
-    }] })
+    }))] })
   }
-  /** Image > Predict set plan…: the AI sketches a floor plan around the picture's camera (what it sees, and guesses at
-   *  the rest), kept as a new set plan asset and opened to change; the 3D view starts where the picture was taken. */
-  const predictPlan = async () => {
-    const d = docRef.current, p = projectRef.current
-    if (!d || !p) return
-    const name = short(d.name, 30)
-    const scale = Math.min(1, 1280 / Math.max(d.width, d.height))
-    const picture = composite(d, { background: '#ffffff', scale }).toDataURL('image/jpeg', 0.9)
+  /** Predict floor plan (a picture asset): the AI sketches a floor plan around the picture's camera (measured from its
+   *  depth indoors), kept as a new floor plan asset and opened; the 3D view starts where the picture was taken. */
+  const predictPlan = async (src: HTMLCanvasElement, assetName: string) => {
+    const p = projectRef.current
+    if (!p || busy) return
+    const name = short(assetName, 30)
+    const scale = Math.min(1, 1280 / Math.max(src.width, src.height))
+    const sized = newCanvas(Math.round(src.width * scale), Math.round(src.height * scale))
+    ctx2d(sized).drawImage(src, 0, 0, sized.width, sized.height)
+    const picture = sized.toDataURL('image/jpeg', 0.9)
+    const small = newCanvas(Math.min(640, sized.width), Math.round(Math.min(640, sized.width) * sized.height / sized.width))
+    ctx2d(small).drawImage(sized, 0, 0, small.width, small.height)
     const job = Math.random().toString(36).slice(2, 12)
     const t0 = performance.now()
-    setBusy(`Predicting a set plan from "${name}"…`)
-    const tick = window.setInterval(() => setBusy(`Predicting a set plan from "${name}"… ${Math.round((performance.now() - t0) / 1000)} s (usually under a minute)`), 1000)
+    setBusy(`Predicting a set plan from "${name}" (usually 15–60 s)`)
+    let stop = watchJob(job)
     try {
       const res = await fetch('/ai/setplan', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ image: picture, job }) })
       const body = await res.json().catch(() => ({}))
       if (!res.ok) throw new Error(body.detail || body.error || `The AI service answered ${res.status}`)
+      stop(); stop = () => {}
+      setBusyStage('Saving the plan to Project assets')
       const r = body as PredictedPlan
-      const plan = fromPrediction(r)
+      const plan = { ...fromPrediction(r), source: small.toDataURL('image/jpeg', 0.8) }
       if (!plan.rooms.length) throw new Error('the AI drew no rooms')
       const added = await api.addPlanAsset(p.slug, `${r.summary || name} plan`, plan, planPicture(plan).toDataURL('image/png'))
       setAssets(added.assets)
       const a = added.assets.find((x) => x.id === added.id)
-      if (a) { setNav({ where: 'assets', id: a.id }); await openPlan(a) }
-      setStatus(`Predicted "${a?.name}": ${plan.rooms.length} spaces, ${plan.openings.length} openings. A guess for inspiration: change it, then Generate 3D set (it starts where the picture was taken)`)
+      if (a) { setNav({ where: 'assets', id: a.id }); setAm({ asset: a, tab: 'plan' }) }
+      setStatus(`Predicted "${a?.name}": ${plan.rooms.length} spaces, ${plan.openings.length} openings. A guess: change it, then the 3D view (it starts where the picture was taken)`)
     } catch (e) {
       setStatus(`Could not predict a plan: ${(e as Error).message}`)
     } finally {
-      window.clearInterval(tick)
+      stop()
       setBusy('')
+      setBusyStage('')
+      void t0
     }
   }
-  /** Image > Make 3D model…: the layer (cropped to what it covers) or the asset goes to the model maker. */
-  const makeModel = () => {
-    const d = docRef.current
-    const layer = d?.layers.find((l) => l.id === d.activeId)
-    if (!d || !layer) return setStatus('Pick a layer to model first')
-    const alone = composite(d, { only: { ...layer, opacity: 1 } })
-    const px = ctx2d(alone).getImageData(0, 0, alone.width, alone.height).data
-    let x0 = alone.width, y0 = alone.height, x1 = -1, y1 = -1
-    for (let y = 0; y < alone.height; y++) for (let x = 0; x < alone.width; x++) {
-      if (px[(y * alone.width + x) * 4 + 3] < 8) continue
-      if (x < x0) x0 = x
-      if (x > x1) x1 = x
-      if (y < y0) y0 = y
-      if (y > y1) y1 = y
-    }
-    if (x1 < 0) return setStatus(`"${layer.name}" is empty: nothing to model`)
-    const canvas = newCanvas(x1 - x0 + 1, y1 - y0 + 1)
-    ctx2d(canvas).drawImage(alone, -x0, -y0)
-    setMaker({ canvas, name: short(d.kind === 'assets' ? d.name : layer.name, 30) })
+  /** Make 3D model… (a picture asset): the picture, cropped to what it covers, goes to the model maker. */
+  const makeModel = (src: HTMLCanvasElement, name: string) => {
+    const b = alphaBox(src)
+    if (!b) return setStatus(`"${name}" is empty: nothing to model`)
+    const canvas = newCanvas(b.w, b.h)
+    ctx2d(canvas).drawImage(src, -b.x, -b.y)
+    setMaker({ canvas, name: short(name, 30) })
   }
   const keepModel = async (name: string, glb: string, picture: string) => {
     const p = projectRef.current
     if (!p) return
-    setAssets(await api.addModelAsset(p.slug, name, glb, picture))
+    const list = await api.addModelAsset(p.slug, name, glb, picture)
+    setAssets(list)
     setMaker(null)
+    const made = list.filter((x) => x.model).sort((x, y) => (y.created || 0) - (x.created || 0))[0]
+    if (made) setAm({ asset: made })
     setStatus(`Kept "${name}" as a 3D asset: click it in Project assets to turn it and find a shot`)
   }
   /** Every frame to a new shape: its artwork scaled to fit and centred (bars, never cropping), saved, with thumbnails. */
@@ -798,47 +808,14 @@ export default function Editor() {
     setStatus(`Frames are now ${s.label} (${s.width} × ${s.height}); artwork was fitted and centred, nothing cut off`)
   }
 
-  // --- a 3D asset in the main view: its view captured -------------------------------------------------------------------
-  /** The view at the open frame's size (else 1920 wide at its shape), and a name for it. */
-  const captureView = () => {
-    const s = stage3, h = stageHandle.current, d = docRef.current
-    if (!s || !h) return null
-    const pr = projectRef.current
-    const W = d?.kind === 'frames' ? d.width : pr?.frameWidth ?? 1280, H = d?.kind === 'frames' ? d.height : pr?.frameHeight ?? 720
-    const aspect = W / H, w = W
-    return { canvas: h.capture(w, Math.round(w / aspect)), label: `${short(s.asset.name, 28)} · ${Math.round(s.lens * s.moves.zoom)} mm` }
-  }
-  /** As a new top layer of the open frame, to draw over; the 3D view closes to show it. */
-  const addViewLayer = () => {
-    const v = captureView(), d = docRef.current
-    if (!v) return
-    if (!d || d.kind !== 'frames') return setStatus('Open a frame first')
-    pushUndo('3D view')
-    const l: Layer = { id: uid(), name: v.label, visible: true, opacity: 1, matrix: [...IDENTITY], canvas: v.canvas, dirty: true, note: `3D view: ${v.label}` }
-    insertAbove(l, null) // on top: it is there to draw over
-    changed(l)
-    setStage3(null)
-    closePlan()
-    setStatus(`Added the 3D view as a new layer "${l.name}" on top of "${short(d.name, 20)}". Ctrl+Z undoes it`)
-  }
-  const saveViewPicture = async () => {
-    const v = captureView(), p = projectRef.current
-    if (!v || !p) return
+  // --- the asset manager's Copy: on the clipboard (this app's, with its 3D camera, and the system's) ---------------------
+  const copyFromAsset = (canvas: HTMLCanvasElement, name: string, shot?: ShotMeta) => {
+    setClip({ canvas, x: -1, y: -1, name, shot })
     try {
-      setAssets(await api.addAsset(p.slug, v.label, v.canvas.toDataURL('image/png')))
-      setStatus(`Saved the 3D view as a picture asset "${v.label}"`)
-    } catch (e) { setStatus(`Could not save the view: ${(e as Error).message}`) }
-  }
-  /** On the clipboard (this app's and the system's): Ctrl+V in a frame pastes it as a new layer. */
-  const copyView = () => {
-    const v = captureView()
-    if (!v) return
-    setClip({ canvas: v.canvas, x: 0, y: 0, name: v.label })
-    try {
-      const png = new Promise<Blob>((res, rej) => v.canvas.toBlob((bl) => (bl ? res(bl) : rej(new Error('png'))), 'image/png'))
+      const png = new Promise<Blob>((res, rej) => canvas.toBlob((bl) => (bl ? res(bl) : rej(new Error('png'))), 'image/png'))
       navigator.clipboard?.write([new ClipboardItem({ 'image/png': png })]).catch(() => {})
     } catch { /* this app's copy still pastes */ }
-    setStatus('Copied the 3D view: open a frame (or close the 3D view), pick a layer and Ctrl+V pastes it as a new layer')
+    setStatus(`Copied "${short(name, 40)}": close the asset, click Layers, Project frames or Project assets, and press Ctrl+V`)
   }
 
   // --- frames and timeline ----------------------------------------------------------------------------------------------
@@ -1070,6 +1047,7 @@ export default function Editor() {
       cache.current.delete(docKey(p.slug, a.id, 'assets'))
       histories.current.delete(a.id)
       if (nav?.where === 'assets' && nav.id === a.id) setNav(null)
+      if (am?.asset.id === a.id) setAm(null)
       setAssets(await api.deleteAsset(p.slug, a.id))
       setStatus(`Deleted "${a.name}" (moved to the project's .trash folder)`)
     } catch (e) {
@@ -1109,36 +1087,22 @@ export default function Editor() {
   const pickTimeline = (i: number) => {
     const t = projectRef.current?.timeline ?? []
     if (i < 0 || i >= t.length) return
-    setStage3(null)
-    closePlan()
     setNav({ where: 'timeline', index: i })
     openFrame(t[i])
     document.querySelectorAll('.ed-clip')[i]?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
   }
   const pickFrame = (id: string) => {
-    setStage3(null)
-    closePlan()
     setNav({ where: 'frames', id })
     openFrame(id)
     document.querySelector(`.ed-thumb[data-id="${CSS.escape(id)}"]`)?.scrollIntoView({ block: 'nearest' })
   }
+  /** An asset opens in the asset manager, over the storyboard (the open frame and layer stay as they are). */
   const pickAsset = (id: string) => {
     setNav({ where: 'assets', id })
     const a = assetsRef.current.find((x) => x.id === id)
-    if (a?.plan) { // a set plan: the main view becomes its plan, to draw (the open frame stays, to capture into)
-      if (adjust) return setStatus('Apply or cancel the open adjustment first')
-      openPlan(a)
-      return
-    }
-    closePlan()
-    if (a?.model) { // a 3D asset: the main view becomes its camera; the open frame stays (to capture into)
-      if (adjust) return setStatus('Apply or cancel the open adjustment first')
-      setStage3((s) => (s?.asset.id === a.id ? s : newStage(a)))
-      return
-    }
-    setStage3(null)
-    openFrame(id, projectRef.current?.slug, 'assets')
-    document.querySelector(`.ed-asset[data-id="${CSS.escape(id)}"]`)?.scrollIntoView({ block: 'nearest' })
+    if (!a) return
+    if (adjust) return setStatus('Apply or cancel the open adjustment first')
+    setAm({ asset: a })
   }
   const step = (dir: 'left' | 'right' | 'up' | 'down') => {
     if (!nav) return
@@ -1162,6 +1126,7 @@ export default function Editor() {
   const keys = useRef<(e: KeyboardEvent) => void>(() => {})
   keys.current = (e: KeyboardEvent) => {
     const t = e.target as HTMLElement
+    if (am) return // (the asset manager has its own keys)
     if (adjust && e.key === 'Escape') { e.preventDefault(); return cancelAdjust() }
     if (t instanceof HTMLInputElement || t instanceof HTMLTextAreaElement || t instanceof HTMLSelectElement) return
     const mod = e.ctrlKey || e.metaKey
@@ -1225,7 +1190,12 @@ export default function Editor() {
   if (!project) return ready ? <ProjectPicker error={pickerError} onOpen={(info) => openProject(info.slug)} /> : <div className="pp" />
 
   return (
-    <div className="ed">
+    <div className={`ed paste-${pasteTo} ${clip ? 'has-clip' : ''}`} onPointerDownCapture={(e) => {
+      const t = e.target as HTMLElement
+      const to: PasteTo | null = t.closest('.ed-assets') ? 'assets' : t.closest('.ed-frames, .ed-timeline') ? 'frames'
+        : t.closest('.ed-layers, .ed-main, .ed-tools') ? 'layers' : null
+      if (to && to !== pasteTo) setPasteTo(to)
+    }}>
       <header className="ed-top">
         <button className="ed-logo" onClick={() => setAbout(true)} title="About Storyboard Assistant: what it is for, what works so far">Storyboard</button>
         <button className="ed-project" onClick={projectMenu} title={`${project.file}\nClick for project options`}>
@@ -1240,12 +1210,13 @@ export default function Editor() {
           onKeyDown={(e) => { if (e.key === 'Enter') (e.target as HTMLInputElement).blur() }} title="Frame name" />}
         <button className="ed-icon" onClick={undo} disabled={!undoStack.current.length} title="Undo (Ctrl+Z)"><Undo2 size={16} /></button>
         <button className="ed-icon" onClick={redo} disabled={!redoStack.current.length} title="Redo (Ctrl+Shift+Z)"><Redo2 size={16} /></button>
-        <span className="ed-status">{busy || status}</span>
+        <span className="ed-status">{busy ? '' : status}</span>
         <span className={`ed-pill ${saveState}`}>{{ saved: 'Saved', saving: 'Saving…', unsaved: 'Unsaved', error: 'Not saved' }[saveState]}</span>
         <span className={`ed-pill ai-${ai}`} title={`Local AI service (ai/server.py)${aiLoading ? `: ${aiLoading}` : ''}`}>
           {ai === 'ready' ? 'AI ready' : ai === 'checking' ? `AI loading${aiLoading ? `: ${aiLoading.replace(/ \(.*\)$/, '')}` : '…'}` : 'AI off'}
         </span>
       </header>
+      {busy && <BusyCard label={busy} stage={busyStage} />}
 
       <aside className="ed-tools">
         <div className="ed-toolgrid">
@@ -1254,18 +1225,8 @@ export default function Editor() {
           <ToolButton on={tool === 'eraser'} onClick={() => setTool('eraser')} label="Eraser (E)"><Eraser size={18} /></ToolButton>
           <ToolButton on={tool === 'lasso'} onClick={() => setTool('lasso')} label="Lasso (L)"><Lasso size={18} /></ToolButton>
         </div>
-        <div className={`ed-options ${stage3 || planEd ? 'm3-on' : ''}`}>
-          {planEd && !stage3 && <PlanPanel state={planEd} set={setPlanEd} onGenerate={generateSet} onClose={closePlan} />}
-          {stage3 && (
-            <ModelPanel stage={stage3} frameName={doc?.kind === 'frames' ? doc.name : null} onChange={changeStage} handle={stageHandle}
-              onLayer={addViewLayer} onPicture={saveViewPicture} onCopy={copyView} onClose={closeStage} />
-          )}
-          {adjust && (
-            <AdjustPanel key={`${adjust.kind}|${adjust.target.layer.id}`} kind={adjust.kind} target={adjust.target} aiReady={ai === 'ready'}
-              onPreview={setPreview} onApply={applyAdjust} onCancel={cancelAdjust}
-              camera={<CameraControls moves={camMoves} scene={camScene} onMoves={setCamMoves} />} />
-          )}
-          {!adjust && (tool === 'brush' || tool === 'eraser') && (
+        <div className="ed-options">
+          {(tool === 'brush' || tool === 'eraser') && (
             <>
               <h4>{tool === 'brush' ? 'Brush' : 'Eraser'}</h4>
               <Slider label="Size" value={curBrush.size} min={1} max={200} unit="px" onChange={(v) => setCurBrush({ size: v })} />
@@ -1275,7 +1236,7 @@ export default function Editor() {
               <p className="ed-hint">[ ] size{tool === 'brush' ? ' · Alt+click picks a colour' : ''}{selection ? ' · paints inside the selection only' : ''}</p>
             </>
           )}
-          {!adjust && tool === 'move' && (
+          {tool === 'move' && (
             <>
               <h4>Picker</h4>
               <p className="ed-hint">Drag inside the box to move. Corner handles scale (Shift: free, Alt: from centre). Ctrl+side handle skews. Drag just outside a corner to rotate (Shift: 15°). Click other artwork to pick its layer.</p>
@@ -1283,7 +1244,7 @@ export default function Editor() {
               {clipButtons}
             </>
           )}
-          {!adjust && tool === 'lasso' && (
+          {tool === 'lasso' && (
             <>
               <h4>Lasso</h4>
               <p className="ed-hint">Draw around an area. Copy and cut, the brush and the AI actions then work inside it.</p>
@@ -1322,24 +1283,8 @@ export default function Editor() {
           onPickColor={setFg}
           onStatus={setStatus}
           onDropAsset={addAssetLayer}
-          preview={adjust && preview ? { layerId: adjust.target.layer.id, ...preview } : null}
+          preview={null}
         />
-        {adjust && adjust.kind !== 'camera' && (
-          <div className="ed-adj-block" title="Apply or cancel the adjustment first" />
-        )}
-        {adjust && preview?.compare && (
-          <Compare original={preview.compare.original} result={preview.canvas} title={preview.compare.title}
-            status={preview.compare.status} busy={preview.compare.busy} />
-        )}
-        {planEd && !stage3 && <PlanView key={planEd.asset.id} state={planEd} set={setPlanEd} onGenerate={generateSet} />}
-        {stage3 && (
-          <ModelStage stage={stage3} aspect={doc?.kind === 'frames' ? doc.width / doc.height : project.frameWidth / project.frameHeight} handle={stageHandle}
-            onChange={changeStage} onClose={closeStage} />
-        )}
-        {adjust?.kind === 'camera' && (
-          <CameraView source={camSource} moves={camMoves} onMoves={setCamMoves} aiReady={ai === 'ready'} aiWait={ai === 'off' ? 'off' : aiLoading} onScene={setCamScene}
-            onApply={applyCamera} onCancel={cancelAdjust} />
-        )}
       </main>
 
       {doc?.kind === 'frames' && (() => {
@@ -1406,15 +1351,51 @@ export default function Editor() {
           onImport={importFiles} onNew={newFrame} onDelete={deleteFrame} onMenu={(e, id) => frameMenu(e, id, false)} onAsset={addAssetToFrame}
           dupId={doc?.kind === 'frames' ? doc.id : nav?.where === 'frames' ? nav.id : null}
           onDuplicate={(id) => duplicateFrame(id, false, true).catch((e) => setStatus(`Could not duplicate: ${(e as Error).message}`))} />
-        <AssetsPanel assets={assets} openId={doc?.kind === 'assets' ? doc.id : null} picked={nav?.where === 'assets' ? nav.id : null}
+        <AssetsPanel assets={assets} openId={am?.asset.id ?? null} picked={nav?.where === 'assets' ? nav.id : null}
           onPick={pickAsset} onImport={importAssets} onMenu={assetMenu} onNewPlan={newSetPlan}
-          onGenerate={(a) => setGen({ source: a })} onDelete={setDelAsk} />
+          onGenerate={(a) => setGen({ source: a })} />
       </aside>
 
       <Timeline project={project} openId={doc?.id} picked={nav?.where === 'timeline' ? nav.index : null} onPick={pickTimeline} onAsset={addAssetToFrame}
         onChange={(t) => { setTimeline(t); if (nav?.where === 'timeline') setNav(null) }} onAddFrame={addToTimeline}
         onMenu={(e, id) => frameMenu(e, id, true)} onDuration={setDuration} onExport={() => setExporting(true)} />
 
+      {adjust && doc && (
+        <div className="am">
+          <div className="am-box" role="dialog" aria-label={`Adjust ${adjust.target.name}`}>
+            <header className="am-head">
+              <b>{ADJUSTMENTS.find((x) => x.kind === adjust.kind)?.label ?? 'Adjust'}</b>
+              <span className="am-badge">{adjust.target.name} in “{short(doc.name, 24)}”</span>
+              <span className="am-spacer" />
+              <button className="ed-icon am-close" onClick={cancelAdjust} title="Cancel (Esc): the layer stays as it was"><X size={18} /></button>
+            </header>
+            <div className="am-body">
+              <aside className="ed-options am-left">
+                <AdjustPanel key={`${adjust.kind}|${adjust.target.layer.id}`} kind={adjust.kind} target={adjust.target} aiReady={ai === 'ready'}
+                  onPreview={setPreview} onApply={applyAdjust} onCancel={cancelAdjust}
+                  camera={<CameraControls moves={camMoves} scene={camScene} onMoves={setCamMoves} />} />
+              </aside>
+              <section className="am-center"><div className="am-view">
+                {adjust.kind === 'camera'
+                  ? <CameraView source={camSource} moves={camMoves} onMoves={setCamMoves} aiReady={ai === 'ready'} aiWait={ai === 'off' ? 'off' : aiLoading}
+                      onScene={setCamScene} onApply={applyCamera} onCancel={cancelAdjust} />
+                  : <AdjustPreview doc={doc} layerId={adjust.target.layer.id} preview={preview} />}
+                {preview?.compare && (
+                  <Compare original={preview.compare.original} result={preview.canvas} title={preview.compare.title}
+                    status={preview.compare.status} busy={preview.compare.busy} />
+                )}
+              </div></section>
+            </div>
+          </div>
+        </div>
+      )}
+      {am && (
+        <AssetManager open={am} slug={project.slug} frame={{ width: project.frameWidth, height: project.frameHeight }} assets={assets}
+          aiReady={ai === 'ready'} aiWait={ai === 'off' ? 'off' : aiLoading} onClose={closeAm} onAssets={setAssets}
+          onOpen={setAm} onCopy={copyFromAsset} onPredict={predictPlan} onMakeModel={makeModel}
+          onGenerate={(a) => setGen({ source: a })} onDelete={setDelAsk} onStatus={setStatus}
+          assetImage={(id) => assetImage(id)} />
+      )}
       {menu && <ContextMenu menu={menu} onClose={closeMenu} />}
       {about && <About onClose={() => setAbout(false)} />}
       {shaping && <FrameShapeDialog width={project.frameWidth} height={project.frameHeight} frames={project.frames.length}
@@ -1498,11 +1479,11 @@ function ContextMenu({ menu, onClose }: { menu: Menu; onClose: () => void }) {
 
 /** The project's assets: documents like frames (usually one layer). A click opens one in the main view; dragging
  *  one into the main view adds it to whatever is open as a new layer. */
-function AssetsPanel({ assets, openId, picked, onPick, onImport, onMenu, onGenerate, onDelete, onNewPlan }: {
+function AssetsPanel({ assets, openId, picked, onPick, onImport, onMenu, onGenerate, onNewPlan }: {
   onNewPlan: () => void
   assets: Asset[]; openId: string | null; picked: string | null; onPick: (id: string) => void
   onImport: (f: FileList | File[]) => void; onMenu: (e: React.MouseEvent, a: Asset) => void
-  onGenerate: (from: Asset | null) => void; onDelete: (a: Asset) => void
+  onGenerate: (from: Asset | null) => void
 }) {
   const [over, setOver] = useState(false)
   return (
@@ -1512,38 +1493,35 @@ function AssetsPanel({ assets, openId, picked, onPick, onImport, onMenu, onGener
       onDrop={(e) => { setOver(false); if (e.dataTransfer.files.length) { e.preventDefault(); onImport(e.dataTransfer.files) } }}>
       <div className="ed-panel-head">
         <span>Project assets <em>{assets.length}</em></span>
-        <label className="ed-icon" title="Add images (character turnarounds, backgrounds…) or GLB 3D models (or drop files here)">
-          <ImagePlus size={15} /><input type="file" accept="image/png,image/jpeg,.glb,model/gltf-binary" multiple hidden onChange={(e) => { if (e.target.files) onImport(e.target.files); e.target.value = '' }} />
+      </div>
+      <div className="ed-asset-actions">
+        <label className="ed-btn" title="Add images (character turnarounds, backgrounds…) or GLB 3D models (or drop files here)">
+          <ImagePlus size={14} /> Import…<input type="file" accept="image/png,image/jpeg,.glb,model/gltf-binary" multiple hidden onChange={(e) => { if (e.target.files) onImport(e.target.files); e.target.value = '' }} />
         </label>
-        <button className="ed-icon" onClick={onNewPlan} title="New set plan: draw rooms, hallways and courtyards from above, then fly a camera through the 3D set">
-          <House size={15} />
+        <button className="ed-btn" onClick={onNewPlan} title="New floor plan: draw rooms, hallways and courtyards from above, then fly a camera through it in 3D">
+          <House size={14} /> Floor plan
         </button>
-        <button className="ed-icon ed-ai-icon ed-ai-new" onClick={() => onGenerate(null)} title="New asset with AI, from scratch">
-          <Sparkles size={15} /><Plus size={9} strokeWidth={3.5} className="ed-ai-plus" />
+        <button className="ed-btn" onClick={() => onGenerate(null)} title="New picture assets made by the AI from a prompt">
+          <Sparkles size={14} /> Gen AI
         </button>
       </div>
       <div className="ed-asset-grid">
         {assets.map((a) => (
           <figure key={a.id} className={`ed-asset ${a.id === openId ? 'open' : ''} ${a.id === picked ? 'picked' : ''}`} data-id={a.id}
-            draggable title={a.plan ? `${a.name} (set plan: click to edit it and fly through its 3D set)`
-              : a.model ? `${a.name} (3D model: click to turn it, drag into a frame to add its picture)` : `${a.name} (${a.width}×${a.height})`}
+            draggable title={a.plan ? `${a.name} (floor plan: click to edit it and fly through it in 3D)`
+              : a.model ? `${a.name} (3D model: click to turn it and take shots)` : `${a.name} (${a.width}×${a.height}: click for tools; drag onto a frame to add it as a layer)`}
             onDragStart={(e) => { e.dataTransfer.setData('text/asset-id', a.id); e.dataTransfer.effectAllowed = 'copy' }}
             onClick={() => onPick(a.id)} onContextMenu={(e) => onMenu(e, a)}>
             <div className="ed-asset-img"><img src={a.url} alt="" draggable={false} /></div>
             {a.model && <span className="ed-asset-3d">3D</span>}
             {a.plan && <span className="ed-asset-3d">Plan</span>}
-            <div className="ed-asset-tools" onClick={(e) => e.stopPropagation()}>
-              <button className="ed-ai-icon" title="Change with AI: edit, extend, turnaround…" draggable={false}
-                onClick={(e) => { e.stopPropagation(); onGenerate(a) }}><Sparkles size={13} /></button>
-              <button className="del" title="Delete asset…" draggable={false}
-                onClick={(e) => { e.stopPropagation(); onDelete(a) }}><X size={13} /></button>
-            </div>
+            {a.shot && <span className="ed-asset-3d ed-asset-shot" title="A shot from a 3D view: Simulate camera move picks that camera up again">Shot</span>}
             <figcaption>{a.name}</figcaption>
           </figure>
         ))}
         {!assets.length && <div className="ed-assets-empty">Drop character turnarounds, backgrounds and other reference images here</div>}
       </div>
-      {!!assets.length && <p className="ed-hint ed-frames-hint">Click to open and edit · drag into the open frame to add as a layer</p>}
+      {!!assets.length && <p className="ed-hint ed-frames-hint">Click to open its tools · drag onto a frame to add as a layer · right-click for more</p>}
     </section>
   )
 }
@@ -1846,4 +1824,50 @@ function Timeline({ project, openId, picked, onPick, onChange, onAddFrame, onMen
       </div>
     </section>
   )
+}
+
+/** Something slow is under way: a card over the work that says what, what it is doing now, and for how long. */
+function BusyCard({ label, stage }: { label: string; stage: string }) {
+  const [t0] = useState(() => performance.now())
+  const [, tick] = useState(0)
+  useEffect(() => { const t = window.setInterval(() => tick((n) => n + 1), 1000); return () => window.clearInterval(t) }, [])
+  return (
+    <div className="ed-busy" role="status" aria-live="polite">
+      <Loader2 size={18} className="ed-spin" />
+      <div>
+        <b>{label}</b>
+        {stage && <span>{stage}</span>}
+      </div>
+      <em>{Math.round((performance.now() - t0) / 1000)} s</em>
+    </div>
+  )
+}
+
+/** An adjustment's preview in its modal: the frame as it would be, the layer replaced by the result (white paper). */
+function AdjustPreview({ doc, layerId, preview }: { doc: FrameDoc; layerId: string; preview: Preview | null }) {
+  const ref = useRef<HTMLCanvasElement>(null)
+  useEffect(() => {
+    const c = ref.current!
+    c.width = doc.width
+    c.height = doc.height
+    const x = ctx2d(c)
+    x.setTransform(1, 0, 0, 1, 0, 0)
+    x.globalAlpha = 1
+    x.fillStyle = '#ffffff'
+    x.fillRect(0, 0, c.width, c.height)
+    for (const l of doc.layers) {
+      if (!l.visible) continue
+      const sub = l.id === layerId && preview
+      const parts = sub ? (preview.layers ?? [{ canvas: preview.canvas, opacity: 1 }]) : [{ canvas: l.canvas, opacity: 1 }]
+      const m = sub ? preview.matrix : l.matrix
+      for (const q of parts) {
+        x.globalAlpha = l.opacity * (q.opacity ?? 1)
+        x.setTransform(m[0], m[1], m[2], m[3], m[4], m[5])
+        x.drawImage(q.canvas, 0, 0)
+      }
+    }
+    x.setTransform(1, 0, 0, 1, 0, 0)
+    x.globalAlpha = 1
+  }, [doc, layerId, preview])
+  return <div className="am-picture"><canvas ref={ref} /></div>
 }

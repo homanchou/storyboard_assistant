@@ -36,6 +36,7 @@ export type Plan = { version: 1; wall: number; rooms: Room[]; openings: Opening[
   // where the 3D view starts: a spot, facing (degrees clockwise from north), tilted (degrees up) at a height (above its floor)
   start?: { x: number; y: number; angle: number; pitch?: number; height?: number }
   projection?: Projection // the picture a plan was predicted from, shone back onto the set from where it was taken
+  source?: string // that picture (a small JPEG data URL), shown beside the plan and the 3D view to compare
   props?: Prop[] // grey boxes: tables, benches, crates (SetProps.tsx)
   figures?: Figure[] // posed stand-ins for characters (SetProps.tsx)
 }
@@ -111,6 +112,7 @@ export function cleanPlan(x: unknown): Plan {
     ...(p.start ? { start: { x: num(p.start.x, 0), y: num(p.start.y, 0), angle: num(p.start.angle, 0),
       ...(p.start.pitch !== undefined ? { pitch: num(p.start.pitch, 0) } : {}), ...(p.start.height !== undefined ? { height: num(p.start.height, 1.6) } : {}) } } : {}),
     ...(p.projection && typeof p.projection.image === 'string' ? { projection: cleanProjection(p.projection, num) } : {}),
+    ...(typeof p.source === 'string' && p.source.startsWith('data:image/') ? { source: p.source } : {}),
     ...cleanProps(p),
     rooms: (p.rooms ?? []).filter((r) => Array.isArray(r?.pts) && r.pts.length >= 3).map((r, i) => ({
       id: String(r.id || uid()), name: String(r.name ?? `Room ${i + 1}`), pts: r.pts.map(([a, b]) => [num(a, 0), num(b, 0)] as Pt),
@@ -907,7 +909,8 @@ function Num({ label, value, min, max, units, fine, onChange }: { label: string;
   )
 }
 
-export function PlanPanel({ state, set, onGenerate, onClose }: { state: PlanState; set: SetPlanState; onGenerate: () => void; onClose: () => void }) {
+/** The plan's left panel (in the asset manager; its Floor plan / 3D view switch is at the top right). */
+export function PlanPanel({ state, set }: { state: PlanState; set: SetPlanState }) {
   const { plan, sel, tool } = state
   const room = sel && sel.kind !== 'opening' ? plan.rooms.find((r) => r.id === sel.id) : null
   const opening = sel?.kind === 'opening' ? plan.openings.find((o) => o.id === sel.id) : null
@@ -989,9 +992,7 @@ export function PlanPanel({ state, set, onGenerate, onClose }: { state: PlanStat
       <button className="ed-btn" onClick={() => { const r = newRoom(`Courtyard ${plan.rooms.length + 1}`, rect(planBounds(plan).x1 + 1, 0, 6, 6), false); edit(set, (p) => ({ ...p, rooms: [...p.rooms, r] })); set((s) => s && { ...s, sel: { kind: 'room', id: r.id } }) }}>
         <Maximize size={14} /> Add a courtyard
       </button>
-      <button className="ed-btn primary" onClick={onGenerate} disabled={!plan.rooms.length}><Box size={14} /> Generate 3D set (G)</button>
-      <p className="ed-hint">Then fly through it: the Maya mouse, or WASD / the arrow keys (Q and E down and up).</p>
-      <button className="ed-btn" onClick={onClose}><X size={14} /> Close plan</button>
+      <p className="ed-hint">3D view (top right, or G) builds the set to fly through: the Maya mouse, or WASD / the arrow keys (Q and E down and up).</p>
     </div>
   )
 }
