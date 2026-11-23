@@ -1,0 +1,651 @@
+// Projects for the editor. A project is a home folder anywhere on disk, entered through its project file:
+//
+//   <home>/<name>.sba              the project database (SQLite): title, frames, assets, layers, timeline, outputs
+//   <home>/frames/<id>/<layer>.png one image per layer (the layer's own pixels, before its transform)
+//   <home>/frames/<id>/thumb.jpg   composite thumbnail
+//   <home>/assets/<id>/…           assets: the same documents as frames (most have one layer)
+//   <home>/outputs/                everything the project exports (animatics, image folders)
+//   <home>/.trash/                 deleted frames and assets are moved here, not erased
+//
+// Anything imported or generated is copied into the home folder, so a project never points outside itself.
+// The app itself only keeps the list of recent projects (<app data>/recent.json).
+// In the API a project is named by its id (the `slug` field), which this store maps to its .sba file.
+import fs from 'node:fs'
+import path from 'node:path'
+import os from 'node:os'
+import crypto from 'node:crypto'
+import { spawn, execFileSync } from 'node:child_process'
+import { DatabaseSync } from 'node:sqlite'
+
+const EXT = '.sba'
+const SCHEMA = 1
+const DEFAULT_SECONDS = 2
+const KINDS = ['frames', 'assets']
+
+const newId = () => crypto.randomBytes(5).toString('hex')
+const safeName = (s) => String(s).replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 40)
+/** A name usable as a file or folder name on Windows, macOS and Linux. */
+const fileSafe = (s) => String(s).replace(/[<>:"/\\|?*\u0000-\u001f]/g, '-').replace(/[. ]+$/, '').trim().slice(0, 80)
+const stamp = () => {
+  const d = new Date(), p = (n) => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`
+}
+
+function jpegSize(buf) {
+  let i = 2
+  while (i + 9 < buf.length) {
+    if (buf[i] !== 0xff) { i++; continue }
+    const marker = buf[i + 1]
+    const len = buf.readUInt16BE(i + 2)
+    if (marker >= 0xc0 && marker <= 0xcf && ![0xc4, 0xc8, 0xcc].includes(marker)) {
+      return { height: buf.readUInt16BE(i + 5), width: buf.readUInt16BE(i + 7) }
+    }
+    i += 2 + len
+  }
+  return null
+}
+
+function imageSize(buf) {
+  if (buf[0] === 0x89 && buf[1] === 0x50) return { width: buf.readUInt32BE(16), height: buf.readUInt32BE(20) }
+  if (buf[0] === 0xff && buf[1] === 0xd8) return jpegSize(buf)
+  return null
+}
+
+function decodeDataUrl(url) {
+  const m = /^data:([^;,]+);base64,(.*)$/s.exec(url || '')
+  if (!m) throw new Error('Expected a base64 data URL')
+  return { mime: m[1], buf: Buffer.from(m[2], 'base64') }
+}
+
+// --- paths: the service may run inside WSL while the person thinks in Windows paths -----------------
+const WSL = (() => { try { return /microsoft/i.test(fs.readFileSync('/proc/version', 'utf8')) } catch { return false } })()
+const DISTRO = process.env.WSL_DISTRO_NAME || 'Ubuntu'
+
+/** A path as the person would write it (C:\Users\… for Windows drives seen from WSL). */
+export function displayPath(p) {
+  if (!WSL) return p
+  const m = /^\/mnt\/([a-z])(\/.*)?$/.exec(p)
+  if (m) return `${m[1].toUpperCase()}:${(m[2] || '\\').replace(/\//g, '\\')}`
+  return `\\\\wsl.localhost\\${DISTRO}${p.replace(/\//g, '\\')}`
+}
+
+/** A path the person typed (or one from displayPath) as a path this service can open. */
+export function localPath(input) {
+  const s = String(input || '').trim()
+  if (WSL) {
+    const drive = /^([a-zA-Z]):(?:[\\/](.*))?$/.exec(s)
+    if (drive) return path.posix.join(`/mnt/${drive[1].toLowerCase()}`, ...(drive[2] || '').split(/[\\/]+/).filter(Boolean))
+    const unc = /^\\\\wsl(?:\.localhost|\$)\\[^\\]+(\\.*)?$/i.exec(s)
+    if (unc) return path.posix.join('/', ...(unc[1] || '').split('\\').filter(Boolean))
+  }
+  return path.resolve(s.replace(/^~(?=$|[\\/])/, os.homedir()))
+}
+
+const isDir = (p) => { try { return fs.statSync(p).isDirectory() } catch { return false } }
+
+const MODEL_FILE = 'model.glb'
+const PLAN_FILE = 'plan.json' // a set plan asset: rooms, walls and openings in metres (src/editor/SetPlan.tsx)
+function parseText(raw) { try { return cleanText(JSON.parse(raw || '{}')) } catch { return {} } }
+/** Only dialogue and action, as strings, and not too long. */
+function cleanText(t) {
+  const out = {}
+  for (const k of ['dialogue', 'action']) if (typeof t?.[k] === 'string' && t[k].trim()) out[k] = t[k].slice(0, 4000)
+  return out
+}
+
+class Project {
+  constructor(file) {
+    this.file = path.resolve(file)
+    this.home = path.dirname(this.file)
+    this.db = new DatabaseSync(this.file)
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
+      CREATE TABLE IF NOT EXISTS docs (
+        id TEXT PRIMARY KEY, kind TEXT NOT NULL, position INTEGER NOT NULL, name TEXT NOT NULL,
+        width INTEGER NOT NULL, height INTEGER NOT NULL, layers TEXT NOT NULL DEFAULT '[]', active_layer TEXT,
+        created INTEGER NOT NULL, updated INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS timeline (
+        frame_id TEXT PRIMARY KEY, position INTEGER NOT NULL, seconds REAL NOT NULL DEFAULT ${DEFAULT_SECONDS});
+      CREATE TABLE IF NOT EXISTS outputs (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, format TEXT, path TEXT NOT NULL, created INTEGER NOT NULL, settings TEXT);
+    `)
+    if (!this.get('id')) {
+      this.set('id', crypto.randomUUID())
+      this.set('schema', String(SCHEMA))
+      this.set('created', String(Date.now()))
+      this.set('title', path.basename(this.file, EXT))
+    }
+    // frames gained a text column (dialogue and action) after the first projects were made
+    if (!this.db.prepare('PRAGMA table_info(docs)').all().some((c) => c.name === 'text'))
+      this.db.exec(`ALTER TABLE docs ADD COLUMN text TEXT NOT NULL DEFAULT '{}'`)
+    this.id = this.get('id')
+  }
+
+  get(key) { return this.db.prepare('SELECT value FROM meta WHERE key = ?').get(key)?.value ?? null }
+  set(key, value) { this.db.prepare('INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run(key, value) }
+
+  /** A path inside the home folder (never outside it). */
+  path(...parts) {
+    const target = path.resolve(this.home, ...parts.flatMap((p) => String(p).split(/[\\/]/)).filter((p) => p && p !== '..'))
+    if (target !== this.home && !target.startsWith(this.home + path.sep)) throw new Error('Bad path')
+    return target
+  }
+
+  transaction(fn) {
+    this.db.exec('BEGIN')
+    try { const r = fn(); this.db.exec('COMMIT'); return r } catch (e) { this.db.exec('ROLLBACK'); throw e }
+  }
+
+  doc(kind, id) {
+    const r = this.db.prepare('SELECT * FROM docs WHERE id = ? AND kind = ?').get(safeName(id), kind)
+    return r ? { id: r.id, name: r.name, width: r.width, height: r.height, layers: JSON.parse(r.layers),
+      activeLayer: r.active_layer, created: r.created, updated: r.updated, text: parseText(r.text) } : null
+  }
+  docs(kind) { return this.db.prepare('SELECT * FROM docs WHERE kind = ? ORDER BY position').all(kind) }
+  ids(kind) { return this.docs(kind).map((r) => r.id) }
+  writeDoc(kind, f, position) {
+    // (the text is only set when the doc is first written: saving the picture leaves it alone; setText changes it)
+    this.db.prepare(`INSERT INTO docs (id, kind, position, name, width, height, layers, active_layer, created, updated, text)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET name = excluded.name, width = excluded.width, height = excluded.height,
+        layers = excluded.layers, active_layer = excluded.active_layer, updated = excluded.updated`)
+      .run(f.id, kind, position ?? 0, f.name, f.width, f.height, JSON.stringify(f.layers), f.activeLayer ?? null, f.created, f.updated,
+        JSON.stringify(cleanText(f.text)))
+  }
+  /** Put `ids` in this order (the list of one kind). */
+  reorder(ids) {
+    const st = this.db.prepare('UPDATE docs SET position = ? WHERE id = ?')
+    ids.forEach((id, i) => st.run(i, id))
+  }
+  timeline() { return this.db.prepare('SELECT frame_id, seconds FROM timeline ORDER BY position').all() }
+}
+
+export class EditorStore {
+  constructor({ appData } = {}) {
+    this.appData = appData || process.env.STORYBOARD_APP_DATA || path.join(os.homedir(), '.storyboard-assistant')
+    this.recentFile = path.join(this.appData, 'recent.json')
+    this.open = new Map() // project id -> Project
+  }
+
+  // --- recent projects (the app's only state of its own) -----------------------------------------------
+  readRecent() { try { return JSON.parse(fs.readFileSync(this.recentFile, 'utf8')) } catch { return [] } }
+  writeRecent(list) {
+    fs.mkdirSync(this.appData, { recursive: true })
+    fs.writeFileSync(this.recentFile, `${JSON.stringify(list.slice(0, 30), null, 2)}\n`)
+  }
+  touchRecent(p) {
+    const list = this.readRecent().filter((r) => r.id !== p.id && r.file !== p.file)
+    this.writeRecent([{ id: p.id, title: p.get('title'), file: p.file, opened: Date.now() }, ...list])
+  }
+  recent() {
+    return this.readRecent().map((r) => {
+      const exists = fs.existsSync(r.file)
+      let thumb = null
+      try { if (exists) thumb = this.coverUrl(this.p(r.id)) } catch { /* unreadable: no cover */ }
+      return { ...r, display: displayPath(r.file), exists, thumb }
+    })
+  }
+  forget(id) {
+    this.writeRecent(this.readRecent().filter((r) => r.id !== id))
+    this.open.get(id)?.db.close()
+    this.open.delete(id)
+    return this.recent()
+  }
+
+  // --- opening and creating ----------------------------------------------------------------------------
+  info(p) { return { slug: p.id, id: p.id, title: p.get('title'), file: displayPath(p.file), home: displayPath(p.home), ...this.frameSize(p) } }
+
+  /** The project's frame size (its aspect ratio): set when it was made, or else the first frame's, or 1280 × 720. */
+  frameSize(p) {
+    const w = Number(p.get('frame_width')), h = Number(p.get('frame_height'))
+    if (w > 0 && h > 0) return { frameWidth: w, frameHeight: h }
+    const first = p.docs('frames')[0]
+    return first ? { frameWidth: first.width, frameHeight: first.height } : { frameWidth: 1280, frameHeight: 720 }
+  }
+  setFrameSize(id, width, height) {
+    const p = this.p(id)
+    const w = Math.round(Number(width)), h = Math.round(Number(height))
+    if (!(w >= 64 && h >= 64 && w <= 8192 && h <= 8192)) throw new Error('Bad frame size')
+    p.set('frame_width', String(w))
+    p.set('frame_height', String(h))
+    return this.info(p)
+  }
+
+  /** The open project with this id (opened again from the recent list after a restart). */
+  p(id) {
+    let p = this.open.get(id)
+    if (p) return p
+    const r = this.readRecent().find((x) => x.id === id)
+    if (!r || !fs.existsSync(r.file)) throw new Error('This project is not open: pick it again from the project list')
+    p = this.load(r.file)
+    if (p.id !== id) throw new Error('That project file has changed: open it again')
+    return p
+  }
+
+  load(file) {
+    for (const p of this.open.values()) if (p.file === path.resolve(file)) return p
+    const p = new Project(file)
+    for (const kind of KINDS) fs.mkdirSync(p.path(kind), { recursive: true })
+    fs.mkdirSync(p.path('outputs'), { recursive: true })
+    this.open.set(p.id, p)
+    return p
+  }
+
+  openProject(input) {
+    let file = localPath(input)
+    if (isDir(file)) {
+      const found = fs.readdirSync(file).filter((n) => n.toLowerCase().endsWith(EXT))
+      if (found.length !== 1) throw new Error(found.length ? 'That folder has more than one project file: pick one' : 'No project file (.sba) in that folder')
+      file = path.join(file, found[0])
+    }
+    if (!file.toLowerCase().endsWith(EXT)) throw new Error(`A project file ends in ${EXT}`)
+    if (!fs.existsSync(file)) throw new Error(`Not found: ${displayPath(file)}`)
+    const p = this.load(file)
+    this.touchRecent(p)
+    return this.info(p)
+  }
+
+  /** A new project: <parent>/<name>/<name>.sba plus its folders. */
+  createProject({ parent, name, width, height }) {
+    const title = String(name || '').trim()
+    const base = fileSafe(title)
+    if (!base) throw new Error('Give the project a name')
+    const dir = localPath(parent)
+    if (!isDir(dir)) throw new Error(`Not a folder: ${displayPath(dir)}`)
+    const home = path.join(dir, base)
+    if (fs.existsSync(home) && fs.readdirSync(home).length) {
+      throw new Error(`${displayPath(home)} already exists and is not empty: pick another name or location`)
+    }
+    fs.mkdirSync(home, { recursive: true })
+    const p = this.load(path.join(home, base + EXT))
+    p.set('title', title)
+    if (Number(width) > 0 && Number(height) > 0) {
+      p.set('frame_width', String(Math.round(Number(width))))
+      p.set('frame_height', String(Math.round(Number(height))))
+    }
+    this.touchRecent(p)
+    return this.info(p)
+  }
+
+  renameProject(id, title) {
+    const p = this.p(id)
+    if (String(title).trim()) p.set('title', String(title).trim().slice(0, 80))
+    this.touchRecent(p)
+    return this.info(p)
+  }
+
+  // --- browsing the disk (the browser cannot show a native file dialog) ---------------------------------
+  places() {
+    const out = []
+    const add = (label, p) => { if (p && isDir(p) && !out.some((x) => x.path === p)) out.push({ label, path: p, display: displayPath(p) }) }
+    if (WSL) {
+      let users = []
+      try {
+        users = fs.readdirSync('/mnt/c/Users').filter((u) => !/^(Public|Default|Default User|All Users|desktop\.ini|WDAGUtilityAccount)$/i.test(u))
+          .map((u) => `/mnt/c/Users/${u}`).filter((u) => isDir(path.join(u, 'Documents')) || isDir(path.join(u, 'Desktop')))
+      } catch { /* no C: drive */ }
+      for (const u of users) {
+        add('Desktop', [path.join(u, 'OneDrive', 'Desktop'), path.join(u, 'Desktop')].find(isDir))
+        add('Documents', [path.join(u, 'OneDrive', 'Documents'), path.join(u, 'Documents')].find(isDir))
+        add(path.basename(u), u)
+      }
+      try { for (const d of fs.readdirSync('/mnt').filter((d) => /^[a-z]$/.test(d))) add(`${d.toUpperCase()}:`, `/mnt/${d}`) } catch { /* */ }
+      add('Linux home', os.homedir())
+    } else {
+      add('Desktop', path.join(os.homedir(), 'Desktop'))
+      add('Documents', path.join(os.homedir(), 'Documents'))
+      add('Home', os.homedir())
+      if (process.platform === 'win32') for (const d of 'CDEFG') add(`${d}:`, `${d}:\\`)
+      else add('Computer', '/')
+    }
+    return out
+  }
+
+  listDir(input) {
+    const dir = input ? localPath(input) : (this.places()[0]?.path ?? os.homedir())
+    if (!isDir(dir)) throw new Error(`Not a folder: ${displayPath(dir)}`)
+    const entries = []
+    for (const d of fs.readdirSync(dir, { withFileTypes: true })) {
+      if (d.name.startsWith('.') || d.name.startsWith('$') || /^(desktop\.ini|ntuser\.)/i.test(d.name)) continue
+      const full = path.join(dir, d.name)
+      let folder = d.isDirectory()
+      if (d.isSymbolicLink()) folder = isDir(full)
+      const sba = !folder && d.name.toLowerCase().endsWith(EXT)
+      if (folder || sba) entries.push({ name: d.name, path: full, dir: folder, sba })
+    }
+    entries.sort((a, b) => Number(b.dir) - Number(a.dir) || a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' }))
+    const parent = path.dirname(dir)
+    return { path: dir, display: displayPath(dir), parent: parent !== dir ? parent : null, entries, places: this.places(),
+      project: entries.some((e) => e.sba) }
+  }
+
+  mkdir(parent, name) {
+    const n = fileSafe(name)
+    if (!n) throw new Error('Give the folder a name')
+    const dir = path.join(localPath(parent), n)
+    fs.mkdirSync(dir, { recursive: true })
+    return this.listDir(dir)
+  }
+
+  // --- documents: frames and assets are the same kind of document (layers, like a PSD) -------------------
+  kindOf(kind) { return kind === 'assets' ? 'assets' : 'frames' }
+
+  fileUrl(id, rel, version) {
+    return `/api/ed/file?slug=${encodeURIComponent(id)}&path=${encodeURIComponent(rel)}${version ? `&v=${version}` : ''}`
+  }
+
+  coverUrl(p) {
+    const first = p.timeline()[0]?.frame_id ?? p.ids('frames')[0]
+    const f = first && p.doc('frames', first)
+    return f ? this.docInfo(p, 'frames', f).thumb : null
+  }
+
+  docInfo(p, kind, f) {
+    return {
+      id: f.id, name: f.name, width: f.width, height: f.height, updated: f.updated, created: f.created,
+      ...(kind === 'frames' ? { text: f.text ?? {} } : {}),
+      // a 3D model asset: its GLB, beside a picture of it (what dragging it into a frame adds)
+      ...(kind === 'assets' && fs.existsSync(p.path(kind, f.id, MODEL_FILE))
+        ? { model: this.fileUrl(p.id, `${kind}/${f.id}/${MODEL_FILE}`, f.updated) } : {}),
+      // a set plan asset: its plan, beside a picture of it from above
+      ...(kind === 'assets' && fs.existsSync(p.path(kind, f.id, PLAN_FILE))
+        ? { plan: this.fileUrl(p.id, `${kind}/${f.id}/${PLAN_FILE}`, f.updated) } : {}),
+      thumb: fs.existsSync(p.path(kind, f.id, 'thumb.jpg'))
+        ? this.fileUrl(p.id, `${kind}/${f.id}/thumb.jpg`, f.updated)
+        : f.layers?.[0]?.file ? this.fileUrl(p.id, `${kind}/${f.id}/${f.layers[0].file}`, f.updated) : null,
+    }
+  }
+
+  docList(p, kind) {
+    return p.docs(kind).map((r) => this.docInfo(p, kind, { id: r.id, name: r.name, width: r.width, height: r.height,
+      updated: r.updated, created: r.created, layers: JSON.parse(r.layers), text: parseText(r.text) }))
+  }
+
+  project(id) {
+    const p = this.p(id)
+    const t = p.timeline()
+    return { ...this.info(p), frames: this.docList(p, 'frames'), assets: this.docList(p, 'assets'),
+      timeline: t.map((r) => r.frame_id), durations: Object.fromEntries(t.map((r) => [r.frame_id, r.seconds])) }
+  }
+
+  frame(id, fid, kind) {
+    kind = this.kindOf(kind)
+    const p = this.p(id)
+    const f = p.doc(kind, fid)
+    if (!f) throw new Error(`No such ${kind === 'assets' ? 'asset' : 'frame'}`)
+    return { ...f, kind, layers: f.layers.map((l) => ({ ...l, url: l.file ? this.fileUrl(p.id, `${kind}/${f.id}/${l.file}`, f.updated) : null })) }
+  }
+
+  /** layers: [{ id, name, visible, opacity, matrix, image? (data URL, only for changed layers) }] */
+  saveFrame(id, doc, thumb, kind) {
+    kind = this.kindOf(kind)
+    const p = this.p(id)
+    const fid = safeName(doc.id)
+    const old = p.doc(kind, fid)
+    if (!old) throw new Error('No such frame')
+    const folder = p.path(kind, fid)
+    fs.mkdirSync(folder, { recursive: true })
+    const oldFiles = new Map(old.layers.map((l) => [l.id, l.file]))
+    const layers = doc.layers.map((l) => {
+      const layer = { id: safeName(l.id), name: String(l.name || 'Layer'), visible: l.visible !== false,
+        opacity: Number(l.opacity ?? 1), matrix: (l.matrix || [1, 0, 0, 1, 0, 0]).map(Number), file: oldFiles.get(l.id) || null }
+      if (l.image) {
+        const { buf } = decodeDataUrl(l.image)
+        const file = `${layer.id}.png`
+        fs.writeFileSync(path.join(folder, file), buf)
+        if (layer.file && layer.file !== file) fs.rmSync(path.join(folder, layer.file), { force: true })
+        layer.file = file
+      }
+      if (l.note) layer.note = String(l.note)
+      return layer
+    })
+    const keep = new Set(layers.map((l) => l.file))
+    for (const [, file] of oldFiles) if (file && !keep.has(file)) fs.rmSync(path.join(folder, file), { force: true })
+    if (thumb) fs.writeFileSync(path.join(folder, 'thumb.jpg'), decodeDataUrl(thumb).buf)
+    p.writeDoc(kind, { id: fid, name: String(doc.name || old.name), width: Number(doc.width), height: Number(doc.height),
+      layers, activeLayer: doc.activeLayer || layers.at(-1)?.id, created: old.created, updated: Date.now() })
+    return this.frame(id, fid, kind)
+  }
+
+  /** A new frame or asset from an image (data URL, copied into the project), or blank at width x height; `after` an existing one. */
+  addFrame(id, { name, image, width, height, after, kind }) {
+    kind = this.kindOf(kind)
+    const p = this.p(id)
+    const fid = newId()
+    const folder = p.path(kind, fid)
+    fs.mkdirSync(folder, { recursive: true })
+    let layers = []
+    const frame = kind === 'frames' ? this.frameSize(p) : null
+    if (frame && !(Number(width) > 0 && Number(height) > 0)) { width = frame.frameWidth; height = frame.frameHeight }
+    if (image) {
+      const { mime, buf } = decodeDataUrl(image)
+      const size = imageSize(buf)
+      if (!size) throw new Error('Only PNG and JPEG images can be imported')
+      let matrix = [1, 0, 0, 1, 0, 0]
+      if (frame) { // a frame keeps the project's shape: the picture fits inside it, centred
+        const s = Math.min(width / size.width, height / size.height)
+        matrix = [s, 0, 0, s, (width - s * size.width) / 2, (height - s * size.height) / 2]
+      } else {
+        width = size.width
+        height = size.height
+      }
+      const file = mime === 'image/png' ? 'bg.png' : 'bg.jpg'
+      fs.writeFileSync(path.join(folder, file), buf)
+      layers = [{ id: 'bg', name: 'Background', visible: true, opacity: 1, matrix, file }]
+    }
+    const list = p.ids(kind)
+    const now = Date.now()
+    p.transaction(() => {
+      p.writeDoc(kind, { id: fid, name: String(name || `${kind === 'assets' ? 'Asset' : 'Frame'} ${list.length + 1}`).slice(0, 80),
+        width: Number(width) || 1280, height: Number(height) || 720, layers, activeLayer: layers[0]?.id || null, created: now, updated: now }, list.length)
+      const at = after ? list.indexOf(after) + 1 : list.length
+      list.splice(at > 0 ? at : list.length, 0, fid)
+      p.reorder(list)
+    })
+    return this.frame(id, fid, kind)
+  }
+
+  /** A copy of a document (all its layers), listed right after it. */
+  duplicateFrame(id, fid, kind) {
+    kind = this.kindOf(kind)
+    const p = this.p(id)
+    const src = p.doc(kind, fid)
+    if (!src) throw new Error('No such frame')
+    const nid = newId()
+    if (fs.existsSync(p.path(kind, src.id))) fs.cpSync(p.path(kind, src.id), p.path(kind, nid), { recursive: true })
+    const names = new Set(p.docs(kind).map((r) => r.name))
+    let name = `${src.name} copy`
+    for (let n = 2; names.has(name); n++) name = `${src.name} copy ${n}`
+    const now = Date.now()
+    const list = p.ids(kind)
+    p.transaction(() => {
+      p.writeDoc(kind, { ...src, id: nid, name, created: now, updated: now }, list.length)
+      list.splice(list.indexOf(src.id) + 1, 0, nid)
+      p.reorder(list)
+    })
+    return this.frame(id, nid, kind)
+  }
+
+  /** A frame's dialogue and action (screen direction). Kept apart from the picture, so saving one never undoes the other. */
+  setFrameText(id, fid, text) {
+    const p = this.p(id)
+    const r = p.db.prepare(`UPDATE docs SET text = ? WHERE id = ? AND kind = 'frames'`).run(JSON.stringify(cleanText(text)), safeName(fid))
+    if (!r.changes) throw new Error('No such frame')
+    return { ok: true }
+  }
+
+  deleteFrame(id, fid, kind) {
+    kind = this.kindOf(kind)
+    const p = this.p(id)
+    fid = safeName(fid)
+    const trash = p.path('.trash')
+    fs.mkdirSync(trash, { recursive: true })
+    const src = p.path(kind, fid)
+    if (fs.existsSync(src)) fs.renameSync(src, path.join(trash, `${kind === 'assets' ? 'asset-' : ''}${fid}-${Date.now()}`))
+    p.transaction(() => {
+      p.db.prepare('DELETE FROM docs WHERE id = ? AND kind = ?').run(fid, kind)
+      p.db.prepare('DELETE FROM timeline WHERE frame_id = ?').run(fid)
+    })
+    return this.project(id)
+  }
+
+  renameFrame(id, fid, name, kind) {
+    kind = this.kindOf(kind)
+    const p = this.p(id)
+    if (String(name).trim()) p.db.prepare('UPDATE docs SET name = ? WHERE id = ? AND kind = ?').run(String(name).trim().slice(0, 80), safeName(fid), kind)
+    return this.project(id)
+  }
+
+  /** The timeline: frame ids in order (a frame at most once); each shot keeps its duration. */
+  setTimeline(id, timeline, durations = {}) {
+    const p = this.p(id)
+    const known = new Set(p.ids('frames'))
+    const old = new Map(p.timeline().map((r) => [r.frame_id, r.seconds]))
+    const ids = [...new Set((timeline || []).map(safeName))].filter((f) => known.has(f))
+    p.transaction(() => {
+      p.db.exec('DELETE FROM timeline')
+      const st = p.db.prepare('INSERT INTO timeline (frame_id, position, seconds) VALUES (?, ?, ?)')
+      ids.forEach((f, i) => st.run(f, i, clampSeconds(durations[f] ?? old.get(f) ?? DEFAULT_SECONDS)))
+    })
+    return ids
+  }
+
+  setDuration(id, fid, seconds) {
+    this.p(id).db.prepare('UPDATE timeline SET seconds = ? WHERE frame_id = ?').run(clampSeconds(seconds), safeName(fid))
+    return this.project(id)
+  }
+
+  // --- assets: the same documents as frames, in assets/; these keep the asset routes working ------------
+  assets(id) { return this.docList(this.p(id), 'assets') }
+  addAsset(id, { name, image }) { this.addFrame(id, { name: name || 'Asset', image, kind: 'assets' }); return this.assets(id) }
+  /** A 3D model as an asset: the GLB (data URL or base64) and a picture of it (PNG data URL) for its tile. */
+  addModelAsset(id, { name, glb, image }) {
+    const buf = Buffer.from(String(glb).replace(/^data:[^,]*,/, ''), 'base64')
+    if (buf.length < 12 || buf.toString('latin1', 0, 4) !== 'glTF') throw new Error('Not a GLB (binary glTF) file')
+    const f = this.addFrame(id, { name: name || '3D model', image, kind: 'assets' })
+    fs.writeFileSync(this.p(id).path('assets', f.id, MODEL_FILE), buf)
+    return this.assets(id)
+  }
+  /** A set plan as an asset: the plan (JSON) and a picture of it from above (PNG data URL) for its tile. */
+  addPlanAsset(id, { name, plan, image }) {
+    const json = JSON.stringify(plan)
+    if (!plan || !Array.isArray(plan.rooms) || json.length > 2e6) throw new Error('Not a set plan')
+    const f = this.addFrame(id, { name: name || 'Set plan', image, kind: 'assets' })
+    fs.writeFileSync(this.p(id).path('assets', f.id, PLAN_FILE), json)
+    return { id: f.id, assets: this.assets(id) }
+  }
+  /** The plan changed: its file, and its picture (the asset's one layer, which keeps its size). */
+  savePlan(id, fid, { plan, image }) {
+    const p = this.p(id)
+    fid = safeName(fid)
+    const f = p.doc('assets', fid)
+    if (!f || !fs.existsSync(p.path('assets', fid, PLAN_FILE))) throw new Error('No such set plan')
+    const json = JSON.stringify(plan)
+    if (!plan || !Array.isArray(plan.rooms) || json.length > 2e6) throw new Error('Not a set plan')
+    fs.writeFileSync(p.path('assets', fid, PLAN_FILE), json)
+    const file = f.layers[0]?.file
+    if (image && file) fs.writeFileSync(p.path('assets', fid, file), decodeDataUrl(image).buf)
+    fs.rmSync(p.path('assets', fid, 'thumb.jpg'), { force: true })
+    p.writeDoc('assets', { ...f, updated: Date.now() })
+    return this.assets(id)
+  }
+  deleteAsset(id, fid) { this.deleteFrame(id, fid, 'assets'); return this.assets(id) }
+  renameAsset(id, fid, name) { this.renameFrame(id, fid, name, 'assets'); return this.assets(id) }
+
+  filePath(id, rel) { return this.p(id).path(rel) }
+
+  // --- outputs -------------------------------------------------------------------------------------------
+  // The editor renders each shot, sends the files one at a time into a job folder, then finishes the job:
+  // the folder becomes the output (image exports), or ffmpeg turns it into a movie (animatics).
+  exportBegin(id) {
+    const p = this.p(id)
+    const job = newId()
+    fs.mkdirSync(p.path('outputs', `.partial-${job}`), { recursive: true })
+    return { job }
+  }
+
+  exportFile(id, job, name, data) {
+    const p = this.p(id)
+    const dir = p.path('outputs', `.partial-${safeName(job)}`)
+    if (!isDir(dir)) throw new Error('No such export')
+    const file = fileSafe(name)
+    if (!file) throw new Error('Bad file name')
+    fs.writeFileSync(path.join(dir, file), data.startsWith('data:') ? decodeDataUrl(data).buf : Buffer.from(data, 'base64'))
+    return { ok: true }
+  }
+
+  async exportFinish(id, job, { kind, format, shots = [], fps = 24 }) {
+    const p = this.p(id)
+    const dir = p.path('outputs', `.partial-${safeName(job)}`)
+    if (!isDir(dir)) throw new Error('No such export')
+    const title = fileSafe(p.get('title')) || 'Storyboard'
+    let target
+    try {
+      if (kind === 'animatic') {
+        if (!shots.length) throw new Error('The timeline is empty')
+        const lines = ['ffconcat version 1.0']
+        for (const s of shots) lines.push(`file '${fileSafe(s.file)}'`, `duration ${clampSeconds(s.seconds)}`)
+        lines.push(`file '${fileSafe(shots.at(-1).file)}'`) // (the concat demuxer drops the last duration otherwise)
+        fs.writeFileSync(path.join(dir, 'shots.txt'), `${lines.join('\n')}\n`)
+        target = p.path('outputs', `${title} animatic ${stamp()}.mp4`)
+        const tmp = path.join(dir, 'animatic.mp4')
+        await run('ffmpeg', ['-y', '-loglevel', 'error', '-f', 'concat', '-safe', '0', '-i', 'shots.txt',
+          '-vf', `fps=${Math.max(1, Math.min(60, Number(fps) || 24))},format=yuv420p`, '-c:v', 'libx264', '-crf', '18', '-preset', 'medium',
+          '-movflags', '+faststart', 'animatic.mp4'], dir)
+        fs.renameSync(tmp, target)
+        fs.rmSync(dir, { recursive: true, force: true })
+      } else if (kind === 'boards' || kind === 'contact') {
+        const file = fs.readdirSync(dir).find((n) => n.endsWith('.pdf'))
+        if (!file) throw new Error('Nothing was exported')
+        target = p.path('outputs', `${title} ${kind === 'boards' ? 'storyboard' : 'contact sheet'} ${stamp()}.pdf`)
+        fs.renameSync(path.join(dir, file), target)
+        fs.rmSync(dir, { recursive: true, force: true })
+      } else {
+        target = p.path('outputs', `${title} frames ${String(format || 'png').toUpperCase()} ${stamp()}`)
+        fs.renameSync(dir, target)
+      }
+    } catch (e) {
+      fs.rmSync(dir, { recursive: true, force: true })
+      throw e
+    }
+    p.db.prepare('INSERT INTO outputs (kind, format, path, created, settings) VALUES (?, ?, ?, ?, ?)')
+      .run(kind, format || null, path.relative(p.home, target), Date.now(), JSON.stringify({ fps, shots: shots.length }))
+    return { path: displayPath(target), name: path.basename(target), rel: path.relative(p.home, target) }
+  }
+
+  exportCancel(id, job) {
+    const p = this.p(id)
+    fs.rmSync(p.path('outputs', `.partial-${safeName(job)}`), { recursive: true, force: true })
+    return { ok: true }
+  }
+
+  /** Show a project folder (or one of its outputs) in the system's file browser. */
+  reveal(id, rel = '') {
+    const p = this.p(id)
+    let target = p.path(rel || '.')
+    if (!fs.existsSync(target)) target = p.home
+    if (!isDir(target)) target = path.dirname(target)
+    if (WSL) {
+      const win = execFileSync('wslpath', ['-w', target]).toString().trim()
+      spawn('explorer.exe', [win], { detached: true, stdio: 'ignore' }).unref()
+    } else if (process.platform === 'win32') spawn('explorer.exe', [target], { detached: true, stdio: 'ignore' }).unref()
+    else if (process.platform === 'darwin') spawn('open', [target], { detached: true, stdio: 'ignore' }).unref()
+    else spawn('xdg-open', [target], { detached: true, stdio: 'ignore' }).unref()
+    return { ok: true }
+  }
+}
+
+function clampSeconds(s) {
+  const n = Number(s)
+  return Number.isFinite(n) ? Math.round(Math.max(0.1, Math.min(60, n)) * 100) / 100 : DEFAULT_SECONDS
+}
+
+function run(cmd, args, cwd) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(cmd, args, { cwd, stdio: ['ignore', 'ignore', 'pipe'] })
+    let err = ''
+    child.stderr.on('data', (d) => { err += d })
+    child.on('error', (e) => reject(e.code === 'ENOENT' ? new Error(`${cmd} is not installed`) : e))
+    child.on('close', (code) => (code === 0 ? resolve() : reject(new Error(`${cmd} failed: ${err.trim().slice(-400)}`))))
+  })
+}

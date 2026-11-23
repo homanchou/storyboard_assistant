@@ -6,10 +6,12 @@
   "type": "module",
   "main": "electron/main.cjs",
   "scripts": {
-    "dev": "concurrently --kill-others --success first \"pnpm service\" \"pnpm dev:browser\"",
+    "dev": "concurrently --kill-others --names service,ai,web \"pnpm service\" \"pnpm ai\" \"pnpm dev:browser\"",
     "dev:browser": "vite --host 127.0.0.1 --port 4317 --strictPort",
     "dev:web": "vite --host 127.0.0.1 --port 4321 --strictPort",
     "service": "node server/index.mjs",
+    "ai": "cd ai && uv run python server.py",
+    "lab": "concurrently --kill-others \"pnpm ai\" \"vite --host 127.0.0.1 --port 4320 --strictPort\"",
     "desktop": "concurrently --kill-others --success first \"pnpm dev:web\" \"pnpm desktop:launch\"",
     "desktop:launch": "wait-on http-get://127.0.0.1:4321 && cross-env STORYBOARD_DEV_URL=http://127.0.0.1:4321 electron .",
     "desktop:prod": "pnpm build && electron .",
@@ -22,24 +24,27 @@
   },
   "dependencies": {
     "@vitejs/plugin-react": "latest",
-    "vite": "latest",
-    "typescript": "latest",
+    "ag-psd": "^34.2.2",
+    "lucide-react": "latest",
     "react": "latest",
     "react-dom": "latest",
-    "lucide-react": "latest"
+    "three": "^0.187.0",
+    "typescript": "latest",
+    "vite": "latest"
   },
   "devDependencies": {
-    "@types/react": "latest",
-    "@types/react-dom": "latest",
     "@electron/packager": "latest",
     "@testing-library/jest-dom": "latest",
     "@testing-library/react": "latest",
     "@testing-library/user-event": "latest",
+    "@types/react": "latest",
+    "@types/react-dom": "latest",
+    "@types/three": "^0.187.0",
     "concurrently": "latest",
     "cross-env": "latest",
     "electron": "latest",
     "jsdom": "latest",
-    "wait-on": "latest",
-    "vitest": "latest"
+    "vitest": "latest",
+    "wait-on": "latest"
   }
 }

@@ -4,6 +4,7 @@ import path from 'node:path'
 import os from 'node:os'
 import { spawn } from 'node:child_process'
 import { ProjectStore } from './project-store.mjs'
+import { EditorStore } from './editor-store.mjs'
 
 const port = Number(process.env.STORYBOARD_SERVICE_PORT || 4318)
 const appData = process.env.STORYBOARD_APP_DATA || path.join(os.homedir(), '.storyboard-assistant')
@@ -11,6 +12,8 @@ const store = new ProjectStore({
   settingsPath: path.join(appData, 'settings.json'),
   assetUrl: (relativePath) => `/api/assets?path=${encodeURIComponent(relativePath)}`,
 })
+
+const editor = new EditorStore({ appData })
 
 function json(response, status, value) {
   response.writeHead(status, {
@@ -31,7 +34,7 @@ async function body(request) {
 
 function mimeForExtension(extension) {
   return {
-    '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png', '.webp': 'image/webp', '.gif': 'image/gif', '.svg': 'image/svg+xml',
+    '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png', '.webp': 'image/webp', '.gif': 'image/gif', '.svg': 'image/svg+xml', '.glb': 'model/gltf-binary',
   }[extension.toLowerCase()] || 'application/octet-stream'
 }
 
@@ -43,11 +46,120 @@ function openFolder(target) {
   return true
 }
 
+// --- frame editor (editor-store.mjs) ---------------------------------------------------------------
+async function editorRoute(request, response, url) {
+  const q = (k) => url.searchParams.get(k) || ''
+  const route = `${request.method} ${url.pathname}`
+  // projects: recent list, create, open (a project is named by its id, sent as `slug`)
+  if (route === 'GET /api/ed/recent') return json(response, 200, editor.recent())
+  if (route === 'POST /api/ed/recent/forget') return json(response, 200, editor.forget((await body(request)).id))
+  if (route === 'POST /api/ed/projects') return json(response, 200, editor.createProject(await body(request)))
+  if (route === 'POST /api/ed/open') return json(response, 200, editor.openProject((await body(request)).file))
+  if (route === 'POST /api/ed/project/rename') {
+    const b = await body(request)
+    return json(response, 200, editor.renameProject(b.slug, b.title))
+  }
+  if (route === 'GET /api/ed/fs') return json(response, 200, editor.listDir(q('path')))
+  if (route === 'POST /api/ed/fs/mkdir') {
+    const b = await body(request)
+    return json(response, 200, editor.mkdir(b.parent, b.name))
+  }
+  if (route === 'POST /api/ed/reveal') {
+    const b = await body(request)
+    return json(response, 200, editor.reveal(b.slug, b.path))
+  }
+  if (route === 'GET /api/ed/project') return json(response, 200, editor.project(q('slug')))
+  if (route === 'GET /api/ed/frame') return json(response, 200, editor.frame(q('slug'), q('id'), q('kind') || 'frames'))
+  if (route === 'PUT /api/ed/frame') {
+    const b = await body(request)
+    return json(response, 200, editor.saveFrame(b.slug, b.frame, b.thumb, b.kind))
+  }
+  if (route === 'POST /api/ed/frames') {
+    const b = await body(request)
+    return json(response, 200, editor.addFrame(b.slug, b))
+  }
+  if (route === 'POST /api/ed/frames/delete') {
+    const b = await body(request)
+    return json(response, 200, editor.deleteFrame(b.slug, b.id, b.kind))
+  }
+  if (route === 'POST /api/ed/frames/duplicate') {
+    const b = await body(request)
+    return json(response, 200, editor.duplicateFrame(b.slug, b.id, b.kind))
+  }
+  if (route === 'POST /api/ed/frames/rename') {
+    const b = await body(request)
+    return json(response, 200, editor.renameFrame(b.slug, b.id, b.name, b.kind))
+  }
+  if (route === 'PUT /api/ed/project/frame-size') {
+    const b = await body(request)
+    return json(response, 200, editor.setFrameSize(b.slug, b.width, b.height))
+  }
+  if (route === 'PUT /api/ed/frame/text') {
+    const b = await body(request)
+    return json(response, 200, editor.setFrameText(b.slug, b.id, { dialogue: b.dialogue, action: b.action }))
+  }
+  if (route === 'PUT /api/ed/timeline') {
+    const b = await body(request)
+    return json(response, 200, { timeline: editor.setTimeline(b.slug, b.timeline, b.durations) })
+  }
+  if (route === 'PUT /api/ed/duration') {
+    const b = await body(request)
+    return json(response, 200, editor.setDuration(b.slug, b.id, b.seconds))
+  }
+  // outputs: begin a job, send its files, finish (the folder or the movie lands in <home>/outputs)
+  if (route === 'POST /api/ed/export/begin') return json(response, 200, editor.exportBegin((await body(request)).slug))
+  if (route === 'POST /api/ed/export/file') {
+    const b = await body(request)
+    return json(response, 200, editor.exportFile(b.slug, b.job, b.name, b.data))
+  }
+  if (route === 'POST /api/ed/export/finish') {
+    const b = await body(request)
+    return json(response, 200, await editor.exportFinish(b.slug, b.job, b))
+  }
+  if (route === 'POST /api/ed/export/cancel') {
+    const b = await body(request)
+    return json(response, 200, editor.exportCancel(b.slug, b.job))
+  }
+  if (route === 'GET /api/ed/assets') return json(response, 200, editor.assets(q('slug')))
+  if (route === 'POST /api/ed/assets') {
+    const b = await body(request)
+    return json(response, 200, editor.addAsset(b.slug, b))
+  }
+  if (route === 'POST /api/ed/assets/model') {
+    const b = await body(request)
+    return json(response, 200, editor.addModelAsset(b.slug, b))
+  }
+  if (route === 'POST /api/ed/assets/plan') {
+    const b = await body(request)
+    return json(response, 200, editor.addPlanAsset(b.slug, b))
+  }
+  if (route === 'PUT /api/ed/assets/plan') {
+    const b = await body(request)
+    return json(response, 200, editor.savePlan(b.slug, b.id, b))
+  }
+  if (route === 'POST /api/ed/assets/delete') {
+    const b = await body(request)
+    return json(response, 200, editor.deleteAsset(b.slug, b.id))
+  }
+  if (route === 'POST /api/ed/assets/rename') {
+    const b = await body(request)
+    return json(response, 200, editor.renameAsset(b.slug, b.id, b.name))
+  }
+  if (route === 'GET /api/ed/file') {
+    const target = editor.filePath(q('slug'), q('path'))
+    if (!fs.existsSync(target) || !fs.statSync(target).isFile()) return json(response, 404, { error: 'File not found' })
+    response.writeHead(200, { 'content-type': mimeForExtension(path.extname(target)), 'cache-control': 'no-store' })
+    return fs.createReadStream(target).pipe(response)
+  }
+  return json(response, 404, { error: 'Not found' })
+}
+
 const server = http.createServer(async (request, response) => {
   if (request.method === 'OPTIONS') return json(response, 204, null)
   const url = new URL(request.url, `http://${request.headers.host}`)
   try {
     if (request.method === 'GET' && url.pathname === '/api/health') return json(response, 200, { ok: true })
+    if (url.pathname.startsWith('/api/ed/')) return await editorRoute(request, response, url)
     if (request.method === 'GET' && url.pathname === '/api/state') return json(response, 200, store.appState())
     if (request.method === 'POST' && url.pathname === '/api/settings/workspace') return json(response, 200, store.setWorkspaceRoot((await body(request)).rootPath))
     if (request.method === 'POST' && url.pathname === '/api/projects') return json(response, 200, store.createProject((await body(request)).title))

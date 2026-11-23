@@ -1,0 +1,482 @@
+/**
+ * The frame work area: draws the open frame's layers, and handles the tools.
+ *   move (picker): free transform of the active layer. Drag inside = move, handles = scale (corners keep
+ *     proportions, Shift = free, Alt = from the centre), Ctrl + side handle = skew, just outside a corner =
+ *     rotate (Shift = 15° steps). Clicking another layer's pixels selects that layer.
+ *   brush / eraser: paint on the active layer (inside the lasso selection, if there is one). Alt+click with
+ *     the brush picks a colour.
+ *   lasso: freehand selection, used by Delete and by the AI actions.
+ * Wheel = zoom at the cursor, Space+drag or middle-drag = pan.
+ */
+import { useEffect, useRef, useState } from 'react'
+import {
+  alphaAt, apply, composite, contentBounds, ctx2d, invert, mul, polygonPath, rotateAbout, scaleAbout, skewAbout, translate,
+  type FrameDoc, type Layer, type Mat, type Pt,
+} from './doc'
+
+export type Tool = 'move' | 'brush' | 'eraser' | 'lasso'
+export type Brush = { size: number; softness: number; flow: number }
+
+type Props = {
+  doc: FrameDoc | null
+  version: number
+  tool: Tool
+  brush: Brush
+  color: string
+  selection: Pt[] | null
+  fitSignal: number
+  onSelection: (pts: Pt[] | null) => void
+  onBeforeChange: (label: string) => void
+  onChanged: (layerId: string, kind: 'pixels' | 'matrix') => void
+  onActivate: (id: string) => void
+  onPickColor: (hex: string) => void
+  onStatus: (text: string) => void
+  /** an asset dragged from the Assets panel and dropped at a point of the frame (frame px) */
+  onDropAsset?: (assetId: string, at: Pt) => void
+  /** an image adjustment's result, drawn instead of that layer's pixels until it is applied or cancelled */
+  preview?: { layerId: string; canvas: HTMLCanvasElement; matrix: Mat } | null
+}
+
+type Handle = { id: string; fx: number; fy: number }
+const HANDLES: Handle[] = [
+  { id: 'nw', fx: 0, fy: 0 }, { id: 'n', fx: 0.5, fy: 0 }, { id: 'ne', fx: 1, fy: 0 }, { id: 'e', fx: 1, fy: 0.5 },
+  { id: 'se', fx: 1, fy: 1 }, { id: 's', fx: 0.5, fy: 1 }, { id: 'sw', fx: 0, fy: 1 }, { id: 'w', fx: 0, fy: 0.5 },
+]
+type Hit = { kind: 'handle'; h: Handle } | { kind: 'move' } | { kind: 'rotate' } | { kind: 'none' }
+type Drag =
+  | { kind: 'pan'; sx: number; sy: number; vx: number; vy: number }
+  | { kind: 'paint'; layer: Layer; last: Pt; stamp: HTMLCanvasElement; rest: number }
+  | { kind: 'lasso' }
+  | { kind: 'move'; layer: Layer; start: Pt; m0: Mat }
+  | { kind: 'scale'; layer: Layer; h: Handle; m0: Mat }
+  | { kind: 'rotate'; layer: Layer; start: Pt; m0: Mat; c: Pt }
+
+const ROTATE_CURSOR = `url("data:image/svg+xml,${encodeURIComponent(
+  '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><path d="M5 12a7 7 0 1 1 3 5.7" fill="none" stroke="white" stroke-width="4"/><path d="M5 12a7 7 0 1 1 3 5.7" fill="none" stroke="black" stroke-width="1.6"/><path d="M2 9l3 4 3-4" fill="black" stroke="white" stroke-width="1"/></svg>',
+)}") 12 12, crosshair`
+
+/** Distance between dabs for a brush of radius r (10% of the diameter). */
+export const dabStep = (r: number) => Math.max(0.5, 2 * r * 0.1)
+/** Opacity of one dab, so a pass builds up like Photoshop's flow at its 25% spacing (see paintSegment). */
+export const dabAlpha = (flow: number, r: number) => 1 - Math.pow(1 - Math.min(1, flow), dabStep(r) / (2 * r * 0.25))
+
+export function makeStamp(size: number, softness: number, color: string) {
+  const d = Math.max(2, Math.ceil(size) + 2)
+  const c = document.createElement('canvas')
+  c.width = c.height = d
+  const x = ctx2d(c)
+  const g = x.createRadialGradient(d / 2, d / 2, 0, d / 2, d / 2, size / 2)
+  const hard = Math.min(0.98, Math.max(0, 1 - softness))
+  g.addColorStop(0, color)
+  g.addColorStop(hard, color)
+  g.addColorStop(1, color + '00')
+  x.fillStyle = g
+  x.fillRect(0, 0, d, d)
+  return c
+}
+
+let checkerTile: HTMLCanvasElement | null = null
+function checker(x: CanvasRenderingContext2D) {
+  if (!checkerTile) {
+    checkerTile = document.createElement('canvas')
+    checkerTile.width = checkerTile.height = 16
+    const c = ctx2d(checkerTile)
+    c.fillStyle = '#ffffff'
+    c.fillRect(0, 0, 16, 16)
+    c.fillStyle = '#cccccc'
+    c.fillRect(0, 0, 8, 8)
+    c.fillRect(8, 8, 8, 8)
+  }
+  return x.createPattern(checkerTile, 'repeat')!
+}
+
+const resizeCursor =(deg: number) => {
+  const a = ((deg % 180) + 180) % 180
+  return a < 22.5 || a >= 157.5 ? 'ew-resize' : a < 67.5 ? 'nwse-resize' : a < 112.5 ? 'ns-resize' : 'nesw-resize'
+}
+
+function insidePoly(p: Pt, poly: Pt[]) {
+  let inside = false
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const a = poly[i], b = poly[j]
+    if ((a.y > p.y) !== (b.y > p.y) && p.x < ((b.x - a.x) * (p.y - a.y)) / (b.y - a.y) + a.x) inside = !inside
+  }
+  return inside
+}
+
+export default function Workspace(props: Props) {
+  const wrap = useRef<HTMLDivElement>(null)
+  const canvas = useRef<HTMLCanvasElement>(null)
+  const view = useRef({ z: 1, x: 0, y: 0 })
+  const need = useRef(true)
+  const pointer = useRef<Pt | null>(null)
+  const drag = useRef<Drag | null>(null)
+  const lasso = useRef<Pt[] | null>(null)
+  const space = useRef(false)
+  const p = useRef(props)
+  p.current = props
+  const [cursor, setCursor] = useState('default')
+
+  const active = () => {
+    const d = p.current.doc
+    return d?.layers.find((l) => l.id === d.activeId) ?? null
+  }
+  const toFrame = (s: Pt): Pt => ({ x: (s.x - view.current.x) / view.current.z, y: (s.y - view.current.y) / view.current.z })
+  const toScreen = (f: Pt): Pt => ({ x: f.x * view.current.z + view.current.x, y: f.y * view.current.z + view.current.y })
+
+  const fit = () => {
+    const el = wrap.current, d = p.current.doc
+    if (!el || !d) return
+    const pad = 32
+    const z = Math.min((el.clientWidth - 2 * pad) / d.width, (el.clientHeight - 2 * pad) / d.height)
+    view.current = { z, x: (el.clientWidth - d.width * z) / 2, y: (el.clientHeight - d.height * z) / 2 }
+    need.current = true
+  }
+
+  // canvas size follows the work area; refit when a different frame opens or on request
+  useEffect(() => {
+    const el = wrap.current!
+    const ro = new ResizeObserver(() => {
+      const dpr = window.devicePixelRatio || 1
+      canvas.current!.width = Math.round(el.clientWidth * dpr)
+      canvas.current!.height = Math.round(el.clientHeight * dpr)
+      fit()
+    })
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [])
+  useEffect(fit, [props.doc?.id, props.doc?.width, props.doc?.height, props.fitSignal])
+  useEffect(() => { need.current = true }, [props.version, props.selection, props.tool, props.doc?.activeId, props.brush.size, props.preview])
+
+  // --- box of the active layer for the picker ---------------------------------------------------------
+  const corners = (l: Layer) => {
+    const b = contentBounds(l)
+    return HANDLES.map((h) => toScreen(apply(l.matrix, { x: b.x + h.fx * b.w, y: b.y + h.fy * b.h })))
+  }
+  const hitTest = (s: Pt): Hit => {
+    const l = active()
+    if (!l || !l.visible) return { kind: 'none' }
+    const pts = corners(l)
+    for (let i = 0; i < HANDLES.length; i++) if (Math.hypot(pts[i].x - s.x, pts[i].y - s.y) < 8) return { kind: 'handle', h: HANDLES[i] }
+    const quad = [pts[0], pts[2], pts[4], pts[6]]
+    if (insidePoly(s, quad)) return { kind: 'move' }
+    if (quad.some((c) => Math.hypot(c.x - s.x, c.y - s.y) < 28)) return { kind: 'rotate' }
+    return { kind: 'none' }
+  }
+  const hoverCursor = (s: Pt, e?: { altKey: boolean }) => {
+    const { tool } = p.current
+    if (!p.current.doc) return 'default' // nothing open: no brush circle is drawn, so keep the system cursor
+    if (space.current) return 'grab'
+    if (tool === 'brush' || tool === 'eraser') return e?.altKey && tool === 'brush' ? 'copy' : 'none'
+    if (tool === 'lasso') return 'crosshair'
+    const hit = hitTest(s)
+    if (hit.kind === 'move') return 'move'
+    if (hit.kind === 'rotate') return ROTATE_CURSOR
+    if (hit.kind === 'handle') {
+      const l = active()!
+      const pts = corners(l)
+      const c = { x: (pts[0].x + pts[4].x) / 2, y: (pts[0].y + pts[4].y) / 2 }
+      const hp = pts[HANDLES.indexOf(hit.h)]
+      return resizeCursor((Math.atan2(hp.y - c.y, hp.x - c.x) * 180) / Math.PI)
+    }
+    return 'default'
+  }
+
+  // --- painting ------------------------------------------------------------------------------------------
+  /** Dabs along a→b, evenly spaced along the whole stroke (`rest` = distance since the last dab; < 0 for the
+   *  first dab of a stroke). Returns the new `rest`.
+   *  Flow works like Photoshop's: it is the opacity of one dab at Photoshop's default spacing (25% of the
+   *  diameter), so a single pass at 16% flow builds to about 50% on a hard brush. We place dabs closer
+   *  together for smoother strokes, so each one gets proportionally less. */
+  const paintSegment = (l: Layer, a: Pt, b: Pt, pressure: number, stamp: HTMLCanvasElement, rest: number) => {
+    const { brush, tool, selection } = p.current
+    const x = ctx2d(l.canvas)
+    x.save()
+    x.setTransform(...invert(l.matrix))
+    if (selection) { polygonPath(x, selection); x.clip() }
+    const r = Math.max(0.5, (brush.size / 2) * pressure)
+    const step = dabStep(r)
+    x.globalAlpha = dabAlpha(brush.flow, r)
+    x.globalCompositeOperation = tool === 'eraser' ? 'destination-out' : 'source-over'
+    const dab = (q: Pt) => x.drawImage(stamp, q.x - r, q.y - r, 2 * r, 2 * r)
+    if (rest < 0) { dab(a); rest = 0 }
+    const dist = Math.hypot(b.x - a.x, b.y - a.y)
+    let t = step - rest
+    for (; t <= dist; t += step) dab({ x: a.x + ((b.x - a.x) * t) / dist, y: a.y + ((b.y - a.y) * t) / dist })
+    x.restore()
+    l.bounds = null
+    need.current = true
+    return dist - (t - step)
+  }
+
+  // --- pointer --------------------------------------------------------------------------------------------
+  const local = (e: React.PointerEvent | PointerEvent): Pt => {
+    const r = canvas.current!.getBoundingClientRect()
+    return { x: e.clientX - r.left, y: e.clientY - r.top }
+  }
+  const pressureOf = (e: PointerEvent | React.PointerEvent) => (e.pointerType === 'pen' ? 0.15 + 0.85 * (e.pressure || 0.5) : 1)
+
+  const onPointerDown = (e: React.PointerEvent) => {
+    const s = local(e)
+    const { doc, tool } = p.current
+    try { canvas.current!.setPointerCapture(e.pointerId) } catch { /* already released */ }
+    if (e.button === 1 || space.current) {
+      drag.current = { kind: 'pan', sx: s.x, sy: s.y, vx: view.current.x, vy: view.current.y }
+      setCursor('grabbing')
+      return
+    }
+    if (!doc || e.button !== 0) return
+    const f = toFrame(s)
+    if (tool === 'brush' || tool === 'eraser') {
+      if (tool === 'brush' && e.altKey) { // eyedropper
+        const px = composite(doc, { background: '#ffffff' })
+        const d = ctx2d(px).getImageData(Math.max(0, Math.min(doc.width - 1, Math.floor(f.x))), Math.max(0, Math.min(doc.height - 1, Math.floor(f.y))), 1, 1).data
+        p.current.onPickColor(`#${[d[0], d[1], d[2]].map((v) => v.toString(16).padStart(2, '0')).join('')}`)
+        return
+      }
+      const l = active()
+      if (!l) return p.current.onStatus('Add a layer to draw on')
+      if (!l.visible) return p.current.onStatus(`"${l.name}" is hidden: show it to draw on it`)
+      p.current.onBeforeChange(tool === 'brush' ? 'Brush' : 'Eraser')
+      const stamp = makeStamp(p.current.brush.size, p.current.brush.softness, tool === 'eraser' ? '#000000' : p.current.color)
+      drag.current = { kind: 'paint', layer: l, last: f, stamp, rest: paintSegment(l, f, f, pressureOf(e), stamp, -1) }
+      return
+    }
+    if (tool === 'lasso') {
+      lasso.current = [f]
+      drag.current = { kind: 'lasso' }
+      need.current = true
+      return
+    }
+    // picker
+    let hit = hitTest(s)
+    if (hit.kind === 'none') { // auto-select the layer under the cursor
+      const picked = [...doc.layers].reverse().find((l) => l.visible && alphaAt(l, f) > 10)
+      if (!picked) return
+      if (picked.id !== doc.activeId) p.current.onActivate(picked.id)
+      doc.activeId = picked.id
+      hit = { kind: 'move' }
+    }
+    const l = active()!
+    p.current.onBeforeChange('Transform')
+    if (hit.kind === 'move') drag.current = { kind: 'move', layer: l, start: f, m0: [...l.matrix] }
+    else if (hit.kind === 'handle') drag.current = { kind: 'scale', layer: l, h: hit.h, m0: [...l.matrix] }
+    else {
+      const b = contentBounds(l)
+      drag.current = { kind: 'rotate', layer: l, start: f, m0: [...l.matrix], c: apply(l.matrix, { x: b.x + b.w / 2, y: b.y + b.h / 2 }) }
+    }
+  }
+
+  const onPointerMove = (e: React.PointerEvent) => {
+    const s = local(e)
+    pointer.current = s
+    const d = drag.current
+    if (!d) {
+      const c = hoverCursor(s, e)
+      if (c !== cursor) setCursor(c)
+      if (p.current.tool === 'brush' || p.current.tool === 'eraser') need.current = true
+      return
+    }
+    const f = toFrame(s)
+    if (d.kind === 'pan') {
+      view.current.x = d.vx + s.x - d.sx
+      view.current.y = d.vy + s.y - d.sy
+      need.current = true
+    } else if (d.kind === 'paint') {
+      const events = 'getCoalescedEvents' in e.nativeEvent ? e.nativeEvent.getCoalescedEvents() : []
+      for (const ev of events.length ? events : [e.nativeEvent]) {
+        const q = toFrame(local(ev))
+        d.rest = paintSegment(d.layer, d.last, q, pressureOf(ev), d.stamp, d.rest)
+        d.last = q
+      }
+    } else if (d.kind === 'lasso') {
+      const pts = lasso.current!
+      const last = pts[pts.length - 1]
+      if (Math.hypot(f.x - last.x, f.y - last.y) * view.current.z > 2) pts.push(f)
+      need.current = true
+    } else if (d.kind === 'move') {
+      let dx = f.x - d.start.x, dy = f.y - d.start.y
+      if (e.shiftKey) { if (Math.abs(dx) > Math.abs(dy)) dy = 0; else dx = 0 }
+      d.layer.matrix = mul(translate(dx, dy), d.m0)
+      need.current = true
+    } else if (d.kind === 'scale') {
+      const b = contentBounds(d.layer)
+      const P = apply(invert(d.m0), f)
+      const H = { x: b.x + d.h.fx * b.w, y: b.y + d.h.fy * b.h }
+      const A = e.altKey ? { x: b.x + b.w / 2, y: b.y + b.h / 2 } : { x: b.x + (1 - d.h.fx) * b.w, y: b.y + (1 - d.h.fy) * b.h }
+      const edge = d.h.fx === 0.5 || d.h.fy === 0.5
+      if (edge && (e.ctrlKey || e.metaKey)) { // skew along the edge
+        d.layer.matrix = d.h.fx === 0.5
+          ? mul(d.m0, skewAbout((P.x - H.x) / (H.y - A.y || 1), 0, A))
+          : mul(d.m0, skewAbout(0, (P.y - H.y) / (H.x - A.x || 1), A))
+      } else {
+        const clampS = (v: number) => (Math.abs(v) < 0.01 ? (v < 0 ? -0.01 : 0.01) : v)
+        let sx = d.h.fx === 0.5 ? 1 : clampS((P.x - A.x) / (H.x - A.x || 1))
+        let sy = d.h.fy === 0.5 ? 1 : clampS((P.y - A.y) / (H.y - A.y || 1))
+        if (!edge && !e.shiftKey) { const k = Math.abs(sx) > Math.abs(sy) ? sx : sy; sx = sy = k }
+        d.layer.matrix = mul(d.m0, scaleAbout(sx, sy, A))
+      }
+      need.current = true
+    } else if (d.kind === 'rotate') {
+      let ang = Math.atan2(f.y - d.c.y, f.x - d.c.x) - Math.atan2(d.start.y - d.c.y, d.start.x - d.c.x)
+      if (e.shiftKey) ang = Math.round(ang / (Math.PI / 12)) * (Math.PI / 12)
+      d.layer.matrix = mul(rotateAbout(ang, d.c), d.m0)
+      need.current = true
+    }
+  }
+
+  const onPointerUp = () => {
+    const d = drag.current
+    drag.current = null
+    if (!d) return
+    if (d.kind === 'pan') setCursor(space.current ? 'grab' : 'default')
+    else if (d.kind === 'paint') p.current.onChanged(d.layer.id, 'pixels')
+    else if (d.kind === 'lasso') {
+      const pts = lasso.current
+      lasso.current = null
+      p.current.onSelection(pts && pts.length > 2 ? pts : null)
+    } else if (d.kind === 'move' || d.kind === 'scale' || d.kind === 'rotate') p.current.onChanged(d.layer.id, 'matrix')
+    need.current = true
+  }
+
+  // wheel zoom (non-passive, so the page doesn't zoom) and space-to-pan
+  useEffect(() => {
+    const c = canvas.current!
+    const wheel = (e: WheelEvent) => {
+      e.preventDefault()
+      const r = c.getBoundingClientRect()
+      const s = { x: e.clientX - r.left, y: e.clientY - r.top }
+      const v = view.current
+      const z = Math.min(32, Math.max(0.05, v.z * Math.exp(-e.deltaY * 0.0015)))
+      v.x = s.x - ((s.x - v.x) * z) / v.z
+      v.y = s.y - ((s.y - v.y) * z) / v.z
+      v.z = z
+      need.current = true
+    }
+    const typing = (e: KeyboardEvent) => e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement
+    const down = (e: KeyboardEvent) => { if (e.code === 'Space' && !typing(e)) { space.current = true; setCursor('grab'); e.preventDefault() } }
+    const up = (e: KeyboardEvent) => { if (e.code === 'Space') { space.current = false; setCursor('default') } }
+    c.addEventListener('wheel', wheel, { passive: false })
+    window.addEventListener('keydown', down)
+    window.addEventListener('keyup', up)
+    return () => { c.removeEventListener('wheel', wheel); window.removeEventListener('keydown', down); window.removeEventListener('keyup', up) }
+  }, [])
+
+  // --- drawing ------------------------------------------------------------------------------------------
+  useEffect(() => {
+    let raf = 0
+    let antsAt = 0
+    const ants = (x: CanvasRenderingContext2D, pts: Pt[], t: number, closed: boolean) => {
+      x.beginPath()
+      pts.forEach((q, i) => { const s = toScreen(q); if (i) x.lineTo(s.x, s.y); else x.moveTo(s.x, s.y) })
+      if (closed) x.closePath()
+      x.lineWidth = 1
+      x.setLineDash([5, 5])
+      x.strokeStyle = '#fff'
+      x.lineDashOffset = -t
+      x.stroke()
+      x.strokeStyle = '#000'
+      x.lineDashOffset = -t + 5
+      x.stroke()
+      x.setLineDash([])
+    }
+    const draw = (now: number) => {
+      raf = requestAnimationFrame(draw)
+      const { doc, selection, tool, brush } = p.current
+      const animate = (selection || lasso.current) && now - antsAt > 90
+      if (!need.current && !animate) return
+      if (animate) antsAt = now
+      need.current = false
+      const c = canvas.current!
+      const x = ctx2d(c)
+      const dpr = window.devicePixelRatio || 1
+      x.setTransform(dpr, 0, 0, dpr, 0, 0)
+      x.fillStyle = '#232323'
+      x.fillRect(0, 0, c.width, c.height)
+      if (!doc) return
+      const v = view.current
+      // transparency shows as a checkerboard (screen-sized squares, like Photoshop)
+      x.save()
+      x.shadowColor = 'rgba(0,0,0,.5)'
+      x.shadowBlur = 12
+      x.fillStyle = '#fff'
+      x.fillRect(v.x, v.y, doc.width * v.z, doc.height * v.z)
+      x.restore()
+      x.fillStyle = checker(x)
+      x.fillRect(v.x, v.y, doc.width * v.z, doc.height * v.z)
+      x.save()
+      x.setTransform(dpr * v.z, 0, 0, dpr * v.z, dpr * v.x, dpr * v.y)
+      x.beginPath()
+      x.rect(0, 0, doc.width, doc.height)
+      x.clip()
+      x.imageSmoothingQuality = 'high'
+      const pv = p.current.preview
+      for (const l of doc.layers) {
+        if (!l.visible) continue
+        const shown = pv?.layerId === l.id ? pv : l
+        x.save()
+        x.transform(...shown.matrix)
+        x.globalAlpha = l.opacity
+        x.drawImage(shown.canvas, 0, 0)
+        x.restore()
+      }
+      x.restore()
+      x.setTransform(dpr, 0, 0, dpr, 0, 0)
+      const t = (now / 60) % 10
+      if (selection) ants(x, selection, t, true)
+      if (lasso.current) ants(x, lasso.current, t, false)
+      const l = active()
+      if (tool === 'move' && l?.visible) {
+        const pts = corners(l)
+        x.strokeStyle = '#3da5ff'
+        x.lineWidth = 1
+        x.beginPath()
+        ;[0, 2, 4, 6].forEach((i, k) => (k ? x.lineTo(pts[i].x, pts[i].y) : x.moveTo(pts[i].x, pts[i].y)))
+        x.closePath()
+        x.stroke()
+        for (const q of pts) {
+          x.fillStyle = '#fff'
+          x.fillRect(q.x - 4, q.y - 4, 8, 8)
+          x.strokeRect(q.x - 4, q.y - 4, 8, 8)
+        }
+      }
+      if ((tool === 'brush' || tool === 'eraser') && pointer.current && !drag.current?.kind.startsWith('pan')) {
+        const r = Math.max(1, (brush.size / 2) * v.z)
+        x.beginPath()
+        x.arc(pointer.current.x, pointer.current.y, r, 0, Math.PI * 2)
+        x.strokeStyle = 'rgba(0,0,0,.8)'
+        x.lineWidth = 2
+        x.stroke()
+        x.strokeStyle = 'rgba(255,255,255,.9)'
+        x.lineWidth = 1
+        x.stroke()
+      }
+    }
+    raf = requestAnimationFrame(draw)
+    return () => cancelAnimationFrame(raf)
+  }, [])
+
+  return (
+    <div className="ws" ref={wrap}
+      onDragOver={(e) => { if (props.doc && e.dataTransfer.types.includes('text/asset-id')) { e.preventDefault(); e.dataTransfer.dropEffect = 'copy' } }}
+      onDrop={(e) => {
+        const id = e.dataTransfer.getData('text/asset-id')
+        if (!id || !props.doc) return
+        e.preventDefault()
+        const r = wrap.current!.getBoundingClientRect()
+        props.onDropAsset?.(id, toFrame({ x: e.clientX - r.left, y: e.clientY - r.top }))
+      }}>
+      <canvas
+        ref={canvas}
+        style={{ cursor }}
+        onPointerDown={onPointerDown}
+        onPointerMove={onPointerMove}
+        onPointerUp={onPointerUp}
+        onPointerCancel={onPointerUp}
+        onPointerLeave={() => { pointer.current = null; need.current = true }}
+        onContextMenu={(e) => e.preventDefault()}
+      />
+      {!props.doc && <div className="ws-empty">Click a frame in Project frames or the Timeline to open it</div>}
+    </div>
+  )
+}
