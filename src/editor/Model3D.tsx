@@ -302,6 +302,7 @@ export function ModelMaker({ source, name, onKeep, onClose }: {
         const model = await loadGlb(base64ToBuffer((body as MakeReply).glb))
         if (stop) { disposeModel(model); return }
         setResult({ reply: body as MakeReply, model })
+        setLookState(model.coloured ? 'colour' : 'clay')
         if ((body as MakeReply).label && !['picture', 'cut-out'].includes((body as MakeReply).label)) setTitle(`${name} ${(body as MakeReply).label} 3D`)
       } catch (e) {
         if (!stop) setError((e as Error).message)
@@ -339,7 +340,7 @@ export function ModelMaker({ source, name, onKeep, onClose }: {
           <aside className="m3-side">
             <figure><img src={preview.current} alt="" /><figcaption>From {name}</figcaption></figure>
             {result && <figure><img src={result.reply.front} alt="" /><figcaption>What was modelled ({result.reply.label})</figcaption></figure>}
-            <p className="ed-hint">The main subject is found and cut out, or a layer that is already cut out is used as it is. The model is shape only (grey clay): no colours yet.</p>
+            <p className="ed-hint">The main subject is found and cut out, or a layer that is already cut out is used as it is. The model is smoothed and coloured from the picture (shone on from the front: the sides and back are a guess). Clay shows the shape alone.</p>
           </aside>
           <div className="m3-main">
             {result ? (

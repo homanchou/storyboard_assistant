@@ -1,14 +1,16 @@
 /**
- * New project assets made by the local AI, in two modes:
+ * New project assets made by AI, in two modes:
  * - from scratch (the sparkle in the Project assets header): any subject, any style, no starting image;
  * - from an existing asset (the sparkle on an asset): edit it, extend it past its edges, or build on it
  *   (a turnaround sheet of the character, the room next door…).
  * The AI first reads the request (aiPlan): whether it uses the image, whether it extends it, and the full
- * instruction. Then it makes four images. The ones picked are kept as new assets; closing keeps nothing.
+ * instruction. Then it makes four images: two on this computer and, when Cloudflare is set up (ai/spike/cloud.py), two
+ * on Cloudflare at the same time (else all four here). The ones picked are kept as new assets; closing keeps nothing.
+ * Each result opens big (the magnifier, or double-click): wheel zooms, drag pans, arrows step through, Space picks.
  */
 import { useEffect, useRef, useState } from 'react'
-import { AlertTriangle, Check, Loader2, Sparkles, X } from 'lucide-react'
-import { aiGenerate, aiPlan, type Asset, type Extend, type GenPlan } from './api'
+import { AlertTriangle, Check, ChevronLeft, ChevronRight, Cloud, Cpu, Loader2, Maximize2, Sparkles, X } from 'lucide-react'
+import { aiCloud, aiGenerate, aiPlan, type Asset, type Engine, type Extend, type GenPlan } from './api'
 
 type Idea = { title: string; prompt: string; hint: string }
 const SCRATCH_IDEAS: Idea[] = [
@@ -23,8 +25,9 @@ const MODIFY_IDEAS: Idea[] = [
   { title: 'The space next to it', prompt: 'Create the other side of this interior, adjacent to the left', hint: 'continue a setting' },
 ]
 const PER_RUN = 4
+const CLOUD_PER_RUN = 2 // of the four, when Cloudflare is set up
 
-type Result = { key: string; url?: string; error?: string; picked: boolean; name: string }
+type Result = { key: string; url?: string; error?: string; picked: boolean; name: string; engine: Engine; ms?: number }
 
 const extendText = (e: Extend) => {
   const sides = (['left', 'right', 'top', 'bottom'] as const).filter((k) => e[k] > 0.02)
@@ -42,17 +45,20 @@ export default function AssetGenerator({ source, sourceImage, aiReady, onKeep, o
   const [needImage, setNeedImage] = useState(false)
   const [keeping, setKeeping] = useState(false)
   const [note, setNote] = useState('')
+  const [cloud, setCloud] = useState<{ configured: boolean; config: string } | null>(null)
+  const [big, setBig] = useState<string | null>(null) // the result shown big (its key)
   const alive = useRef(true)
   const text = useRef<HTMLTextAreaElement>(null)
   useEffect(() => {
     alive.current = true // (set again on mount: React's dev mode mounts twice)
     return () => { alive.current = false }
   }, [])
+  useEffect(() => { aiCloud().then(setCloud).catch(() => setCloud(null)) }, [])
   useEffect(() => {
-    const key = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose() }
+    const key = (e: KeyboardEvent) => { if (e.key === 'Escape' && !big) onClose() }
     window.addEventListener('keydown', key)
     return () => window.removeEventListener('keydown', key)
-  }, [onClose])
+  }, [onClose, big])
 
   const ideas = source ? MODIFY_IDEAS : SCRATCH_IDEAS
   const running = phase !== 'idle'
@@ -75,20 +81,25 @@ export default function AssetGenerator({ source, sourceImage, aiReady, onKeep, o
       }
       setPhase('making')
       const base = Math.floor(Math.random() * 1e6)
-      const keys = Array.from({ length: PER_RUN }, (_, k) => `${base}-${k}`)
-      setResults((r) => [...keys.map((key) => ({ key, picked: false, name: p.summary })), ...r])
+      const nCloud = cloud?.configured ? CLOUD_PER_RUN : 0
+      const slots = Array.from({ length: PER_RUN }, (_, k) => ({ key: `${base}-${k}`, engine: (k % 2 === 1 && k < nCloud * 2 ? 'cloud' : 'local') as Engine, seed: base + k }))
+      setResults((r) => [...slots.map((x) => ({ key: x.key, engine: x.engine, picked: false, name: p.summary })), ...r])
       const t0 = performance.now()
-      for (let k = 0; k < PER_RUN && alive.current; k++) {
+      const one = async (x: (typeof slots)[number]) => {
+        const t = performance.now()
         try {
-          const r = await aiGenerate(p.prompt, p.use_image ? image : null, p.aspect, base + k, p.use_image ? p.extend : null)
+          const r = await aiGenerate(p.prompt, p.use_image ? image : null, p.aspect, x.seed, p.use_image ? p.extend : null, x.engine)
           if (!alive.current) return
-          setResults((rs) => rs.map((x) => (x.key === keys[k] ? { ...x, url: r.image } : x)))
+          setResults((rs) => rs.map((y) => (y.key === x.key ? { ...y, url: r.image, ms: performance.now() - t } : y)))
         } catch (e) {
           if (!alive.current) return
-          setResults((rs) => rs.map((x) => (x.key === keys[k] ? { ...x, error: (e as Error).message } : x)))
+          setResults((rs) => rs.map((y) => (y.key === x.key ? { ...y, error: (e as Error).message } : y)))
         }
       }
-      if (alive.current) setNote(`${PER_RUN} images in ${((performance.now() - t0) / 1000).toFixed(0)} s. Click the ones to keep.`)
+      // the cloud ones all at once (they do not use this computer's GPU); the local ones one after another
+      const local = (async () => { for (const x of slots.filter((s) => s.engine === 'local')) { if (alive.current) await one(x) } })()
+      await Promise.all([local, ...slots.filter((s) => s.engine === 'cloud').map(one)])
+      if (alive.current) setNote(`${PER_RUN} images in ${((performance.now() - t0) / 1000).toFixed(0)} s${nCloud ? ` (${nCloud} from Cloudflare)` : ''}. Click the ones to keep; the magnifier shows one big.`)
     } catch (e) {
       if (alive.current) setNote(`Could not generate: ${(e as Error).message}`)
     } finally {
@@ -114,6 +125,8 @@ export default function AssetGenerator({ source, sourceImage, aiReady, onKeep, o
     }
   }
 
+  const toggle = (key: string) => setResults((rs) => rs.map((x) => (x.key === key ? { ...x, picked: !x.picked } : x)))
+
   const useIdea = (p: string) => {
     setPrompt(p)
     setNeedImage(false)
@@ -129,7 +142,8 @@ export default function AssetGenerator({ source, sourceImage, aiReady, onKeep, o
       <div className="ed-gen">
         <header>
           <Sparkles size={16} /> <strong>{source ? <>Change “{source.name}” with AI</> : 'New asset with AI'}</strong>
-          <span className="ed-gen-sub">made on this computer</span>
+          <span className="ed-gen-sub">{cloud?.configured ? `${PER_RUN - CLOUD_PER_RUN} made on this computer, ${CLOUD_PER_RUN} on Cloudflare (the prompt and picture are sent there)`
+            : cloud ? 'made on this computer (Cloudflare is not set up)' : 'made on this computer'}</span>
           <button className="ed-icon" onClick={onClose} title="Close (Esc): nothing is kept"><X size={16} /></button>
         </header>
 
@@ -182,16 +196,20 @@ export default function AssetGenerator({ source, sourceImage, aiReady, onKeep, o
             {!results.length && <div className="ed-gen-empty">Generated images appear here. Click the ones you like, then Keep.</div>}
             <div className="ed-gen-results">
               {results.map((r) => (
-                <button key={r.key} className={`ed-gen-res ${r.picked ? 'on' : ''}`} disabled={!r.url} title={r.name}
-                  onClick={() => setResults((rs) => rs.map((x) => (x.key === r.key ? { ...x, picked: !x.picked } : x)))}>
+                <div key={r.key} className={`ed-gen-res ${r.picked ? 'on' : ''} ${r.url ? '' : 'empty'}`} title={r.url ? `${r.name}: click to pick, double-click to see it big` : r.name}
+                  onClick={() => r.url && toggle(r.key)} onDoubleClick={() => r.url && setBig(r.key)}>
                   {r.url ? <img src={r.url} alt="" draggable={false} />
                     : r.error ? <span className="ed-gen-err">{r.error}</span>
                     : <span className="ed-gen-wait"><Loader2 size={18} className="spin" /></span>}
+                  <span className={`ed-gen-tag ${r.engine}`}>{r.engine === 'cloud' ? <><Cloud size={11} /> Cloudflare</> : <><Cpu size={11} /> This computer</>}
+                    {r.ms ? ` · ${(r.ms / 1000).toFixed(0)} s` : ''}</span>
+                  {r.url && <button className="ed-gen-zoom" title="See it big (double-click)" onClick={(e) => { e.stopPropagation(); setBig(r.key) }}><Maximize2 size={14} /></button>}
                   {r.picked && <i><Check size={14} /></i>}
-                </button>
+                </div>
               ))}
             </div>
           </div>
+          {big && <BigView results={results.filter((r) => r.url)} at={big} onAt={setBig} onToggle={toggle} onClose={() => setBig(null)} />}
         </div>
 
         <footer>
@@ -201,6 +219,64 @@ export default function AssetGenerator({ source, sourceImage, aiReady, onKeep, o
             <Check size={14} /> Keep {picked.length || ''} {picked.length === 1 ? 'image' : 'images'}
           </button>
         </footer>
+      </div>
+    </div>
+  )
+}
+
+/** One result big, over the generator: wheel zooms (at the cursor), drag pans, double-click fits, ← → step through,
+ *  Space or the button picks it, Esc closes. */
+function BigView({ results, at, onAt, onToggle, onClose }: {
+  results: Result[]; at: string; onAt: (key: string) => void; onToggle: (key: string) => void; onClose: () => void
+}) {
+  const i = Math.max(0, results.findIndex((r) => r.key === at))
+  const r = results[i]
+  const [view, setView] = useState({ k: 1, x: 0, y: 0 })
+  useEffect(() => setView({ k: 1, x: 0, y: 0 }), [at])
+  const step = (d: number) => { if (results.length) onAt(results[(i + d + results.length) % results.length].key) }
+  useEffect(() => {
+    const key = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') { e.preventDefault(); onClose() }
+      else if (e.key === 'ArrowLeft') step(-1)
+      else if (e.key === 'ArrowRight') step(1)
+      else if (e.key === ' ') { e.preventDefault(); if (r) onToggle(r.key) }
+      else return
+      e.stopPropagation()
+    }
+    window.addEventListener('keydown', key, true)
+    return () => window.removeEventListener('keydown', key, true)
+  })
+  if (!r) return null
+  const wheel = (e: React.WheelEvent<HTMLDivElement>) => {
+    const b = e.currentTarget.getBoundingClientRect()
+    const cx = e.clientX - b.left - b.width / 2, cy = e.clientY - b.top - b.height / 2
+    setView((v) => {
+      const k = Math.min(12, Math.max(1, v.k * Math.exp(-e.deltaY * 0.0015)))
+      return k === 1 ? { k, x: 0, y: 0 } : { k, x: cx - (cx - v.x) * (k / v.k), y: cy - (cy - v.y) * (k / v.k) }
+    })
+  }
+  const drag = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return
+    const x0 = e.clientX, y0 = e.clientY, v0 = view
+    const el = e.currentTarget
+    el.setPointerCapture(e.pointerId)
+    const move = (ev: PointerEvent) => setView({ ...v0, x: v0.x + ev.clientX - x0, y: v0.y + ev.clientY - y0 })
+    const up = () => { el.removeEventListener('pointermove', move); el.removeEventListener('pointerup', up); el.removeEventListener('pointercancel', up) }
+    el.addEventListener('pointermove', move)
+    el.addEventListener('pointerup', up)
+    el.addEventListener('pointercancel', up)
+  }
+  return (
+    <div className="ed-gen-big">
+      <div className="ed-gen-big-view" onWheel={wheel} onPointerDown={drag} onDoubleClick={() => setView({ k: view.k > 1 ? 1 : 3, x: 0, y: 0 })}>
+        <img src={r.url} alt="" draggable={false} style={{ transform: `translate(${view.x}px, ${view.y}px) scale(${view.k})` }} />
+      </div>
+      <div className="ed-gen-big-bar">
+        <button onClick={() => step(-1)} title="Previous (←)"><ChevronLeft size={16} /></button>
+        <span>{i + 1} / {results.length} · {r.engine === 'cloud' ? 'Cloudflare' : 'this computer'} · {Math.round(view.k * 100)}% · wheel zooms, drag pans</span>
+        <button onClick={() => step(1)} title="Next (→)"><ChevronRight size={16} /></button>
+        <button className={r.picked ? 'primary' : ''} onClick={() => onToggle(r.key)} title="Pick it to keep (Space)"><Check size={14} /> {r.picked ? 'Picked' : 'Pick'}</button>
+        <button onClick={onClose} title="Back to all (Esc)"><X size={16} /></button>
       </div>
     </div>
   )

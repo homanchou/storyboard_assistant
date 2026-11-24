@@ -492,7 +492,9 @@ export function CameraView({ source, moves, aiReady, aiWait = '', onScene, onMov
     t.renderer.setSize(w, h, false)
     t.camera.aspect = w / h
     t.camera.updateProjectionMatrix()
-    if (!inGrey) {
+    // for a gap fill (holes: magenta) the grey box stays out: under the picture it would hide the gaps (nothing to
+    // fill). A re-render takes the view as shown instead, told what the grey grid is (fillGaps)
+    if (!inGrey || holes === 'magenta') {
       s.group.visible = !inRoom
       if (layout.current) layout.current.set.group.visible = false
       setOpacity(s.group, 1)
@@ -717,12 +719,13 @@ export function CameraView({ source, moves, aiReady, aiWait = '', onScene, onMov
 
   /** "fill": paint only the gaps, keeping every other pixel of the view. "redraw": draw the whole view again
    *  from the original picture, the view giving only the camera and layout (its smears go too). */
-  const askAI = async (m: CamMoves, mode: 'fill' | 'redraw', view: string, src: string | undefined, seed: number, k: number) => {
+  const askAI = async (m: CamMoves, mode: 'fill' | 'redraw', view: string, src: string | undefined, seed: number, k: number,
+    grey = false) => {
     // retry: magenta the AI left (or only tinted purple) is smoothed over and painted again;
     // variant: each option of a turned re-render is told to watch something else, so they differ
     return post<{ image?: string; skipped?: boolean }>('/ai/cam/fill', {
       client: CLIENT, request: ++request, image: view, style: 'auto', seed, source: src,
-      turned: reveals(m, set.current!.depth), retry: true, variant: k,
+      turned: grey || reveals(m, set.current!.depth), retry: true, variant: k, grey,
     })
   }
   // development: window.__camTest.run(moves, mode, seeds) makes a view and its AI options without the UI
@@ -756,9 +759,13 @@ export function CameraView({ source, moves, aiReady, aiWait = '', onScene, onMov
     setOptions((os) => [...keys.map((key) => ({ key, label, redraw: mode === 'redraw' })), ...os])
     const t0 = performance.now()
     const src = mode === 'redraw' ? sourceImage(source!.canvas, 1280) : undefined
+    // a re-render with the grey box on is given the view as shown: the box lays out the walls the picture never saw
+    // (with flat magenta there instead, the model has nothing to place and copies the original as it was)
+    const grey = mode === 'redraw' && kind === 'grey' && !!layout.current
+    const view = grey ? snapshot('clear', 1024).url : v.url
     for (let k = 0; k < OPTIONS && alive.current; k++) {
       try {
-        const r = await askAI(moves, mode, v.url, src, base + k, k)
+        const r = await askAI(moves, mode, view, src, base + k, k, grey)
         if (!alive.current) return
         setOptions((os) => os.map((o) => (o.key === keys[k] ? { ...o, url: r.image, error: r.skipped ? 'skipped' : undefined } : o)))
         if (k === 0 && r.image) setShown(keys[0])

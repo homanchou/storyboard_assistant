@@ -12,7 +12,7 @@ const AIMS: { aim: string; status: Status; note: string }[] = [
   { aim: 'Less task switching: Photoshop and Bridge in one app', status: 'partly',
     note: 'Frames, assets, layers, brush, eraser, lasso, move / scale / rotate, undo and a timeline in one window. Image > Filters: Gaussian blur, sharpen (unsharp mask), hue / saturation / lightness, desaturate, brightness / contrast and find edges (dark lines on white, or lines only), previewed live and applied to the layer or inside the selection, or copied. Not yet: opening PSDs, text, shapes, fill, layer masks, blend modes, or browsing folders outside the project.' },
   { aim: 'Change the camera angle to find shots for backgrounds', status: 'ready',
-    note: 'Image > Simulate camera move: pan, tilt, dolly, truck, pedestal, arc, crane, zoom and dutch on a photo or painting, with a grey box of the room (outdoors: open ground) to steer by; the AI fills what the new view shows. Big moves are still rough: for a true 3D view, make a 3D model instead.' },
+    note: 'Image > Simulate camera move: pan, tilt, dolly, truck, pedestal, arc, crane, zoom and dutch on a photo or painting, with a grey box of the room (outdoors: open ground) to steer by. Attempt to fill gap paints only what the picture never showed; Re-render view draws the whole view again in the picture\'s own look, the walls of the grey box included. Big moves are still rough: for a true 3D view, make a 3D model instead.' },
   { aim: 'Make backgrounds look hand drawn', status: 'ready',
     note: 'Board style: Trace (instant flat greys and perspective lines, as layers) or AI redraw from examples of the artist\'s own panels.' },
   { aim: 'Draw inbetweens', status: 'planned',
@@ -20,7 +20,7 @@ const AIMS: { aim: string; status: Status; note: string }[] = [
   { aim: 'Fill characters under the artist\'s lines, so they are not just wireframes over the background', status: 'planned',
     note: 'Not started.' },
   { aim: 'Import small 3D interiors or models to find shots', status: 'partly',
-    note: 'Project assets open in the asset manager, over the storyboard (the open frame and layer stay as they were). GLB models can be imported, or made from a picture asset (Make 3D model: shape only, grey clay), and turned in true 3D. Floor plans (the Floor plan button, or Predict floor plan on a picture asset) are drawn from above in feet or metres: rooms of any shape, courtyards, doorways, windows, box props and posed stand-ins; walls as a grid, brick, shoji or a texture from the picture. The 3D view (top right) flies through it with the Maya mouse or WASD; a cutaway hides walls near the camera. From an interior picture, the room is measured from its depth, the picture is shone back onto the walls, and the 3D view starts at its camera and lens. Copy shot, then Ctrl+V on Layers, Project frames or Project assets; a shot keeps its camera, so Simulate camera move on it picks the 3D view up again. Change with AI (experimental): a plan takes words ("add a kitchen to the south through a doorway", "brick walls", "a table with four chairs"), undone with Ctrl+Z; a 3D model is photographed as turned, the picture changed by the words and a new model made from it (its back is a guess). Not yet: OBJ or FBX files, colours on the AI\'s models, tracing a plan picture, or exporting a set to Blender.' },
+    note: 'Project assets open in the asset manager, over the storyboard (the open frame and layer stay as they were). GLB models can be imported, or made from a picture asset (Make 3D model: a rough smoothed shape coloured from the picture, its sides and back a guess; Clay shows the shape alone), and turned in true 3D. Floor plans (the Floor plan button, or Predict floor plan on a picture asset) are drawn from above in feet or metres: rooms of any shape, courtyards, doorways, windows, box props and posed stand-ins; walls as a grid, brick, shoji or a texture from the picture. The 3D view (top right) flies through it with the Maya mouse or WASD; a cutaway hides walls near the camera. From an interior picture, the room is measured from its depth, the picture is shone back onto the walls, and the 3D view starts at its camera and lens. Copy shot, then Ctrl+V on Layers, Project frames or Project assets; a shot keeps its camera, so Simulate camera move on it picks the 3D view up again. Change with AI (experimental): a plan takes words ("add a kitchen to the south through a doorway", "brick walls", "a table with four chairs"), undone with Ctrl+Z; a 3D model is photographed as turned, the picture changed by the words and a new model made from it (its back is a guess). Not yet: OBJ or FBX files, painted sides and backs on the AI\'s models, tracing a plan picture, or exporting a set to Blender.' },
   { aim: 'Move the camera slightly in a still background', status: 'ready',
     note: 'The camera tool reads the picture\'s depth, lens and horizon, so small moves show real parallax.' },
   { aim: 'Move the camera on a frame with several layers', status: 'partly',
@@ -71,7 +71,9 @@ export default function About({ onClose }: { onClose: () => void }) {
               </li>
             ))}
           </ul>
-          <p className="ed-hint">All AI runs locally (on the GPU of this computer): no accounts, and the artwork stays here.</p>
+          <p className="ed-hint">The AI runs on the GPU of this computer, so the artwork stays here. One exception, for ideas only:
+            once a Cloudflare token is set up, New asset with AI makes two of its four options on Cloudflare (the prompt,
+            and the picture being extended, are sent there).</p>
         </div>
       </div>
     </div>

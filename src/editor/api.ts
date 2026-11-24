@@ -132,8 +132,13 @@ export type GenPlan = {
 export const aiPlan = (prompt: string, image: string | null) => call<GenPlan>('POST', '/ai/plan', { prompt, image })
 
 /** One new image for the project's assets, from a planned instruction and an optional starting image. */
-export const aiGenerate = (prompt: string, image: string | null, aspect: Aspect, seed: number, extend: Extend | null = null) =>
-  call<{ image: string; width: number; height: number; ms: number }>('POST', '/ai/generate', { prompt, image, aspect, seed, extend })
+export type Engine = 'local' | 'cloud'
+export const aiGenerate = (prompt: string, image: string | null, aspect: Aspect, seed: number, extend: Extend | null = null,
+  engine: Engine = 'local') =>
+  call<{ image: string; width: number; height: number; ms: number }>('POST', '/ai/generate', { prompt, image, aspect, seed, extend, engine })
+
+/** Whether Cloudflare (the cloud engine) is set up, and where its settings file is. */
+export const aiCloud = () => call<{ configured: boolean; config: string }>('GET', '/ai/cloud')
 
 /** An image URL (any origin we serve) as a data URL, to send to the AI service. */
 export const urlToDataUrl = async (url: string) => readFileAsDataUrl(await (await fetch(url)).blob())
