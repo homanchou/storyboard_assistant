@@ -1,0 +1,39 @@
+/* the 3D set page (SetEditor.tsx) */
+.set-left { width: 300px; }
+.set-bar { display: flex; align-items: center; gap: 4px; padding: 5px 8px; border-bottom: 1px solid var(--ed-line); background: var(--ed-panel); flex-wrap: wrap; }
+.set-btn { padding: 4px 7px; font-size: 12px; }
+.set-btn.on { background: var(--ed-accent); border-color: var(--ed-accent); color: #fff; }
+.set-sep { width: 1px; height: 20px; background: var(--ed-line); margin: 0 4px; }
+.set-add { background: var(--ed-panel-2, #34363b); color: inherit; border: 1px solid var(--ed-line); border-radius: 4px; padding: 4px 6px; font-size: 12px; }
+.set-view canvas { display: block; }
+.set-loop { position: absolute; inset: 0; z-index: 3; cursor: crosshair; }
+.set-loop-svg { position: absolute; inset: 0; width: 100%; height: 100%; z-index: 4; pointer-events: none; }
+.set-loop-svg polygon { fill: rgba(255, 138, 0, 0.12); stroke: #ff8a00; stroke-width: 2; stroke-dasharray: 6 4; }
+.set-hint { position: absolute; left: 8px; bottom: 6px; font-size: 11px; color: rgba(20, 20, 20, 0.7); background: rgba(255, 255, 255, 0.55);
+  border-radius: 4px; padding: 2px 6px; pointer-events: none; z-index: 2; }
+.set-selnote { position: absolute; left: 8px; top: 8px; font-size: 12px; background: rgba(255, 138, 0, 0.9); color: #111; border-radius: 4px; padding: 2px 8px; pointer-events: none; z-index: 2; }
+.set-panel { display: flex; flex-direction: column; gap: 6px; }
+.set-panel h4 { display: flex; align-items: center; gap: 5px; }
+.set-dim { color: var(--ed-dim); font-size: 11px; font-weight: normal; }
+.set-pad { margin: 4px 0; }
+.set-tree { max-height: 32vh; overflow-y: auto; border: 1px solid var(--ed-line); border-radius: 4px; background: var(--ed-bg); font-size: 12px; }
+.set-row { display: flex; align-items: center; gap: 3px; padding: 2px 4px; cursor: pointer; white-space: nowrap; }
+.set-row:hover { background: rgba(255, 255, 255, 0.05); }
+.set-row.on { background: rgba(255, 138, 0, 0.25); }
+.set-row.hid .set-name { opacity: 0.45; }
+.set-name { flex: 1; overflow: hidden; text-overflow: ellipsis; }
+.set-count { color: var(--ed-dim); font-size: 10px; }
+.set-tw, .set-eye { background: none; border: 0; color: var(--ed-dim); padding: 0; width: 16px; display: inline-flex; justify-content: center; cursor: pointer; flex: none; }
+.set-eye:hover, .set-tw:hover { color: var(--ed-text); }
+.set-props { display: flex; flex-direction: column; gap: 4px; border-top: 1px solid var(--ed-line); padding-top: 6px; }
+.set-prop { display: flex; align-items: center; gap: 4px; font-size: 12px; flex-wrap: wrap; }
+.set-prop label { width: 64px; color: var(--ed-dim); flex: none; }
+.set-prop select, .set-text { flex: 1; min-width: 0; background: var(--ed-bg); color: inherit; border: 1px solid var(--ed-line); border-radius: 3px; padding: 2px 4px; font-size: 12px; }
+.set-prop input[type='color'] { width: 28px; height: 22px; padding: 0; border: 1px solid var(--ed-line); background: none; }
+.set-num { width: 56px; background: var(--ed-bg); color: inherit; border: 1px solid var(--ed-line); border-radius: 3px; padding: 2px 3px; font-size: 12px; }
+.set-op { padding-left: 8px; }
+.set-op .set-num { width: 46px; }
+.set-op select { flex: none; width: 70px; }
+.set-openings .ed-btn { padding: 2px 5px; font-size: 11px; }
+.set-reply { font-size: 12px; margin: 0; color: var(--ed-text); }
+.set-ai .ex-error { font-size: 12px; margin: 0; }

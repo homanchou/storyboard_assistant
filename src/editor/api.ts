@@ -12,6 +12,7 @@ export type FrameInfo = { id: string; name: string; width: number; height: numbe
   model?: string // a 3D model asset: its GLB's address
   shot?: ShotMeta // a picture taken in a 3D view: its plan or model asset and camera (to pick the camera up again)
   plan?: string // a set plan asset: its plan's address
+  set?: string // a 3D set asset: its set's address (set3d/)
 }
 export type Project = ProjectInfo & {
   frames: FrameInfo[]; assets: FrameInfo[]; timeline: string[]
@@ -84,6 +85,13 @@ export const api = {
   },
   savePlan: async (slug: string, id: string, plan: unknown, image: string) =>
     asAssets(await call<FrameInfo[]>('PUT', '/api/ed/assets/plan', { slug, id, plan, image })),
+  /** A new 3D set asset; answers its id and the assets. */
+  addSetAsset: async (slug: string, name: string, set: unknown, image: string) => {
+    const r = await call<{ id: string; assets: FrameInfo[] }>('POST', '/api/ed/assets/set', { slug, name, set, image })
+    return { id: r.id, assets: asAssets(r.assets) }
+  },
+  saveSet: async (slug: string, id: string, set: unknown, image: string | null) =>
+    asAssets(await call<FrameInfo[]>('PUT', '/api/ed/assets/set', { slug, id, set, image })),
   deleteAsset: async (slug: string, id: string) => asAssets(await call<FrameInfo[]>('POST', '/api/ed/assets/delete', { slug, id })),
   renameAsset: async (slug: string, id: string, name: string) => asAssets(await call<FrameInfo[]>('POST', '/api/ed/assets/rename', { slug, id, name })),
   duplicateFrame:(slug: string, id: string, kind: DocKind = 'frames') => call<FrameJson>('POST', '/api/ed/frames/duplicate', { slug, id, kind }),

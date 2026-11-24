@@ -16,6 +16,9 @@ import { CameraControls, CameraView, NO_MOVE, type CamMoves, type CamScene } fro
 import { ModelPanel, ModelStage, ShotBar, newStage, type ShotMeta, type Stage3D, type StageHandle } from './Model3D'
 import { PlanPanel, PlanView, cleanPlan, planPicture, type PlanState } from './SetPlan'
 import { newCanvas, ctx2d } from './doc'
+import { SetEditor, SetPanel, type SetState } from './set3d/SetEditor'
+import { cleanSet } from './set3d/setModel'
+import type { SetView } from './set3d/setView'
 
 export type AmOpen = { asset: Asset; tab?: 'plan' | '3d'; shot?: ShotMeta }
 
@@ -41,7 +44,7 @@ type Props = {
 export default function AssetManager(props: Props) {
   const { open, slug, onClose, onAssets } = props
   const a = open.asset
-  const kind = a.plan ? 'plan' : a.model ? 'model' : 'image'
+  const kind = a.set ? 'set' : a.plan ? 'plan' : a.model ? 'model' : 'image'
   const [name, setName] = useState(a.name)
   useEffect(() => setName(a.name), [a.id, a.name])
   const rename = async () => {
@@ -64,12 +67,12 @@ export default function AssetManager(props: Props) {
     return () => window.removeEventListener('keydown', key)
   }, [onClose])
 
-  const badge = kind === 'plan' ? 'Floor plan' : kind === 'model' ? '3D model' : `Picture · ${a.width} × ${a.height}`
+  const badge = kind === 'set' ? '3D set (experimental)' : kind === 'plan' ? 'Floor plan' : kind === 'model' ? '3D model' : `Picture · ${a.width} × ${a.height}`
   return (
     <div className="am" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose() }}>
       <div className="am-box" role="dialog" aria-label={`Asset: ${a.name}`}>
         <header className="am-head">
-          {kind === 'plan' ? <MapIcon size={16} /> : kind === 'model' ? <Box size={16} /> : <Camera size={16} />}
+          {kind === 'plan' ? <MapIcon size={16} /> : kind === 'model' || kind === 'set' ? <Box size={16} /> : <Camera size={16} />}
           <input className="am-name" value={name} onChange={(e) => setName(e.target.value)} onBlur={rename}
             onKeyDown={(e) => { if (e.key === 'Enter') (e.target as HTMLInputElement).blur() }} title="Asset name" />
           <span className="am-badge">{badge}</span>
@@ -83,7 +86,8 @@ export default function AssetManager(props: Props) {
           <button className="ed-icon" onClick={() => props.onDelete(a)} title="Delete this asset…"><Trash2 size={15} /></button>
           <button className="ed-icon am-close" onClick={onClose} title="Close (Esc): the storyboard is just as it was"><X size={18} /></button>
         </header>
-        {kind === 'plan' ? <PlanBody key={a.id} {...props} tab={tab} setTab={setTab} />
+        {kind === 'set' ? <SetBody key={a.id} {...props} />
+          : kind === 'plan' ? <PlanBody key={a.id} {...props} tab={tab} setTab={setTab} />
           : kind === 'model' ? <ModelBody key={`${a.id}|${open.shot ? 'shot' : ''}`} {...props} />
             : <ImageBody key={a.id} {...props} />}
       </div>
@@ -131,6 +135,58 @@ function View3D({ props, stage, setStage }: { props: Props; stage: Stage3D; setS
 function ModelBody(props: Props) {
   const [stage, setStage] = useState<Stage3D | null>(() => newStage(props.open.asset, undefined, props.open.shot))
   return stage ? <div className="am-body"><View3D props={props} stage={stage} setStage={setStage} /></div> : null
+}
+
+// --- a 3D set (experimental) -------------------------------------------------------------------------------------------
+function SetBody(props: Props) {
+  const { open, slug, onAssets } = props
+  const [ed, setEd] = useState<SetState | null>(null)
+  const [error, setError] = useState('')
+  const view = useRef<SetView | null>(null)
+  const saved = useRef<unknown>(null)
+  const timer = useRef(0)
+  const pending = useRef<SetState['doc'] | null>(null)
+  const flush = () => {
+    window.clearTimeout(timer.current)
+    const doc = pending.current
+    pending.current = null
+    if (!doc) return
+    saved.current = doc
+    const v = view.current
+    const out = v ? { ...doc, camera: v.cameraState() } : doc
+    const image = v ? v.capture(960, 540).toDataURL('image/png') : null
+    api.saveSet(slug, open.asset.id, out, image).then(onAssets).catch((e) => props.onStatus(`Could not save the set: ${(e as Error).message}`))
+  }
+  useEffect(() => {
+    let stop = false
+    ;(async () => {
+      try {
+        const r = await fetch(open.asset.set!)
+        if (!r.ok) throw new Error(`could not read it (${r.status})`)
+        const doc = cleanSet(await r.json())
+        if (stop) return
+        saved.current = doc
+        setEd({ doc, sel: [], past: [], future: [] })
+      } catch (e) { if (!stop) setError(`Could not open the set: ${(e as Error).message}`) }
+    })()
+    return () => { stop = true; if (!pending.current && saved.current && view.current) pending.current = saved.current as SetState['doc']; flush() } // (closing saves, the view's camera too)
+  }, []) // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { // saved a moment after it changes
+    if (!ed || ed.doc === saved.current) return
+    pending.current = ed.doc
+    window.clearTimeout(timer.current)
+    timer.current = window.setTimeout(flush, 1200)
+  }, [ed?.doc]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  if (error) return <div className="am-body"><p className="ex-error am-msg">{error}</p></div>
+  if (!ed) return <div className="am-body"><p className="am-msg">Opening the set…</p></div>
+  return (
+    <div className="am-body">
+      <aside className="ed-options am-left set-left"><SetPanel state={ed} set={setEd} /></aside>
+      <SetEditor state={ed} set={setEd} name={open.asset.name} frame={props.frame} viewRef={view}
+        onCopy={(c, n) => props.onCopy(c, n)} onStatus={props.onStatus} />
+    </div>
+  )
 }
 
 // --- a floor plan ------------------------------------------------------------------------------------------------------

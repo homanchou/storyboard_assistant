@@ -33,6 +33,8 @@ import {
 import Workspace, { isPaintTool, type Tool } from './Workspace'
 import { BrushOptions, useBrushTools } from './BrushPanel'
 import { Flame, SunDim } from 'lucide-react'
+import { starterApartment } from './set3d/setModel'
+import { setTile } from './set3d/SetEditor'
 import './editor.css'
 
 type Snapshot = { layers: Layer[]; activeId: string | null; label: string }
@@ -97,6 +99,18 @@ export default function Editor() {
       if (a) { setNav({ where: 'assets', id: a.id }); setAm({ asset: a, tab: 'plan' }) }
       setStatus('New floor plan: draw rooms, put in doors and windows, then the 3D view (top right) to fly through it')
     } catch (e) { setStatus(`Could not make a floor plan: ${(e as Error).message}`) }
+  }
+  const newSet3d = async () => {
+    const p = projectRef.current
+    if (!p) return
+    try {
+      const set = starterApartment()
+      const r = await api.addSetAsset(p.slug, '3D set', set, setTile())
+      setAssets(r.assets)
+      const a = r.assets.find((x) => x.id === r.id)
+      if (a) { setNav({ where: 'assets', id: a.id }); setAm({ asset: a }) }
+      setStatus('New 3D set: a furnished flat to start from. Move pieces (G/R/T), add pieces, or ask the AI (left) to change it')
+    } catch (e) { setStatus(`Could not make a 3D set: ${(e as Error).message}`) }
   }
   const projectRef = useRef(project)
   projectRef.current = project
@@ -1356,7 +1370,7 @@ export default function Editor() {
           dupId={doc?.kind === 'frames' ? doc.id : nav?.where === 'frames' ? nav.id : null}
           onDuplicate={(id) => duplicateFrame(id, false, true).catch((e) => setStatus(`Could not duplicate: ${(e as Error).message}`))} />
         <AssetsPanel assets={assets} openId={am?.asset.id ?? null} picked={nav?.where === 'assets' ? nav.id : null}
-          onPick={pickAsset} onImport={importAssets} onMenu={assetMenu} onNewPlan={newSetPlan}
+          onPick={pickAsset} onImport={importAssets} onMenu={assetMenu} onNewPlan={newSetPlan} onNewSet={newSet3d}
           onGenerate={(a) => setGen({ source: a })} />
       </aside>
 
@@ -1493,8 +1507,9 @@ function ContextMenu({ menu, onClose }: { menu: Menu; onClose: () => void }) {
 
 /** The project's assets: documents like frames (usually one layer). A click opens one in the main view; dragging
  *  one into the main view adds it to whatever is open as a new layer. */
-function AssetsPanel({ assets, openId, picked, onPick, onImport, onMenu, onGenerate, onNewPlan }: {
+function AssetsPanel({ assets, openId, picked, onPick, onImport, onMenu, onGenerate, onNewPlan, onNewSet }: {
   onNewPlan: () => void
+  onNewSet: () => void
   assets: Asset[]; openId: string | null; picked: string | null; onPick: (id: string) => void
   onImport: (f: FileList | File[]) => void; onMenu: (e: React.MouseEvent, a: Asset) => void
   onGenerate: (from: Asset | null) => void
@@ -1514,6 +1529,9 @@ function AssetsPanel({ assets, openId, picked, onPick, onImport, onMenu, onGener
         </label>
         <button className="ed-btn" onClick={onNewPlan} title="New floor plan: draw rooms, hallways and courtyards from above, then fly a camera through it in 3D">
           <House size={14} /> Floor plan
+        </button>
+        <button className="ed-btn" onClick={onNewSet} title="New 3D set (experimental): starts as a furnished one-storey flat; move pieces by hand, add primitives, or ask the local AI to change it">
+          <Box size={14} /> 3D set
         </button>
         <button className="ed-btn" onClick={() => onGenerate(null)} title="New picture assets made by the AI from a prompt">
           <Sparkles size={14} /> Gen AI

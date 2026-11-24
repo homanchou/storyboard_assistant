@@ -12,3 +12,4 @@ release/
 Storyboard Assistant-win32-*/
 Storyboard Assistant-darwin-*/
 testdata/electron-smoke-runtime/
+ai/sets/out/

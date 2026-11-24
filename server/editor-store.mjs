@@ -85,6 +85,7 @@ const isDir = (p) => { try { return fs.statSync(p).isDirectory() } catch { retur
 
 const MODEL_FILE = 'model.glb'
 const PLAN_FILE = 'plan.json' // a set plan asset: rooms, walls and openings in metres (src/editor/SetPlan.tsx)
+const SET_FILE = 'set.json' // a 3D set asset: a list of primitives and parametric pieces (src/editor/set3d/)
 function parseText(raw) { try { return cleanText(JSON.parse(raw || '{}')) } catch { return {} } }
 /** Only dialogue and action, as strings, and not too long. */
 function cleanText(t) {
@@ -351,6 +352,9 @@ export class EditorStore {
       // a set plan asset: its plan, beside a picture of it from above
       ...(kind === 'assets' && fs.existsSync(p.path(kind, f.id, PLAN_FILE))
         ? { plan: this.fileUrl(p.id, `${kind}/${f.id}/${PLAN_FILE}`, f.updated) } : {}),
+      // a 3D set asset: its pieces, beside a picture of it
+      ...(kind === 'assets' && fs.existsSync(p.path(kind, f.id, SET_FILE))
+        ? { set: this.fileUrl(p.id, `${kind}/${f.id}/${SET_FILE}`, f.updated) } : {}),
       // a picture taken in a 3D view: where (the plan or model asset, and the camera), to pick the camera up again
       ...(kind === 'assets' && f.layers?.[0]?.shot ? { shot: f.layers[0].shot } : {}),
       thumb: fs.existsSync(p.path(kind, f.id, 'thumb.jpg'))
@@ -548,6 +552,29 @@ export class EditorStore {
     const json = JSON.stringify(plan)
     if (!plan || !Array.isArray(plan.rooms) || json.length > 2e6) throw new Error('Not a set plan')
     fs.writeFileSync(p.path('assets', fid, PLAN_FILE), json)
+    const file = f.layers[0]?.file
+    if (image && file) fs.writeFileSync(p.path('assets', fid, file), decodeDataUrl(image).buf)
+    fs.rmSync(p.path('assets', fid, 'thumb.jpg'), { force: true })
+    p.writeDoc('assets', { ...f, updated: Date.now() })
+    return this.assets(id)
+  }
+  /** A 3D set as an asset: the set (JSON) and a picture of it (PNG data URL) for its tile. */
+  addSetAsset(id, { name, set, image }) {
+    const json = JSON.stringify(set)
+    if (!set || !Array.isArray(set.objects) || json.length > 8e6) throw new Error('Not a 3D set')
+    const f = this.addFrame(id, { name: name || '3D set', image, kind: 'assets' })
+    fs.writeFileSync(this.p(id).path('assets', f.id, SET_FILE), json)
+    return { id: f.id, assets: this.assets(id) }
+  }
+  /** The set changed: its file, and (if given) its picture (the asset's one layer, which keeps its size). */
+  saveSet(id, fid, { set, image }) {
+    const p = this.p(id)
+    fid = safeName(fid)
+    const f = p.doc('assets', fid)
+    if (!f || !fs.existsSync(p.path('assets', fid, SET_FILE))) throw new Error('No such 3D set')
+    const json = JSON.stringify(set)
+    if (!set || !Array.isArray(set.objects) || json.length > 8e6) throw new Error('Not a 3D set')
+    fs.writeFileSync(p.path('assets', fid, SET_FILE), json)
     const file = f.layers[0]?.file
     if (image && file) fs.writeFileSync(p.path('assets', fid, file), decodeDataUrl(image).buf)
     fs.rmSync(p.path('assets', fid, 'thumb.jpg'), { force: true })
