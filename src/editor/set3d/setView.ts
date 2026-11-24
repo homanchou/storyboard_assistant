@@ -243,6 +243,9 @@ export class SetView {
     for (const id of list) {
       const e = this.entries.get(id)
       if (!e || e.obj.kind === 'ground') continue
+      // when framing everything, skip huge flat pieces (400 m roads, terrain): frame what stands on them
+      const s = e.obj.size
+      if (!ids?.length && Math.max(s[0], s[2]) > 60 && s[1] < 3) continue
       box.expandByObject(e.node)
     }
     if (box.isEmpty()) return
@@ -311,13 +314,13 @@ export class SetView {
 
   // --- output -------------------------------------------------------------------------------------------------------
   /** A picture of the set from the view's camera at this size (no gizmo, no selection boxes). */
-  capture(w: number, h: number): HTMLCanvasElement {
+  capture(w: number, h: number, keepCut = false): HTMLCanvasElement {
     const helper = this.gizmo.getHelper()
     const was = helper.visible
     helper.visible = false
     this.boxes.forEach((b) => (b.visible = false))
     const cut = CUT.constant
-    CUT.constant = 1e6 // (a shot shows whole walls)
+    if (!keepCut) CUT.constant = 1e6 // (a shot shows whole walls)
     const size = this.renderer.getSize(new THREE.Vector2()), ratio = this.renderer.getPixelRatio()
     this.renderer.setPixelRatio(1)
     this.renderer.setSize(w, h, false)

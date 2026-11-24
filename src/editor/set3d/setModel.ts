@@ -312,6 +312,7 @@ export function checkPieces(doc: SetDoc, ids: Iterable<string>): string[] {
       for (const q of doc.objects) {
         if (q.id === p.id || NEVER_CLASH.has(q.kind) || q.hidden || rootOf(q.id) === rootOf(p.id)) continue
         if (p.kind === 'wall' && q.kind === 'wall') continue // (walls meet at corners)
+        if ((p.kind === 'chair' && q.kind === 'table') || (p.kind === 'table' && q.kind === 'chair')) continue // (tucked in)
         if (!(SOLID_FURNITURE.has(q.kind) || q.kind === 'wall' || q.kind === 'sofa')) continue
         const b = boxes.get(q.id)
         if (!b) continue
@@ -332,22 +333,78 @@ export function checkPieces(doc: SetDoc, ids: Iterable<string>): string[] {
         out.push(`${name(p)} overlaps ${name(q)} by ${ov[0].toFixed(2)} x ${ov[2].toFixed(2)} m (x by z)`)
       }
     }
+    // a stand-in buried in something solid (its own group's body included: riders inside the whale)
+    if (p.kind === 'figure') {
+      const va = (a.max[0] - a.min[0]) * (a.max[1] - a.min[1]) * (a.max[2] - a.min[2])
+      for (const q of doc.objects) {
+        if (q.id === p.id || NEVER_CLASH.has(q.kind) || q.kind === 'figure' || q.hidden || q.parent === p.id) continue
+        const b = boxes.get(q.id)
+        if (!b) continue
+        const ov = [0, 1, 2].map((i) => Math.min(a.max[i], b.max[i]) - Math.max(a.min[i], b.min[i]))
+        if (ov.some((v) => v <= 0)) continue
+        if (ov[0] * ov[1] * ov[2] > 0.5 * va && b.max[1] - a.min[1] > 0.5) {
+          out.push(q.parent === p.parent
+            ? `${name(p)} is buried inside ${name(q)}: stand it on top, pos y = ${(q.pos[1] + q.size[1]).toFixed(2)} (${q.id}'s pos y + size y; both have the same parent)`
+            : `${name(p)} is buried inside ${name(q)}: stand it on top (${q.id}'s top is ${b.max[1].toFixed(2)} m up in world space)`)
+          break
+        }
+      }
+    }
     // floating or sunk (furniture standing directly in the set)
-    if (STANDS.has(p.kind) && !p.parent) {
+    // (pieces inside a group count when the group stands on the ground: a cafe, not a balloon or a whale)
+    const root = byId.get(rootOf(p.id))
+    const grounded = !p.parent || (root && root.kind === 'group' && Math.abs(root.pos[1]) < 0.3)
+    if ((STANDS.has(p.kind) || p.kind === 'wall' || p.kind === 'arch') && grounded) {
       const base = a.min[1]
       if (base < -0.05) out.push(`${name(p)} is sunk ${(-base).toFixed(2)} m into the floor (its pos y should be the height of what it stands on)`)
       else if (base > 0.08) {
         const held = doc.objects.some((q) => {
           const b = boxes.get(q.id)
-          return q.id !== p.id && b && Math.abs(b.max[1] - base) < 0.08 &&
+          return q.id !== p.id && b && Math.abs(b.max[1] - base) < 0.15 &&
             Math.min(a.max[0], b.max[0]) > Math.max(a.min[0], b.min[0]) && Math.min(a.max[2], b.max[2]) > Math.max(a.min[2], b.min[2])
         })
-        if (!held) out.push(`${name(p)} floats ${base.toFixed(2)} m above the floor with nothing under it`)
+        if (!held) out.push(`${name(p)} floats ${base.toFixed(2)} m above the floor with nothing under it${p.parent ? ' (pos is the BASE of a piece, not its middle: on the floor its pos y is 0)' : ''}`)
       }
     }
     if (out.length >= 25) break
   }
   return out
+}
+
+/** Pieces the model placed by their MIDDLE instead of their base (or the other way round): a standing piece that floats
+ *  or sinks by about half its own height, where moving it by that much lands its base on something (the floor, a
+ *  landing, a table), is snapped onto it. No model round needed. Pieces of groups up in the air are left alone. */
+const SETTLES = new Set<Kind>([...STANDS, 'wall', 'box', 'arch', 'cylinder'])
+const PLACED = new Set<Kind>([...STANDS, 'wall', 'arch'])
+export function settle(doc: SetDoc, ids: Iterable<string>): { doc: SetDoc; settled: string[] } {
+  const boxes = worldBoxes(doc)
+  const byId = new Map(doc.objects.map((o) => [o.id, o]))
+  const rootOf = (id: string) => { let p = byId.get(id), n = 0; while (p?.parent && n++ < 50) p = byId.get(p.parent); return p }
+  const want = new Map<string, number>()
+  for (const id of ids) {
+    const p = byId.get(id), a = boxes.get(id)
+    if (!p || !a || !SETTLES.has(p.kind) || Math.abs(p.rot[0]) > 1 || Math.abs(p.rot[2]) > 1) continue
+    const root = rootOf(id)
+    // (inside a group only whole pieces of furniture and building: a car body resting on its wheels stays put)
+    if (p.parent && (!PLACED.has(p.kind) || !(root && root.kind === 'group' && Math.abs(root.pos[1]) < 0.3))) continue
+    const half = p.size[1] / 2
+    if (half < 0.1) continue
+    const mine = withDescendants(doc, [id])
+    const tops = doc.objects.flatMap((q) => {
+      const b = boxes.get(q.id)
+      if (!b || mine.has(q.id) || q.hidden || q.kind === 'cloud' || q.kind === 'figure') return []
+      return Math.min(a.max[0], b.max[0]) > Math.max(a.min[0], b.min[0]) && Math.min(a.max[2], b.max[2]) > Math.max(a.min[2], b.min[2]) ? [b.max[1]] : []
+    })
+    const near = (y: number) => tops.filter((t) => Math.abs(t - y) < 0.15).sort((x, y2) => Math.abs(x - y) - Math.abs(y2 - y))[0]
+    if (near(a.min[1]) !== undefined) continue
+    for (const cand of [a.min[1] - half, a.min[1] + half, a.min[1] - 2 * half]) { // (placed by its middle, or by its top)
+      const t = near(cand)
+      if (t !== undefined) { want.set(id, t - a.min[1]); break }
+    }
+  }
+  if (!want.size) return { doc, settled: [] }
+  return { doc: { ...doc, objects: doc.objects.map((p) => want.has(p.id) ? { ...p, pos: [p.pos[0], Math.round((p.pos[1] + want.get(p.id)!) * 1000) / 1000, p.pos[2]] as V3 } : p) },
+    settled: [...want.keys()] }
 }
 
 // --- one request to the model, checked and (once) fixed ----------------------------------------------------------------
@@ -366,6 +423,7 @@ export async function aiEdit(doc: SetDoc, prompt: string, sel: string[], ask: (p
   let r = applyOps(doc, res.ops ?? [])
   if (!r.added.length && !r.changed.length && !r.deleted.length) return { doc, rounds, added: [], error: `the model made no usable change${res.say ? ` (it said: ${res.say})` : ''}` }
   const touched = new Set([...r.added, ...r.changed])
+  r.doc = settle(r.doc, touched).doc
   let problems = checkPieces(r.doc, touched)
   rounds.push({ prompt, say: res.say ?? '', ms: res.ms ?? 0, added: r.added.length, changed: r.changed.length, deleted: r.deleted.length, skipped: r.skipped, problems, tokens: res.tokens })
   let cur = r.doc
@@ -380,7 +438,7 @@ export async function aiEdit(doc: SetDoc, prompt: string, sel: string[], ask: (p
     if (!r.added.length && !r.changed.length && !r.deleted.length) break
     r.added.forEach((id) => { touched.add(id); added.push(id) })
     r.changed.forEach((id) => touched.add(id))
-    cur = r.doc
+    cur = settle(r.doc, touched).doc
     problems = checkPieces(cur, [...touched].filter((id) => cur.objects.some((o) => o.id === id)))
     rounds.push({ prompt: fix, say: res.say ?? '', ms: res.ms ?? 0, added: r.added.length, changed: r.changed.length, deleted: r.deleted.length, skipped: r.skipped, problems, tokens: res.tokens })
   }
@@ -390,6 +448,7 @@ export async function aiEdit(doc: SetDoc, prompt: string, sel: string[], ask: (p
 /** The set as the model reads it: one line per piece, defaults left out, numbers to the centimetre. */
 export function compactSet(doc: SetDoc, only?: Set<string>) {
   const r = (n: number) => Math.round(n * 100) / 100
+  const boxes = worldBoxes(doc)
   return doc.objects.filter((p) => !only || only.has(p.id)).map((p) => {
     const o: Record<string, unknown> = { id: p.id, name: p.name, kind: p.kind, pos: p.pos.map(r), size: p.size.map(r) }
     if (p.rot.some((x) => x)) o.rot = p.rot.map(r)
@@ -398,6 +457,9 @@ export function compactSet(doc: SetDoc, only?: Set<string>) {
     if (p.hidden) o.hidden = true
     if (p.openings?.length) o.openings = p.openings.map((q) => ({ ...q, at: r(q.at) }))
     for (const k of ['steps', 'turns', 'seed', 'open', 'pose'] as const) if (p[k] !== undefined) o[k] = p[k]
+    // where it really is (read only, worked out for the model): world x and z extents and its top
+    const b = boxes.get(p.id)
+    if (b && !p.parent && p.kind !== 'ground') o.spans = { x: [r(b.min[0]), r(b.max[0])], z: [r(b.min[2]), r(b.max[2])], top: r(b.max[1]) }
     return JSON.stringify(o)
   }).join('\n')
 }

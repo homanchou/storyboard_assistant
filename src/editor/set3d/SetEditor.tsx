@@ -81,6 +81,7 @@ export function SetEditor(props: Props) {
       onCommit: (id, change) => commit(set, (d) => ({ ...d, objects: d.objects.map((o) => (o.id === id ? { ...o, ...change } : o)) })),
     })
     viewRef.current = v
+    if (import.meta.env.DEV) (window as unknown as { __setView?: SetView }).__setView = v // (for testing in the browser)
     return () => { v.dispose(); viewRef.current = null }
   }, []) // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { viewRef.current?.sync(state.doc, state.sel) }, [state.doc, state.sel, viewRef])
