@@ -312,6 +312,23 @@ export class SetView {
     this.dirty = true
   }
 
+  /** Two pictures framing `ids` (or everything) from two sides, for the vision critic; the camera is put back after. */
+  reviewShots(ids: string[], w = 640, h = 400): string[] {
+    const pos = this.camera.position.clone(), tgt = this.orbit.target.clone()
+    const shots: string[] = []
+    for (const d of [[1, 0.75, 1.3], [-1.3, 0.55, 0.7]] as const) {
+      this.camera.position.copy(this.orbit.target).add(new THREE.Vector3(...d))
+      this.orbit.update()
+      this.frame(ids)
+      shots.push(this.capture(w, h, true).toDataURL('image/jpeg', 0.85))
+    }
+    this.camera.position.copy(pos)
+    this.orbit.target.copy(tgt)
+    this.orbit.update()
+    this.dirty = true
+    return shots
+  }
+
   // --- output -------------------------------------------------------------------------------------------------------
   /** A picture of the set from the view's camera at this size (no gizmo, no selection boxes). */
   capture(w: number, h: number, keepCut = false): HTMLCanvasElement {

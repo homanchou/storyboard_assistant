@@ -217,7 +217,7 @@ function Btn({ on, children, ...p }: { on?: boolean } & React.ButtonHTMLAttribut
 }
 
 // --- the left panel: outliner, the selected piece, the AI ---------------------------------------------------------------
-export function SetPanel({ state, set }: { state: SetState; set: SetSS }) {
+export function SetPanel({ state, set, viewRef }: { state: SetState; set: SetSS; viewRef?: React.MutableRefObject<SetView | null> }) {
   const kids = useMemo(() => {
     const m = new Map<string, SetObj[]>()
     for (const o of state.doc.objects) {
@@ -264,7 +264,7 @@ export function SetPanel({ state, set }: { state: SetState; set: SetSS }) {
       {one ? <PieceProps key={one.id} o={one} doc={state.doc} set={set} /> : state.sel.length > 1
         ? <p className="set-dim set-pad">{state.sel.length} pieces selected</p>
         : <p className="set-dim set-pad">Click a piece to edit it. <Plus size={11} /> Add piece is above the view.</p>}
-      <SetAI state={state} set={set} />
+      <SetAI state={state} set={set} viewRef={viewRef} />
     </div>
   )
 }
@@ -349,8 +349,10 @@ function PieceProps({ o, doc, set }: { o: SetObj; doc: SetDoc; set: SetSS }) {
 }
 
 // --- the AI ------------------------------------------------------------------------------------------------------------
-type AiStatus = { ok: boolean; model: string; models?: string[]; error?: string }
-function SetAI({ state, set }: { state: SetState; set: SetSS }) {
+type AiStatus = { ok: boolean; model: string; models?: string[]; error?: string; critic?: string; criticOk?: boolean }
+type Critique = { ok?: boolean; problems?: string[]; ms?: number; error?: string }
+function SetAI({ state, set, viewRef }: { state: SetState; set: SetSS; viewRef?: React.MutableRefObject<SetView | null> }) {
+  const [look, setLook] = useState(false) // (off by default: in tests the look-and-fix round changed little and sometimes made things worse)
   const [text, setText] = useState('')
   const [busy, setBusy] = useState<number | null>(null)
   const [phase, setPhase] = useState('building')
@@ -368,13 +370,35 @@ function SetAI({ state, set }: { state: SetState; set: SetSS }) {
     const before = state.doc
     try {
       const ask = async (p: AskPayload): Promise<AskAnswer> => {
-        setPhase(p.prompt.startsWith('FIX:') ? 'fixing overlaps' : 'building')
+        if (!p.prompt.startsWith('LOOK:')) setPhase(p.prompt.startsWith('FIX:') ? 'fixing overlaps' : 'building')
         const res = await fetch('/api/ed/set/ai', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(p) })
         const body = await res.json().catch(() => ({}))
         return !res.ok && !body.error ? { error: `the service answered ${res.status}` } : body
       }
-      const r = await aiEdit(before, prompt, sel, ask, 1)
+      let r = await aiEdit(before, prompt, sel, ask, 1)
       if (r.error && !r.rounds.length) throw new Error(r.error)
+      // look at the result: render it from two sides, let the vision model say what is wrong, and fix that once
+      let seen = ''
+      const v = viewRef?.current
+      if (look && status?.criticOk && v) {
+        setPhase('looking at it')
+        v.sync(r.doc, [])
+        const roots = r.added.filter((id) => { const p = r.doc.objects.find((o) => o.id === id)?.parent; return !p || !r.added.includes(p) })
+        const images = v.reviewShots(roots.length && roots.length < r.doc.objects.length / 2 ? roots : [])
+        const c: Critique = await fetch('/api/ed/set/critic', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ prompt, images }) })
+          .then((x) => x.json()).catch((e) => ({ error: String(e) }))
+        if (c.problems?.length) {
+          setPhase('fixing what it saw')
+          const fix = `LOOK: renders of your result for the request "${prompt}" show these problems:\n${c.problems.map((p) => `- ${p}`).join('\n')}\n` +
+            'Fix them with as few changes as possible (move, resize, turn, add or delete pieces). Keep everything else.'
+          const r2 = await aiEdit(r.doc, fix, [], ask, 0)
+          if (!r2.error || r2.rounds.length) {
+            seen = ` Looked at it and fixed: ${c.problems.join('; ')}.`
+            r = { ...r2, rounds: [...r.rounds, ...r2.rounds], added: [...r.added, ...r2.added].filter((id) => r2.doc.objects.some((o) => o.id === id)) }
+          } else seen = ` Looked at it (${c.problems.join('; ')}) but the fix failed: ${r2.error}.`
+        } else if (c.error) seen = ` (The look-over failed: ${c.error}.)`
+        else seen = ' Looked at it: fine.'
+      }
       const ids = new Set(r.added)
       const top = r.added.filter((id) => { const p = r.doc.objects.find((o) => o.id === id)?.parent; return !p || !ids.has(p) })
       set((s) => s && { ...s, doc: r.doc, sel: top.length ? top : s.sel.filter((id) => r.doc.objects.some((o) => o.id === id)),
@@ -384,7 +408,7 @@ function SetAI({ state, set }: { state: SetState; set: SetSS }) {
       const secs = Math.round(r.rounds.reduce((a, x) => a + x.ms, 0) / 100) / 10
       const left = r.rounds[r.rounds.length - 1].problems
       setReply({ text: `${r.rounds[0].say} (${parts.join(', ')}; ${secs} s${r.rounds.length > 1 ? `, ${r.rounds.length - 1} fix-up round` : ''})` +
-        `${left.length ? `. Still ${left.length} problem${left.length === 1 ? '' : 's'}: ${left.slice(0, 3).join('; ')}` : ''}. Ctrl+Z undoes it.` })
+        `${left.length ? `. Still ${left.length} problem${left.length === 1 ? '' : 's'}: ${left.slice(0, 3).join('; ')}` : ''}.${seen} Ctrl+Z undoes it.` })
       setText('')
     } catch (e) {
       setReply({ text: `Could not change the set: ${(e as Error).message}`, error: true })
@@ -404,6 +428,8 @@ function SetAI({ state, set }: { state: SetState; set: SetSS }) {
       {reply && <p className={reply.error ? 'ex-error' : 'set-reply'}>{reply.text}</p>}
       {status && !status.ok && <p className="ex-error">The local model is not available: {status.error}</p>}
       {status?.ok && <p className="set-dim">Model: {status.model}</p>}
+      {status?.ok && <label className="set-dim"><input type="checkbox" checked={look && !!status.criticOk} disabled={!status.criticOk} onChange={(e) => setLook(e.target.checked)} />
+        {' '}Look at the result and fix it ({status.criticOk ? status.critic : `needs ${status.critic ?? 'a vision model'}`})</label>}
     </div>
   )
 }

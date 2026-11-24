@@ -182,7 +182,7 @@ function SetBody(props: Props) {
   if (!ed) return <div className="am-body"><p className="am-msg">Opening the set…</p></div>
   return (
     <div className="am-body">
-      <aside className="ed-options am-left set-left"><SetPanel state={ed} set={setEd} /></aside>
+      <aside className="ed-options am-left set-left"><SetPanel state={ed} set={setEd} viewRef={view} /></aside>
       <SetEditor state={ed} set={setEd} name={open.asset.name} frame={props.frame} viewRef={view}
         onCopy={(c, n) => props.onCopy(c, n)} onStatus={props.onStatus} />
     </div>

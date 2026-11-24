@@ -194,7 +194,8 @@ export async function setAiStatus() {
     const j = await r.json()
     const models = (j.models || []).map((m) => m.name)
     const ok = models.some((n) => n === MODEL || n === `${MODEL}:latest`)
-    return { ok, model: MODEL, models, ...(ok ? {} : { error: `${MODEL} is not in Ollama yet (ollama pull ${MODEL})` }) }
+    const criticOk = models.some((n) => n === CRITIC || n === `${CRITIC}:latest`)
+    return { ok, model: MODEL, models, critic: CRITIC, criticOk, ...(ok ? {} : { error: `${MODEL} is not in Ollama yet (ollama pull ${MODEL})` }) }
   } catch (e) {
     return { ok: false, model: MODEL, error: `Ollama is not running at ${HOST}` }
   }
@@ -281,4 +282,40 @@ async function codeAnswer(model, messages, set, t) {
   if (!r.ops.length) return { error: r.error ? `the model's program failed: ${r.error}` : 'the model\'s program changed nothing', raw: code.slice(0, 3000) }
   return { say: r.say, ops: r.ops, ms: Date.now() - t, model, code, ...(r.error ? { warning: `stopped part way: ${r.error}` } : {}),
     tokens: { prompt: j.prompt_eval_count, answer: tokens, ctx: numCtx, retried } }
+}
+
+// --- a vision critic: looks at renders of the set and says what does not match the request ----------------------------
+export const CRITIC = process.env.STORYBOARD_SET_CRITIC || 'qwen3-vl:8b-instruct' // (not plain qwen3-vl:8b: that build always thinks first)
+const CRITIC_SYSTEM = `You review rough 3D blocking sets made of simple grey and coloured shapes (boxes, cylinders, spheres, simple furniture,
+grey stand-in people). They are meant to be crude: never ask for detail, texture or realism.
+Look at the renders and judge only whether the LAYOUT matches the request: is everything asked for there, at a believable
+size, standing on what should hold it (not floating, not sunk, not inside something), in sensible places, and does the
+main object read as what it is meant to be?
+Answer with JSON only: {"ok": true|false, "problems": ["one concrete, fixable problem per line, naming the object and what to do,
+e.g. 'the basket floats far below the balloon: move it up to hang just under the envelope'"]}. At most 3 problems, the worst first.
+Only report what you are sure of from the pictures and what the request asked for:
+- small pieces (people seen from far away, lamps) can be hard to see: never call something missing just because it is small;
+- a shadow on the ground is cast from above: a dark patch under a thing does not mean the thing is on the ground;
+- never ask for things the request did not mention.
+If it is good enough for blocking, answer {"ok": true, "problems": []}. Most decent results are good enough.`
+
+/** { prompt, images: [data URLs of renders], model? } -> { ok, problems: string[], ms, model } */
+export async function setCritic(body) {
+  const prompt = String(body.prompt || '').trim()
+  const images = (Array.isArray(body.images) ? body.images : []).slice(0, 4).map((d) => String(d).replace(/^data:[^,]*,/, ''))
+  if (!prompt || !images.length) return { error: 'the critic needs the request and at least one render' }
+  const model = body.model || CRITIC, t = Date.now()
+  const res = await fetch(`${HOST}/api/chat`, {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ model, stream: false, think: false, keep_alive: '10m', options: { temperature: 0.1, num_ctx: 8192, num_predict: 600 },
+      messages: [{ role: 'system', content: CRITIC_SYSTEM },
+        { role: 'user', content: `REQUEST: ${prompt}\n${images.length > 1 ? `${images.length} renders of the same set from different angles.` : 'A render of the set.'}`, images }] }),
+    signal: AbortSignal.timeout(5 * 60 * 1000),
+  }).catch((e) => { throw new Error(`Ollama is not reachable at ${HOST} (${e.message})`) })
+  if (!res.ok) return { error: `Ollama answered ${res.status}: ${(await res.text()).slice(0, 300)}` }
+  const j = await res.json(), text = (j.message?.content || '').replace(/<think>[\s\S]*?<\/think>/, '')
+  let parsed
+  try { parsed = JSON.parse(text.slice(text.indexOf('{'), text.lastIndexOf('}') + 1)) } catch { return { error: 'the critic did not answer with JSON', raw: text.slice(0, 1000) } }
+  const problems = (Array.isArray(parsed.problems) ? parsed.problems : []).map(String).filter(Boolean).slice(0, 5)
+  return { ok: !!parsed.ok && !problems.length, problems, ms: Date.now() - t, model }
 }
