@@ -25,8 +25,11 @@ export type NavStyle = 'maya' | 'blender'
 export type GizmoMode = 'translate' | 'rotate' | 'scale'
 // The sliders' middle (50) is the usual board look: faint light edges, low-contrast fills, a faint grid. Below it the
 // effect fades to nothing, above it goes up to full strength.
-export const DEFAULT_STYLE: StyleJson = { board: true, edges: 50, grid: 50, fills: 50, fill: 'solid', exposure: 0, gridThrough: false }
-const BASELINE = { edges: 10, grid: 18, fills: 88 }
+export const DEFAULT_STYLE: StyleJson = { board: true, edges: 50, grid: 50, fills: 50, fill: 'solid', exposure: 0, gridThrough: false,
+  tones: 3, bleed: 50 }
+const BASELINE = { edges: 10, grid: 18, fills: 88, bleed: 40 }
+// The background's few greys, nearest first: all light, since the mid greys are kept for the characters drawn over it
+const TONES = { 2: [0.8, 0.91], 3: [0.78, 0.85, 0.92] } as const
 const strength = (slider: number, base: number) =>
   slider <= 50 ? (slider / 50) * base : base + ((slider - 50) / 50) * (100 - base)
 /** A layer's stored look, with defaults (and the first version's names: sketch, lines). */
@@ -34,7 +37,7 @@ export function normStyle(s?: Partial<StyleJson> & { sketch?: boolean; lines?: n
   const d = DEFAULT_STYLE
   return { board: s?.board ?? s?.sketch ?? d.board, edges: s?.edges ?? s?.lines ?? d.edges, grid: s?.grid ?? d.grid,
     fills: s?.fills ?? d.fills, fill: s?.fill === 'gradient' ? 'gradient' : 'solid', exposure: s?.exposure ?? d.exposure,
-    gridThrough: s?.gridThrough ?? d.gridThrough }
+    gridThrough: s?.gridThrough ?? d.gridThrough, tones: s?.tones === 2 ? 2 : 3, bleed: s?.bleed ?? d.bleed }
 }
 export const STUDIO_LIGHTS = [
   { key: 'studio-sky', name: 'Studio: sky light' },
@@ -68,16 +71,21 @@ export function cameraPose(r: CamRig, m: CamMoves, lens: number, aspect: number)
 }
 
 // --- the board style pass -------------------------------------------------------------------------------------------------
-// Grey tones; edges from the picture, from depth and between objects (the fill pass's object ids); flat fills per object
-// (solid or a top-to-bottom gradient, from the fill pass); far things fade to paper; and a ground grid, drawn only where
-// the floor is (a surface facing up at the ground's height) and on the paper beyond it, so walls and furniture hide it.
+// Grey tones; edges from the picture, from depth and between objects (the fill pass's object ids), drawn with a
+// hand's varying thickness; flat fills per object in a few light greys by distance (from the fill pass), laid like
+// marker that slips a little past the lines; and a ground grid on the floor and the paper beyond it.
 const STYLE_VERT = `varying vec2 vUv; void main() { vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }`
 const STYLE_FRAG = `
 uniform sampler2D tColor; uniform sampler2D tDepth; uniform sampler2D tFill; uniform vec2 texel; uniform float near; uniform float far;
 uniform float board; uniform float edges; uniform float fills; uniform float grid; uniform float gridStep; uniform float groundY;
 uniform float focus; uniform vec3 paper; uniform mat4 projInv; uniform mat4 camWorld; uniform float exposure;
-uniform float groundLo; uniform float groundHi; uniform float gridThrough;
+uniform float groundLo; uniform float groundHi; uniform float gridThrough; uniform float bleed;
 varying vec2 vUv;
+float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+float vnoise(vec2 p) {
+  vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
+  return mix(mix(hash(i), hash(i + vec2(1.0, 0.0)), f.x), mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), f.x), f.y);
+}
 // the render is linear and unclamped: exposure, then a filmic curve (ACES, fitted) so bright lights and glowing
 // materials roll off instead of burning out, then sRGB for the screen
 vec3 aces(vec3 x) { return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0); }
@@ -112,7 +120,14 @@ void main() {
   float hidden = (1.0 - bg) * (1.0 - floorHere) * onPlane * step(distance(ps, cam), distance(pp, cam)); // floor behind
   float gr = (gridLine(p) * floorHere + gridLine(pp) * hidden * gridThrough * 0.55) * grid / 100.0;
   if (board < 0.5) { gl_FragColor = vec4(mix(paper, c.rgb, c.a) * (1.0 - 0.6 * gr), 1.0); return; }
-  vec2 t = texel;
+  // sizes in the pixels of a 720-high frame, so a bigger render looks the same
+  float px = max(1.0, 1.0 / (texel.y * 720.0));
+  vec2 pix = vUv / texel / px; // (this pixel, in those units)
+  float far01 = clamp((log(viewZ(d)) - log(focus)) / 2.5, 0.0, 1.0);
+  // line thickness: swells and thins along the strokes (slow noise), a little heavier near, lighter far. The edge tests
+  // below sample this far apart, so a line is about twice this wide.
+  float w = px * (0.45 + 1.3 * vnoise(pix / 38.0)) * mix(1.25, 0.75, far01);
+  vec2 t = texel * w;
   float tl = lum(vUv + vec2(-t.x, t.y)), tc = lum(vUv + vec2(0.0, t.y)), tr = lum(vUv + vec2(t.x, t.y));
   float ml = lum(vUv + vec2(-t.x, 0.0)), mr = lum(vUv + vec2(t.x, 0.0));
   float bl = lum(vUv - t), bc = lum(vUv - vec2(0.0, t.y)), br = lum(vUv + vec2(t.x, -t.y));
@@ -123,12 +138,20 @@ void main() {
   float ie = step(0.002, max(abs(fid(vUv + vec2(t.x, 0.0)) - fid(vUv - vec2(t.x, 0.0))), abs(fid(vUv + vec2(0.0, t.y)) - fid(vUv - vec2(0.0, t.y)))));
   float k = edges / 100.0;
   float ink = clamp((smoothstep(0.25, 0.9, e) * 0.8 + smoothstep(0.02, 0.08, de) + ie) * k, 0.0, 1.0);
-  vec4 f = texture2D(tFill, vUv);
-  float g = mix(lum(vUv), 1.0, 0.25); // a drawing's light tones, not a photo's
+  // the fills, laid like marker: the shapes slip a little off the lines (one way, with a wobble) and the darker of two
+  // neighbours spreads a little over the lighter one and over the paper
+  float r = bleed / 100.0 * 6.0 * px;
+  vec2 slip = (vec2(0.6, -0.45) + (vec2(vnoise(pix / 23.0), vnoise(pix / 23.0 + 17.0)) - 0.5) * 1.2) * r * texel;
+  vec4 f = texture2D(tFill, vUv + slip);
+  for (int i = 0; i < 4; i++) {
+    float a = 1.5708 * float(i) + 6.2832 * vnoise(pix / 9.0 + float(i) * 5.3);
+    vec4 o = texture2D(tFill, vUv + slip + vec2(cos(a), sin(a)) * r * 0.5 * texel);
+    if (o.a > 0.5 && (f.a < 0.5 || o.r < f.r)) f = o;
+  }
+  float g = bg > 0.5 ? 1.0 : mix(lum(vUv), 1.0, 0.25); // a drawing's light tones, not a photo's
+  g = mix(g, 1.0, (1.0 - bg) * far01 * 0.55 * (1.0 - fills / 100.0)); // depth: far things fade towards the paper
   g = mix(g, f.r, fills / 100.0 * f.a); // flat fills per object
-  float far01 = clamp((log(viewZ(d)) - log(focus)) / 2.5, 0.0, 1.0);
-  g = mix(g, 1.0, far01 * 0.55 * (1.0 - fills / 100.0 * 0.6)); // depth: far things fade towards the paper
-  vec3 col = bg > 0.5 ? paper : vec3(g);
+  vec3 col = vec3(g);
   gl_FragColor = vec4(col * (1.0 - 0.85 * ink) * (1.0 - 0.6 * gr), 1.0);
 }`
 
@@ -149,7 +172,7 @@ void main() {
     e += li[i] * max(dot(n, L * inversesqrt(d2)), 0.0) / d2;
   }
   float s = 1.0 - exp(-e * 0.6); // 0 unlit .. 1 fully lit
-  gl_FragColor = vec4(clamp(tone + grad * (s - 0.55) * 0.3, 0.0, 1.0), id, 0.0, 1.0);
+  gl_FragColor = vec4(clamp(tone + grad * (s - 0.55) * 0.16, 0.0, 1.0), id, 0.0, 1.0);
 }`
 
 function makeTarget(w: number, h: number) {
@@ -235,7 +258,7 @@ export class View3D {
       vertexShader: STYLE_VERT, fragmentShader: STYLE_FRAG, depthTest: false, depthWrite: false,
       uniforms: { tColor: { value: null }, tDepth: { value: null }, tFill: { value: null }, texel: { value: new THREE.Vector2() },
         near: { value: 0.1 }, far: { value: 100 }, board: { value: 1 }, edges: { value: 60 }, fills: { value: 0 }, grid: { value: 0 },
-        gridStep: { value: 1 }, groundY: { value: 0 }, groundLo: { value: 0 }, groundHi: { value: 0 }, gridThrough: { value: 0 },
+        gridStep: { value: 1 }, groundY: { value: 0 }, groundLo: { value: 0 }, groundHi: { value: 0 }, gridThrough: { value: 0 }, bleed: { value: 0 },
         focus: { value: 5 }, paper: { value: new THREE.Color(0xffffff) },
         projInv: { value: new THREE.Matrix4() }, camWorld: { value: new THREE.Matrix4() }, exposure: { value: 1 } },
     }))
@@ -317,21 +340,13 @@ export class View3D {
   }
 
   /** The objects that get one fill each: the file's top-level nodes (inside its single top group, if that is all
-   *  there is). Each one's tone comes from its materials' colours, so a dark object stays darker than a light one. */
+   *  there is). Their tones are set for each frame by distance (see setTones). */
   private makeSegments(scene: THREE.Object3D) {
     for (const s of this.segments) s.mat.dispose()
     let top = scene
     while (top.children.length === 1 && top.children[0].children.length && !(top.children[0] as THREE.Mesh).isMesh) top = top.children[0]
-    const lumOf = (m: THREE.Material) => {
-      const c = (m as THREE.MeshStandardMaterial).color
-      if (!c) return 0.6
-      const l = 0.299 * c.r + 0.587 * c.g + 0.114 * c.b
-      return (m as THREE.MeshStandardMaterial).map ? Math.max(l, 0.5) * 0.9 : l
-    }
     this.segments = top.children.map((node, i) => {
-      let sum = 0, count = 0
-      node.traverse((o) => { const m = o as THREE.Mesh; if (m.isMesh) for (const x of mats(m)) { sum += lumOf(x); count++ } })
-      const tone = 0.5 + 0.42 * Math.sqrt(count ? sum / count : 0.6) // (light, marker-like tones)
+      const tone = TONES[3][2]
       const mat = new THREE.ShaderMaterial({ vertexShader: FILL_VERT, fragmentShader: FILL_FRAG, side: THREE.DoubleSide,
         uniforms: { tone: { value: tone }, grad: { value: 0 }, id: { value: ((i % 250) + 1) / 255 }, ...this.fillLights } })
       node.traverse((o) => { o.userData.segment = i })
@@ -407,6 +422,7 @@ export class View3D {
     const grad = this.style.fill === 'gradient'
     for (const s of this.segments) s.mat.uniforms.grad.value = grad ? 1 : 0
     if (grad) this.gatherFillLights(cam)
+    this.setTones(cam)
     const swapped: [THREE.Mesh, THREE.Material | THREE.Material[]][] = []
     this.root.traverse((o) => {
       const m = o as THREE.Mesh
@@ -420,6 +436,32 @@ export class View3D {
     this.extras.visible = keep
     for (const [m, mat] of swapped) m.material = mat
   }
+
+  /** Each object's fill grey, from how far it is from the camera: the floor and the farthest things (the walls) the
+   *  lightest, things nearer the camera a step or two darker; only the style's 2 or 3 light greys. The steps split the
+   *  range of distances of what is in the shot (from its middle, so a stray far or near piece doesn't stretch them). */
+  private setTones(cam: THREE.PerspectiveCamera) {
+    const greys = TONES[this.style.tones], at = cam.getWorldPosition(new THREE.Vector3())
+    cam.updateMatrixWorld()
+    const frustum = new THREE.Frustum().setFromProjectionMatrix(new THREE.Matrix4().multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse))
+    const box = new THREE.Box3(), c = new THREE.Vector3(), seen: { s: (typeof this.segments)[number]; d: number }[] = []
+    const floorTop = this.groundHi + Math.max(0.02, this.gridStep * 0.05)
+    for (const s of this.segments) {
+      box.setFromObject(s.node)
+      if (box.isEmpty() || box.max.y <= floorTop) { this.setTone(s, greys[greys.length - 1]); continue } // the floor
+      const d = Math.log(Math.max(1e-3, box.getCenter(c).distanceTo(at)))
+      if (frustum.intersectsBox(box)) seen.push({ s, d })
+      else this.setTone(s, greys[greys.length - 1])
+    }
+    if (!seen.length) return
+    const ds = seen.map((x) => x.d).sort((p, q) => p - q)
+    const lo = ds[Math.floor(ds.length * 0.1)], hi = ds[Math.min(ds.length - 1, Math.floor(ds.length * 0.9))]
+    for (const { s, d } of seen) {
+      const k = hi > lo ? Math.min(greys.length - 1, Math.max(0, Math.floor(((d - lo) / (hi - lo)) * greys.length))) : greys.length - 1
+      this.setTone(s, greys[k])
+    }
+  }
+  private setTone(s: (typeof this.segments)[number], tone: number) { s.tone = tone; s.mat.uniforms.tone.value = tone }
 
   /** The lights that are on, for the gradient fills: the studio's sky and head lights, and the file's point and spot
    *  lights (the strongest few where they reach the camera's surroundings, as their brightness falls off). */
@@ -461,6 +503,7 @@ export class View3D {
     u.fills.value = strength(s.fills, BASELINE.fills)
     u.grid.value = strength(s.grid, BASELINE.grid)
     u.gridThrough.value = s.gridThrough ? 1 : 0
+    u.bleed.value = strength(s.bleed, BASELINE.bleed)
     u.groundLo.value = this.groundLo
     u.groundHi.value = this.groundHi
     u.exposure.value = Math.pow(2, s.exposure ?? 0)

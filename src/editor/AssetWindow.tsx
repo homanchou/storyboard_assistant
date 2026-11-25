@@ -436,10 +436,16 @@ function Body3D(props: Props) {
                   <button key={f} className={style.fill === f ? 'on' : ''} disabled={!style.fills} onClick={() => setStyle({ ...style, fill: f })}>{f === 'solid' ? 'Solid' : 'Gradient'}</button>
                 ))}
               </div>
+              <div className="aw-seg" role="group" aria-label="Greys">
+                {([2, 3] as const).map((n) => (
+                  <button key={n} className={style.tones === n ? 'on' : ''} disabled={!style.fills} onClick={() => setStyle({ ...style, tones: n })}>{n} greys</button>
+                ))}
+              </div>
+              <Range label="Bleed" value={style.bleed} reset={50} onChange={(n) => setStyle({ ...style, bleed: n })} />
             </>}
             <Range label="Grid" value={style.grid} reset={50} onChange={(n) => setStyle({ ...style, grid: n })} />
             <label className="m3-check"><input type="checkbox" checked={style.gridThrough} disabled={!style.grid} onChange={(e) => setStyle({ ...style, gridThrough: e.target.checked })} /> Grid shows through walls</label>
-            <p className="ed-hint">The middle of each slider is the usual board look; double-click a slider to go back to it. Fills paint each object in one tone (a gradient: a little lighter toward the lights, darker away). The grid lies on the floor; through walls, it is faintly drawn over what stands on it too. All of it goes in the shot.</p>
+            <p className="ed-hint">The middle of each slider is the usual board look; double-click a slider to go back to it. Fills paint each object in one light grey by its distance from the camera: the floor and far walls lightest, nearer things a step or two darker (mid greys stay free for the characters). Gradient: a little lighter toward the lights. Bleed lets the fills slip past the lines like marker. The grid lies on the floor; through walls, it is faintly drawn over what stands on it too. All of it goes in the shot.</p>
           </>}
         </div>
       </aside>
