@@ -429,16 +429,17 @@ function Body3D(props: Props) {
           {tab === 'style' && <>
             <label className="m3-check"><input type="checkbox" checked={style.board} onChange={(e) => setStyle({ ...style, board: e.target.checked })} /> Board style (grey tones, drawn edges)</label>
             {style.board && <>
-              <Range label="Edges" value={style.edges} reset={60} onChange={(n) => setStyle({ ...style, edges: n })} />
-              <Range label="Fills" value={style.fills} reset={0} onChange={(n) => setStyle({ ...style, fills: n })} />
+              <Range label="Edges" value={style.edges} reset={50} onChange={(n) => setStyle({ ...style, edges: n })} />
+              <Range label="Fills" value={style.fills} reset={50} onChange={(n) => setStyle({ ...style, fills: n })} />
               <div className="aw-seg" role="group" aria-label="Fill">
                 {(['solid', 'gradient'] as const).map((f) => (
                   <button key={f} className={style.fill === f ? 'on' : ''} disabled={!style.fills} onClick={() => setStyle({ ...style, fill: f })}>{f === 'solid' ? 'Solid' : 'Gradient'}</button>
                 ))}
               </div>
             </>}
-            <Range label="Grid" value={style.grid} reset={25} onChange={(n) => setStyle({ ...style, grid: n })} />
-            <p className="ed-hint">Fills paint each object in one flat tone (or graded top to bottom). The grid lies on the floor, behind walls and furniture. All of it goes in the shot.</p>
+            <Range label="Grid" value={style.grid} reset={50} onChange={(n) => setStyle({ ...style, grid: n })} />
+            <label className="m3-check"><input type="checkbox" checked={style.gridThrough} disabled={!style.grid} onChange={(e) => setStyle({ ...style, gridThrough: e.target.checked })} /> Grid shows through walls</label>
+            <p className="ed-hint">The middle of each slider is the usual board look; double-click a slider to go back to it. Fills paint each object in one tone (a gradient: a little lighter toward the lights, darker away). The grid lies on the floor; through walls, it is faintly drawn over what stands on it too. All of it goes in the shot.</p>
           </>}
         </div>
       </aside>

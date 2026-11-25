@@ -23,12 +23,18 @@ import type { CamRig, NodeEdit, SceneEdits, StyleJson, V3 } from './api'
 
 export type NavStyle = 'maya' | 'blender'
 export type GizmoMode = 'translate' | 'rotate' | 'scale'
-export const DEFAULT_STYLE: StyleJson = { board: true, edges: 60, grid: 25, fills: 0, fill: 'gradient', exposure: 0 }
+// The sliders' middle (50) is the usual board look: faint light edges, low-contrast fills, a faint grid. Below it the
+// effect fades to nothing, above it goes up to full strength.
+export const DEFAULT_STYLE: StyleJson = { board: true, edges: 50, grid: 50, fills: 50, fill: 'solid', exposure: 0, gridThrough: false }
+const BASELINE = { edges: 10, grid: 18, fills: 88 }
+const strength = (slider: number, base: number) =>
+  slider <= 50 ? (slider / 50) * base : base + ((slider - 50) / 50) * (100 - base)
 /** A layer's stored look, with defaults (and the first version's names: sketch, lines). */
 export function normStyle(s?: Partial<StyleJson> & { sketch?: boolean; lines?: number }): StyleJson {
   const d = DEFAULT_STYLE
   return { board: s?.board ?? s?.sketch ?? d.board, edges: s?.edges ?? s?.lines ?? d.edges, grid: s?.grid ?? d.grid,
-    fills: s?.fills ?? d.fills, fill: s?.fill === 'solid' ? 'solid' : 'gradient', exposure: s?.exposure ?? d.exposure }
+    fills: s?.fills ?? d.fills, fill: s?.fill === 'gradient' ? 'gradient' : 'solid', exposure: s?.exposure ?? d.exposure,
+    gridThrough: s?.gridThrough ?? d.gridThrough }
 }
 export const STUDIO_LIGHTS = [
   { key: 'studio-sky', name: 'Studio: sky light' },
@@ -70,6 +76,7 @@ const STYLE_FRAG = `
 uniform sampler2D tColor; uniform sampler2D tDepth; uniform sampler2D tFill; uniform vec2 texel; uniform float near; uniform float far;
 uniform float board; uniform float edges; uniform float fills; uniform float grid; uniform float gridStep; uniform float groundY;
 uniform float focus; uniform vec3 paper; uniform mat4 projInv; uniform mat4 camWorld; uniform float exposure;
+uniform float groundLo; uniform float groundHi; uniform float gridThrough;
 varying vec2 vUv;
 // the render is linear and unclamped: exposure, then a filmic curve (ACES, fitted) so bright lights and glowing
 // materials roll off instead of burning out, then sRGB for the screen
@@ -90,16 +97,20 @@ float gridLine(vec3 p) {
 void main() {
   vec4 c = shade(vUv);
   float d = texture2D(tDepth, vUv).x;
-  float bg = step(0.9999, d);
-  // the ground grid
+  float bg = step(1.0, d); // (only where nothing was drawn: the depth is cleared to exactly 1)
+  // the ground grid: on the floor's surfaces (from its lowest to its highest top: uneven stones, boards), and on the
+  // paper beyond the model; with gridThrough also faintly where walls and furniture stand in front of the floor
   vec3 cam = camWorld[3].xyz;
   vec3 ps = worldAt(vUv, d);
   vec3 dir = worldAt(vUv, 1.0) - cam;
   float tg = (groundY - cam.y) / (abs(dir.y) > 1e-6 ? dir.y : -1e-6);
-  vec3 p = bg > 0.5 ? cam + dir * tg : ps;
-  float tol = gridStep * 0.01 + viewZ(d) * 0.004; // (on the floor: at its height; a wall only touches it at its foot)
-  float floorHere = bg > 0.5 ? step(0.0, tg) * step(tg, 1.0) : step(abs(ps.y - groundY), tol);
-  float gr = gridLine(p) * floorHere * grid / 100.0;
+  vec3 pp = cam + dir * tg; // where this pixel's ray meets the ground plane
+  float onPlane = step(0.0, tg) * step(tg, 1.0);
+  vec3 p = bg > 0.5 ? pp : ps;
+  float tol = gridStep * 0.005 + viewZ(d) * 0.002;
+  float floorHere = bg > 0.5 ? onPlane : step(groundLo - tol, ps.y) * step(ps.y, groundHi + tol);
+  float hidden = (1.0 - bg) * (1.0 - floorHere) * onPlane * step(distance(ps, cam), distance(pp, cam)); // floor behind
+  float gr = (gridLine(p) * floorHere + gridLine(pp) * hidden * gridThrough * 0.55) * grid / 100.0;
   if (board < 0.5) { gl_FragColor = vec4(mix(paper, c.rgb, c.a) * (1.0 - 0.6 * gr), 1.0); return; }
   vec2 t = texel;
   float tl = lum(vUv + vec2(-t.x, t.y)), tc = lum(vUv + vec2(0.0, t.y)), tr = lum(vUv + vec2(t.x, t.y));
@@ -121,10 +132,25 @@ void main() {
   gl_FragColor = vec4(col * (1.0 - 0.85 * ink) * (1.0 - 0.6 * gr), 1.0);
 }`
 
-// the fill pass: each object (a top-level node of the file) in one tone, flat or graded top to bottom; g: its id
-const FILL_VERT = `varying float vY; void main() { vec4 w = modelMatrix * vec4(position, 1.0); vY = w.y; gl_Position = projectionMatrix * viewMatrix * w; }`
-const FILL_FRAG = `uniform float top; uniform float bottom; uniform float y0; uniform float y1; uniform float id; varying float vY;
-void main() { float k = clamp((vY - y0) / max(y1 - y0, 1e-5), 0.0, 1.0); gl_FragColor = vec4(mix(bottom, top, k), id, 0.0, 1.0); }`
+// the fill pass: each object (a top-level node of the file) in one tone; g: its id. Gradient: the tone a little lighter
+// where the scene's lights reach it and darker where they don't (a soft, low-contrast light, no shadows)
+const MAX_FILL_LIGHTS = 8
+const FILL_VERT = `varying vec3 vW; varying vec3 vN;
+void main() { vec4 w = modelMatrix * vec4(position, 1.0); vW = w.xyz; vN = normalize(mat3(modelMatrix) * normal); gl_Position = projectionMatrix * viewMatrix * w; }`
+const FILL_FRAG = `uniform float tone; uniform float id; uniform float grad;
+uniform vec3 lp[${MAX_FILL_LIGHTS}]; uniform float li[${MAX_FILL_LIGHTS}]; uniform int ln; uniform float sky; uniform vec3 headDir; uniform float head;
+varying vec3 vW; varying vec3 vN;
+void main() {
+  vec3 n = normalize(vN) * (gl_FrontFacing ? 1.0 : -1.0);
+  float e = sky * (0.55 + 0.45 * n.y) + head * max(dot(n, headDir), 0.0);
+  for (int i = 0; i < ${MAX_FILL_LIGHTS}; i++) {
+    if (i >= ln) break;
+    vec3 L = lp[i] - vW; float d2 = max(dot(L, L), 1e-4);
+    e += li[i] * max(dot(n, L * inversesqrt(d2)), 0.0) / d2;
+  }
+  float s = 1.0 - exp(-e * 0.6); // 0 unlit .. 1 fully lit
+  gl_FragColor = vec4(clamp(tone + grad * (s - 0.55) * 0.3, 0.0, 1.0), id, 0.0, 1.0);
+}`
 
 function makeTarget(w: number, h: number) {
   // (linear and half float: bright lights and glowing materials keep their range for the tone mapping in the style pass)
@@ -152,6 +178,12 @@ export class View3D {
   private sky = new THREE.HemisphereLight(0xffffff, 0x8a8478, 1.4)
   private head = new THREE.DirectionalLight(0xffffff, 1.6)
   private groundY = 0 // the floor's height (the grid is drawn on it)
+  private groundLo = 0 // the floor's surfaces, uneven stones and all, lie between these
+  private groundHi = 0
+  // the scene's lights for gradient fills (shared by every object's fill material)
+  private fillLights = { lp: { value: Array.from({ length: MAX_FILL_LIGHTS }, () => new THREE.Vector3()) },
+    li: { value: new Array<number>(MAX_FILL_LIGHTS).fill(0) }, ln: { value: 0 }, sky: { value: 0 },
+    headDir: { value: new THREE.Vector3(0, 1, 0) }, head: { value: 0 } }
   private gridStep = 1 // m between grid lines
   private segments: { id: number; node: THREE.Object3D; tone: number; mat: THREE.ShaderMaterial }[] = [] // objects for fills
   private fillRt: THREE.WebGLRenderTarget
@@ -203,7 +235,8 @@ export class View3D {
       vertexShader: STYLE_VERT, fragmentShader: STYLE_FRAG, depthTest: false, depthWrite: false,
       uniforms: { tColor: { value: null }, tDepth: { value: null }, tFill: { value: null }, texel: { value: new THREE.Vector2() },
         near: { value: 0.1 }, far: { value: 100 }, board: { value: 1 }, edges: { value: 60 }, fills: { value: 0 }, grid: { value: 0 },
-        gridStep: { value: 1 }, groundY: { value: 0 }, focus: { value: 5 }, paper: { value: new THREE.Color(0xffffff) },
+        gridStep: { value: 1 }, groundY: { value: 0 }, groundLo: { value: 0 }, groundHi: { value: 0 }, gridThrough: { value: 0 },
+        focus: { value: 5 }, paper: { value: new THREE.Color(0xffffff) },
         projInv: { value: new THREE.Matrix4() }, camWorld: { value: new THREE.Matrix4() }, exposure: { value: 1 } },
     }))
     this.quadScene.add(this.quad)
@@ -248,31 +281,39 @@ export class View3D {
     if (this.bounds.isEmpty()) this.bounds.set(new THREE.Vector3(-1, 0, -1), new THREE.Vector3(1, 2, 1))
     const size = this.bounds.getSize(new THREE.Vector3()).length()
     this.gridStep = Math.pow(10, Math.floor(Math.log10(Math.max(0.1, size / 4))))
-    this.groundY = this.findGround()
+    this.findGround()
     this.makeSegments(gltf.scene)
     this.home()
   }
 
-  /** The floor's height: looking straight down over the model, the lowest surface facing up under each spot (a floor's
-   *  top, under the ceiling and the furniture), the middle of those; the model's bottom when nothing faces up. */
+  /** The floor: looking straight down over the model, the lowest surface facing up under each spot (a floor's base,
+   *  under the ceiling and the furniture), and the top of whatever lies right on it (paving stones, boards, a rug).
+   *  The grid is drawn on every surface between the lowest and highest of those tops; the model's bottom when nothing
+   *  faces up. */
   private findGround() {
     this.root!.updateMatrixWorld(true)
-    const b = this.bounds, ray = new THREE.Raycaster(), lows: number[] = []
+    const b = this.bounds, ray = new THREE.Raycaster(), N = 15, spots: number[][] = []
     const down = new THREE.Vector3(0, -1, 0), n = new THREE.Vector3()
-    for (let i = 0; i < 9; i++) for (let j = 0; j < 9; j++) {
-      const x = THREE.MathUtils.lerp(b.min.x, b.max.x, (i + 0.5) / 9), z = THREE.MathUtils.lerp(b.min.z, b.max.z, (j + 0.5) / 9)
+    for (let i = 0; i < N; i++) for (let j = 0; j < N; j++) {
+      const x = THREE.MathUtils.lerp(b.min.x, b.max.x, (i + 0.5) / N), z = THREE.MathUtils.lerp(b.min.z, b.max.z, (j + 0.5) / N)
       ray.set(new THREE.Vector3(x, b.max.y + 1, z), down)
-      let low = Infinity
+      const ups: number[] = []
       for (const h of ray.intersectObject(this.root!, true)) {
         if (!h.face || !isShown(h.object)) continue
         n.copy(h.face.normal).transformDirection(h.object.matrixWorld)
-        if (n.y > 0.7) low = Math.min(low, h.point.y)
+        if (n.y > 0.7) ups.push(h.point.y)
       }
-      if (low < Infinity) lows.push(low)
+      if (ups.length) spots.push(ups)
     }
-    if (!lows.length) return b.min.y
-    lows.sort((p, q) => p - q)
-    return lows[Math.floor(lows.length / 2)]
+    if (!spots.length) { this.groundY = this.groundLo = this.groundHi = b.min.y; return }
+    const pick = (a: number[], f: number) => a[Math.min(a.length - 1, Math.floor(a.length * f))]
+    const base = pick(spots.map((u) => Math.min(...u)).sort((p, q) => p - q), 0.5)
+    const lie = Math.max(this.gridStep * 0.3, b.getSize(new THREE.Vector3()).y * 0.03) // (how high what lies on it can be)
+    const tops = spots.map((u) => Math.max(...u.filter((y) => y <= base + lie), -Infinity)).filter((y) => y > -Infinity)
+    tops.sort((p, q) => p - q)
+    this.groundLo = Math.min(base, pick(tops, 0.1))
+    this.groundHi = pick(tops, 0.9)
+    this.groundY = pick(tops, 0.5)
   }
 
   /** The objects that get one fill each: the file's top-level nodes (inside its single top group, if that is all
@@ -292,7 +333,7 @@ export class View3D {
       node.traverse((o) => { const m = o as THREE.Mesh; if (m.isMesh) for (const x of mats(m)) { sum += lumOf(x); count++ } })
       const tone = 0.5 + 0.42 * Math.sqrt(count ? sum / count : 0.6) // (light, marker-like tones)
       const mat = new THREE.ShaderMaterial({ vertexShader: FILL_VERT, fragmentShader: FILL_FRAG, side: THREE.DoubleSide,
-        uniforms: { top: { value: tone }, bottom: { value: tone }, y0: { value: 0 }, y1: { value: 1 }, id: { value: ((i % 250) + 1) / 255 } } })
+        uniforms: { tone: { value: tone }, grad: { value: 0 }, id: { value: ((i % 250) + 1) / 255 }, ...this.fillLights } })
       node.traverse((o) => { o.userData.segment = i })
       return { id: i, node, tone, mat }
     })
@@ -344,7 +385,8 @@ export class View3D {
     cam.aspect = aspect
     const size = this.bounds.getSize(new THREE.Vector3()).length() || 1
     const toCentre = cam.position.distanceTo(this.bounds.getCenter(new THREE.Vector3()))
-    cam.near = Math.max(size / 20000, 0.002, Math.min(this.rig.dist / 200, (toCentre - size) / 2))
+    // (not too small inside the model: the far walls need the depth's precision, for edges and to tell them from paper)
+    cam.near = Math.max(size / 3000, 0.005, Math.min(this.rig.dist / 200, (toCentre - size) / 2))
     cam.far = Math.max(cam.near * 1000, toCentre + size * 2)
     cam.updateProjectionMatrix()
   }
@@ -355,7 +397,7 @@ export class View3D {
     this.queued = requestAnimationFrame(() => { this.queued = 0; this.render() })
   }
 
-  /** The fill pass: each object drawn in its tone (graded over its own height for a gradient), its id in green. */
+  /** The fill pass: each object drawn in its tone (for a gradient, lighter toward the lights that are on), its id in green. */
   private fills(target: THREE.WebGLRenderTarget, cam: THREE.PerspectiveCamera) {
     const r = this.renderer
     r.setRenderTarget(target)
@@ -363,16 +405,8 @@ export class View3D {
     r.clear()
     if (!this.root || !this.style.board) return
     const grad = this.style.fill === 'gradient'
-    for (const s of this.segments) {
-      const u = s.mat.uniforms
-      if (grad) {
-        const b = new THREE.Box3().setFromObject(s.node)
-        u.y0.value = b.isEmpty() ? 0 : b.min.y
-        u.y1.value = b.isEmpty() ? 1 : b.max.y
-      }
-      u.top.value = Math.min(1, s.tone + (grad ? 0.08 : 0))
-      u.bottom.value = s.tone - (grad ? 0.16 : 0)
-    }
+    for (const s of this.segments) s.mat.uniforms.grad.value = grad ? 1 : 0
+    if (grad) this.gatherFillLights(cam)
     const swapped: [THREE.Mesh, THREE.Material | THREE.Material[]][] = []
     this.root.traverse((o) => {
       const m = o as THREE.Mesh
@@ -385,6 +419,27 @@ export class View3D {
     r.render(this.scene, cam)
     this.extras.visible = keep
     for (const [m, mat] of swapped) m.material = mat
+  }
+
+  /** The lights that are on, for the gradient fills: the studio's sky and head lights, and the file's point and spot
+   *  lights (the strongest few where they reach the camera's surroundings, as their brightness falls off). */
+  private gatherFillLights(cam: THREE.PerspectiveCamera) {
+    const f = this.fillLights, at = cam.getWorldPosition(new THREE.Vector3())
+    f.sky.value = isShown(this.sky) ? this.sky.intensity / 1.4 : 0
+    f.head.value = isShown(this.head) ? this.head.intensity / 1.6 : 0
+    ;(f.headDir.value as THREE.Vector3).copy(this.head.position).normalize().transformDirection(this.head.parent?.matrixWorld ?? cam.matrixWorld)
+    const found: { p: THREE.Vector3; i: number; rank: number }[] = []
+    this.root?.traverse((o) => {
+      const l = o as THREE.PointLight
+      if (!(l.isPointLight || (l as unknown as THREE.SpotLight).isSpotLight) || !isShown(l) || l.intensity <= 0) return
+      const p = l.getWorldPosition(new THREE.Vector3())
+      const i = l.intensity * (0.299 * l.color.r + 0.587 * l.color.g + 0.114 * l.color.b)
+      found.push({ p, i, rank: i / Math.max(1, p.distanceToSquared(at)) })
+    })
+    found.sort((a, b) => b.rank - a.rank)
+    const use = found.slice(0, MAX_FILL_LIGHTS)
+    use.forEach((x, k) => { (f.lp.value[k] as THREE.Vector3).copy(x.p); f.li.value[k] = x.i })
+    f.ln.value = use.length
   }
 
   private styled(target: THREE.WebGLRenderTarget, fill: THREE.WebGLRenderTarget, out: THREE.WebGLRenderTarget | null, cam: THREE.PerspectiveCamera) {
@@ -402,9 +457,12 @@ export class View3D {
     u.near.value = cam.near
     u.far.value = cam.far
     u.board.value = s.board ? 1 : 0
-    u.edges.value = s.edges
-    u.fills.value = s.fills
-    u.grid.value = s.grid
+    u.edges.value = strength(s.edges, BASELINE.edges)
+    u.fills.value = strength(s.fills, BASELINE.fills)
+    u.grid.value = strength(s.grid, BASELINE.grid)
+    u.gridThrough.value = s.gridThrough ? 1 : 0
+    u.groundLo.value = this.groundLo
+    u.groundHi.value = this.groundHi
     u.exposure.value = Math.pow(2, s.exposure ?? 0)
     u.gridStep.value = this.gridStep
     u.groundY.value = this.groundY
