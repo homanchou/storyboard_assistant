@@ -23,12 +23,12 @@ import type { CamRig, NodeEdit, SceneEdits, StyleJson, V3 } from './api'
 
 export type NavStyle = 'maya' | 'blender'
 export type GizmoMode = 'translate' | 'rotate' | 'scale'
-export const DEFAULT_STYLE: StyleJson = { board: true, edges: 60, grid: 25, fills: 0, fill: 'gradient' }
+export const DEFAULT_STYLE: StyleJson = { board: true, edges: 60, grid: 25, fills: 0, fill: 'gradient', exposure: 0 }
 /** A layer's stored look, with defaults (and the first version's names: sketch, lines). */
 export function normStyle(s?: Partial<StyleJson> & { sketch?: boolean; lines?: number }): StyleJson {
   const d = DEFAULT_STYLE
   return { board: s?.board ?? s?.sketch ?? d.board, edges: s?.edges ?? s?.lines ?? d.edges, grid: s?.grid ?? d.grid,
-    fills: s?.fills ?? d.fills, fill: s?.fill === 'solid' ? 'solid' : 'gradient' }
+    fills: s?.fills ?? d.fills, fill: s?.fill === 'solid' ? 'solid' : 'gradient', exposure: s?.exposure ?? d.exposure }
 }
 export const STUDIO_LIGHTS = [
   { key: 'studio-sky', name: 'Studio: sky light' },
@@ -68,9 +68,14 @@ const STYLE_VERT = `varying vec2 vUv; void main() { vUv = uv; gl_Position = vec4
 const STYLE_FRAG = `
 uniform sampler2D tColor; uniform sampler2D tDepth; uniform sampler2D tFill; uniform vec2 texel; uniform float near; uniform float far;
 uniform float board; uniform float edges; uniform float fills; uniform float grid; uniform float gridStep; uniform float groundY;
-uniform float focus; uniform vec3 paper; uniform mat4 projInv; uniform mat4 camWorld;
+uniform float focus; uniform vec3 paper; uniform mat4 projInv; uniform mat4 camWorld; uniform float exposure;
 varying vec2 vUv;
-float lum(vec2 uv) { vec4 c = texture2D(tColor, uv); return mix(1.0, dot(c.rgb, vec3(0.299, 0.587, 0.114)), c.a); }
+// the render is linear and unclamped: exposure, then a filmic curve (ACES, fitted) so bright lights and glowing
+// materials roll off instead of burning out, then sRGB for the screen
+vec3 aces(vec3 x) { return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0); }
+vec3 toSrgb(vec3 c) { return mix(c * 12.92, 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, step(vec3(0.0031308), c)); }
+vec4 shade(vec2 uv) { vec4 c = texture2D(tColor, uv); return vec4(toSrgb(aces(c.rgb * exposure)), c.a); }
+float lum(vec2 uv) { vec4 c = shade(uv); return mix(1.0, dot(c.rgb, vec3(0.299, 0.587, 0.114)), c.a); }
 float viewZ(float d) { float z = d * 2.0 - 1.0; return 2.0 * near * far / (far + near - z * (far - near)); }
 float ldep(vec2 uv) { return log(viewZ(texture2D(tDepth, uv).x)); }
 float fid(vec2 uv) { vec4 f = texture2D(tFill, uv); return f.a > 0.5 ? f.g : -1.0; }
@@ -82,7 +87,7 @@ float gridLine(vec3 p) {
   return (1.0 - smoothstep(0.4, 1.4, min(g.x, g.y))) * (1.0 - smoothstep(0.12, 0.45, max(w.x, w.y))); // (fades where cells get tiny)
 }
 void main() {
-  vec4 c = texture2D(tColor, vUv);
+  vec4 c = shade(vUv);
   float d = texture2D(tDepth, vUv).x;
   float bg = step(0.9999, d);
   // the ground grid
@@ -121,8 +126,8 @@ const FILL_FRAG = `uniform float top; uniform float bottom; uniform float y0; un
 void main() { float k = clamp((vY - y0) / max(y1 - y0, 1e-5), 0.0, 1.0); gl_FragColor = vec4(mix(bottom, top, k), id, 0.0, 1.0); }`
 
 function makeTarget(w: number, h: number) {
-  const rt = new THREE.WebGLRenderTarget(w, h, { samples: 0 })
-  rt.texture.colorSpace = THREE.SRGBColorSpace
+  // (linear and half float: bright lights and glowing materials keep their range for the tone mapping in the style pass)
+  const rt = new THREE.WebGLRenderTarget(w, h, { samples: 0, type: THREE.HalfFloatType })
   rt.depthTexture = new THREE.DepthTexture(w, h)
   rt.depthTexture.type = THREE.UnsignedIntType
   return rt
@@ -186,7 +191,7 @@ export class View3D {
       uniforms: { tColor: { value: null }, tDepth: { value: null }, tFill: { value: null }, texel: { value: new THREE.Vector2() },
         near: { value: 0.1 }, far: { value: 100 }, board: { value: 1 }, edges: { value: 60 }, fills: { value: 0 }, grid: { value: 0 },
         gridStep: { value: 1 }, groundY: { value: 0 }, focus: { value: 5 }, paper: { value: new THREE.Color(0xffffff) },
-        projInv: { value: new THREE.Matrix4() }, camWorld: { value: new THREE.Matrix4() } },
+        projInv: { value: new THREE.Matrix4() }, camWorld: { value: new THREE.Matrix4() }, exposure: { value: 1 } },
     }))
     this.quadScene.add(this.quad)
   }
@@ -208,6 +213,10 @@ export class View3D {
   /** The file, at its own size. The camera goes to a three-quarter view of all of it. */
   async load(data: ArrayBuffer) {
     const gltf = await new GLTFLoader().parseAsync(data, '')
+    // Blender writes its lights' watts as photometric units (× 683 lm/W), for viewers with a camera exposure; lit
+    // as-is here they burn everything white. Back to Blender's own scale, so the file looks as it did in Blender.
+    if (/blender/i.test(String((gltf.parser.json as { asset?: { generator?: string } }).asset?.generator ?? '')))
+      gltf.scene.traverse((o) => { const l = o as THREE.Light; if (l.isLight) l.intensity /= 683 })
     if (this.root) { this.scene.remove(this.root); disposeTree(this.root) }
     const root = new THREE.Group()
     root.add(gltf.scene)
@@ -380,6 +389,7 @@ export class View3D {
     u.edges.value = s.edges
     u.fills.value = s.fills
     u.grid.value = s.grid
+    u.exposure.value = Math.pow(2, s.exposure ?? 0)
     u.gridStep.value = this.gridStep
     u.groundY.value = this.groundY
     ;(u.projInv.value as THREE.Matrix4).copy(cam.projectionMatrixInverse)
@@ -543,7 +553,40 @@ export class View3D {
     this.root?.traverse((o) => { if ((o as THREE.Light).isLight) out.push({ key: o.userData.lightKey, name: o.name || 'Light', on: o.visible }) })
     return out
   }
+  /** Glowing materials (emissive: fire, molten metal, lamps), which light themselves whatever the lights do. */
+  glows() {
+    const seen = new Map<string, { key: string; name: string; on: boolean }>()
+    for (const x of this.glowMats()) if (!seen.has(x.userData.glow.key)) seen.set(x.userData.glow.key, { key: x.userData.glow.key, name: x.name || 'Glow', on: x.userData.glow.on })
+    return [...seen.values()]
+  }
+  /** The file's glowing materials, each marked once with a key that is the same every time the file opens. */
+  private glowMats() {
+    const out: THREE.MeshStandardMaterial[] = []
+    let n = 0
+    this.root?.traverse((o) => {
+      const m = o as THREE.Mesh
+      if (!m.isMesh) return
+      for (const x of mats(m) as THREE.MeshStandardMaterial[]) {
+        if (!x.userData.glow) {
+          if (!x.emissive || x.emissive.getHex() === 0) continue
+          x.userData.glow = { key: `glow:${x.name || n}`, color: x.emissive.getHex(), on: true }
+          n++
+        }
+        out.push(x)
+      }
+    })
+    return out
+  }
+  setGlow(key: string, on: boolean) {
+    for (const x of this.glowMats()) if (x.userData.glow.key === key) {
+      x.userData.glow.on = on
+      x.emissive.setHex(on ? x.userData.glow.color : 0)
+    }
+    this.draw()
+    this.onChange()
+  }
   setLight(key: string, on: boolean) {
+    if (key.startsWith('glow:')) return this.setGlow(key, on)
     const l = key === 'studio-sky' ? this.sky : key === 'studio-head' ? this.head : this.byPath(key)
     if (l) { l.visible = on; this.draw(); this.onChange() }
   }
@@ -565,7 +608,7 @@ export class View3D {
     })
     return out
   }
-  lightState(): Record<string, boolean> { return Object.fromEntries(this.lights().map((l) => [l.key, l.on])) }
+  lightState(): Record<string, boolean> { return Object.fromEntries([...this.lights(), ...this.glows()].map((l) => [l.key, l.on])) }
   applyEdits(edits: SceneEdits, lights?: Record<string, boolean>) {
     for (const [path, e] of Object.entries(edits)) {
       const o = this.byPath(path)

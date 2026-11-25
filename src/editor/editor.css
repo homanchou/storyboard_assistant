@@ -729,6 +729,15 @@ input.ed-dur { width: 52px; background: var(--ed-panel-2); border-color: var(--e
 .aw-seg button.on { background: var(--ed-accent-2); color: #fff; }
 .aw-seg button:disabled { opacity: 0.45; }
 .aw-studio { color: var(--ed-dim); cursor: default !important; }
+.aw-lights { display: flex; flex-direction: column; gap: 4px; flex: none; }
+.aw-pane .aw-lights .aw-tree { flex: none; min-height: 0; max-height: 132px; }
+.aw-kind.k-off { color: var(--ed-dim); }
+.aw-tag { font-style: normal; font-size: 10px; color: var(--ed-dim); margin-left: auto; padding-right: 4px; }
+.aw-exposure { display: flex; align-items: center; gap: 8px; font-size: 12px; }
+.aw-exposure input { flex: 1; min-width: 0; }
+.aw-exposure b { width: 36px; }
+.aw-exposure b { font-weight: 400; font-size: 12px; text-align: right; font-variant-numeric: tabular-nums; }
+.aw-find { width: 100%; box-sizing: border-box; background: var(--ed-panel-2); border: 1px solid var(--ed-line); border-radius: 4px; padding: 4px 8px; color: inherit; font-size: 12px; }
 .aw-side h4 { margin: 8px 0 2px; }
 .aw-side h4:first-child { margin-top: 0; }
 .aw-main { min-width: 0; min-height: 0; display: flex; flex-direction: column; }

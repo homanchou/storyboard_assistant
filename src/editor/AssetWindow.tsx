@@ -407,6 +407,7 @@ function Body3D(props: Props) {
           </>}
 
           {tab === 'objects' && <>
+            {x && <LightList view={x} exposure={style.exposure} onExposure={(ev) => setStyle({ ...style, exposure: ev })} />}
             <Outliner nodes={nodes} view={x} selected={selPath} />
             {sel ? (
               <div className="aw-sel">
@@ -455,29 +456,56 @@ function Body3D(props: Props) {
   )
 }
 
-/** The file's objects as a tree: click picks, the eye hides; groups fold. */
+const LIMIT = 3000 // rows of the object list (a flat file can have thousands of objects)
+
+/** Every light, wherever it is in the file (the studio's two, the file's, and glowing materials), and the exposure. */
+function LightList({ view, exposure, onExposure }: { view: View3D; exposure: number; onExposure: (ev: number) => void }) {
+  const rows = [...view.lights(), ...view.glows()]
+  return (
+    <div className="aw-lights">
+      <ul className="aw-tree">
+        {rows.map((l) => (
+          <li key={l.key} onClick={() => view.setLight(l.key, !l.on)} title={l.key.startsWith('glow:') ? 'A glowing material: it lights itself' : 'A light'}>
+            <button className="aw-eye" title={l.on ? 'Turn off' : 'Turn on'}>{l.on ? <Lightbulb size={12} /> : <LightbulbOff size={12} />}</button>
+            <span className={`aw-kind ${l.on ? 'k-light' : 'k-off'}`}>{l.name}</span>
+            {l.key.startsWith('glow:') && <em className="aw-tag">glow</em>}
+          </li>
+        ))}
+      </ul>
+      <label className="aw-exposure" title="How bright the whole picture is, in stops. Double-click: 0">
+        <span>Exposure</span>
+        <input type="range" min={-4} max={4} step={0.25} value={exposure} onChange={(e) => onExposure(+e.target.value)} onDoubleClick={() => onExposure(0)} />
+        <b>{exposure > 0 ? '+' : ''}{exposure}</b>
+      </label>
+    </div>
+  )
+}
+
+/** The file's objects as a tree: click picks, the eye hides; groups fold; a filter finds by name. */
 function Outliner({ nodes, view, selected }: { nodes: SceneNode[]; view: View3D | null; selected: string }) {
   const [open, setOpen] = useState<Set<string>>(() => new Set(nodes.filter((n) => n.depth === 0).map((n) => n.path)))
   useEffect(() => { setOpen(new Set(nodes.filter((n) => n.depth === 0).map((n) => n.path))) }, [nodes])
+  const [find, setFind] = useState('')
   if (!view) return null
+  const q = find.trim().toLowerCase()
   // (paths start at the file's scene, which is not listed: its children are the top level)
-  const shown = nodes.filter((n) => { const parts = n.path.split('/'); for (let i = 2; i < parts.length; i++) if (!open.has(parts.slice(0, i).join('/'))) return false; return true })
+  const shown = q ? nodes.filter((n) => n.name.toLowerCase().includes(q))
+    : nodes.filter((n) => { const parts = n.path.split('/'); for (let i = 2; i < parts.length; i++) if (!open.has(parts.slice(0, i).join('/'))) return false; return true })
+  const groups = nodes.some((n) => n.children)
   const bulb = (on: boolean, flip: () => void) => (
     <button className="aw-eye" onClick={(e) => { e.stopPropagation(); flip() }} title={on ? 'Turn off' : 'Turn on'}>
       {on ? <Lightbulb size={12} /> : <LightbulbOff size={12} />}</button>
   )
   return (
+    <>
+    <input className="aw-find" type="search" placeholder={`Find among ${nodes.length} objects${groups ? '' : ' (no groups in this file)'}`}
+      value={find} onChange={(e) => setFind(e.target.value)} />
     <ul className="aw-tree">
-      {view.lights().filter((l) => l.key.startsWith('studio-')).map((l) => (
-        <li key={l.key} className="aw-studio" style={{ paddingLeft: 4 }}>
-          <span className="aw-fold" />{bulb(l.on, () => view.setLight(l.key, !l.on))}<span className="aw-kind k-light">{l.name}</span>
-        </li>
-      ))}
-      {shown.slice(0, 600).map((n) => {
+      {shown.slice(0, LIMIT).map((n) => {
         const o = view.byPath(n.path)
         if (!o) return null
         return (
-          <li key={n.path} className={n.path === selected ? 'on' : ''} style={{ paddingLeft: 4 + n.depth * 12 }} onClick={() => n.kind !== 'light' && view.select(o)}>
+          <li key={n.path} className={n.path === selected ? 'on' : ''} style={{ paddingLeft: 4 + (q ? 0 : n.depth * 12) }} onClick={() => n.kind !== 'light' && view.select(o)}>
             {n.children ? <button className="aw-fold" onClick={(e) => { e.stopPropagation(); const s = new Set(open); if (s.has(n.path)) s.delete(n.path); else s.add(n.path); setOpen(s) }}>
               {open.has(n.path) ? <ChevronDown size={12} /> : <ChevronRight size={12} />}</button> : <span className="aw-fold" />}
             {n.kind === 'light' ? bulb(o.visible, () => view.setLight(o.userData.lightKey, !o.visible))
@@ -487,12 +515,14 @@ function Outliner({ nodes, view, selected }: { nodes: SceneNode[]; view: View3D 
           </li>
         )
       })}
-      {shown.length > 600 && <li className="ed-hint">…{shown.length - 600} more (fold groups to see them)</li>}
+      {shown.length > LIMIT && <li className="ed-hint">…{shown.length - LIMIT} more (find them by name)</li>}
+      {q && !shown.length && <li className="ed-hint">Nothing called “{find}”</li>}
     </ul>
+    </>
   )
 }
 
-function Range({ label, value, onChange, min = 0, max = 100, reset }: { label: string; value: number; onChange: (v: number) => void; min?: number; max?: number; reset?: number }) {
+export function Range({ label, value, onChange, min = 0, max = 100, reset }: { label: string; value: number; onChange: (v: number) => void; min?: number; max?: number; reset?: number }) {
   return (
     <label className="ed-slider">
       <span>{label}</span>
