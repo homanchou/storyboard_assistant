@@ -84,8 +84,6 @@ export function localPath(input) {
 const isDir = (p) => { try { return fs.statSync(p).isDirectory() } catch { return false } }
 
 const MODEL_FILE = 'model.glb'
-const PLAN_FILE = 'plan.json' // a set plan asset: rooms, walls and openings in metres (src/editor/SetPlan.tsx)
-const SET_FILE = 'set.json' // a 3D set asset: a list of primitives and parametric pieces (src/editor/set3d/)
 function parseText(raw) { try { return cleanText(JSON.parse(raw || '{}')) } catch { return {} } }
 /** Only dialogue and action, as strings, and not too long. */
 function cleanText(t) {
@@ -342,21 +340,12 @@ export class EditorStore {
   }
 
   docInfo(p, kind, f) {
-    // (a shot: see cleanShot)
     return {
       id: f.id, name: f.name, width: f.width, height: f.height, updated: f.updated, created: f.created,
       ...(kind === 'frames' ? { text: f.text ?? {} } : {}),
-      // a 3D model asset: its GLB, beside a picture of it (what dragging it into a frame adds)
+      // a 3D asset: its GLB, beside a picture of it (the tile)
       ...(kind === 'assets' && fs.existsSync(p.path(kind, f.id, MODEL_FILE))
         ? { model: this.fileUrl(p.id, `${kind}/${f.id}/${MODEL_FILE}`, f.updated) } : {}),
-      // a set plan asset: its plan, beside a picture of it from above
-      ...(kind === 'assets' && fs.existsSync(p.path(kind, f.id, PLAN_FILE))
-        ? { plan: this.fileUrl(p.id, `${kind}/${f.id}/${PLAN_FILE}`, f.updated) } : {}),
-      // a 3D set asset: its pieces, beside a picture of it
-      ...(kind === 'assets' && fs.existsSync(p.path(kind, f.id, SET_FILE))
-        ? { set: this.fileUrl(p.id, `${kind}/${f.id}/${SET_FILE}`, f.updated) } : {}),
-      // a picture taken in a 3D view: where (the plan or model asset, and the camera), to pick the camera up again
-      ...(kind === 'assets' && f.layers?.[0]?.shot ? { shot: f.layers[0].shot } : {}),
       thumb: fs.existsSync(p.path(kind, f.id, 'thumb.jpg'))
         ? this.fileUrl(p.id, `${kind}/${f.id}/thumb.jpg`, f.updated)
         : f.layers?.[0]?.file ? this.fileUrl(p.id, `${kind}/${f.id}/${f.layers[0].file}`, f.updated) : null,
@@ -404,8 +393,8 @@ export class EditorStore {
         layer.file = file
       }
       if (l.note) layer.note = String(l.note)
-      const shot = cleanShot(l.shot)
-      if (shot) layer.shot = shot
+      const smart = cleanSmart(l.smart)
+      if (smart) layer.smart = smart
       return layer
     })
     const keep = new Set(layers.map((l) => l.file))
@@ -417,7 +406,7 @@ export class EditorStore {
   }
 
   /** A new frame or asset from an image (data URL, copied into the project), or blank at width x height; `after` an existing one. */
-  addFrame(id, { name, image, width, height, after, kind, shot }) {
+  addFrame(id, { name, image, width, height, after, kind }) {
     kind = this.kindOf(kind)
     const p = this.p(id)
     const fid = newId()
@@ -440,7 +429,7 @@ export class EditorStore {
       }
       const file = mime === 'image/png' ? 'bg.png' : 'bg.jpg'
       fs.writeFileSync(path.join(folder, file), buf)
-      layers = [{ id: 'bg', name: 'Background', visible: true, opacity: 1, matrix, file, ...(cleanShot(shot) ? { shot: cleanShot(shot) } : {}) }]
+      layers = [{ id: 'bg', name: 'Background', visible: true, opacity: 1, matrix, file }]
     }
     const list = p.ids(kind)
     const now = Date.now()
@@ -526,60 +515,30 @@ export class EditorStore {
 
   // --- assets: the same documents as frames, in assets/; these keep the asset routes working ------------
   assets(id) { return this.docList(this.p(id), 'assets') }
-  addAsset(id, { name, image, shot }) { this.addFrame(id, { name: name || 'Asset', image, kind: 'assets', shot }); return this.assets(id) }
+  addAsset(id, { name, image }) { this.addFrame(id, { name: name || 'Asset', image, kind: 'assets' }); return this.assets(id) }
   /** A 3D model as an asset: the GLB (data URL or base64) and a picture of it (PNG data URL) for its tile. */
   addModelAsset(id, { name, glb, image }) {
     const buf = Buffer.from(String(glb).replace(/^data:[^,]*,/, ''), 'base64')
     if (buf.length < 12 || buf.toString('latin1', 0, 4) !== 'glTF') throw new Error('Not a GLB (binary glTF) file')
     const f = this.addFrame(id, { name: name || '3D model', image, kind: 'assets' })
     fs.writeFileSync(this.p(id).path('assets', f.id, MODEL_FILE), buf)
-    return this.assets(id)
-  }
-  /** A set plan as an asset: the plan (JSON) and a picture of it from above (PNG data URL) for its tile. */
-  addPlanAsset(id, { name, plan, image }) {
-    const json = JSON.stringify(plan)
-    if (!plan || !Array.isArray(plan.rooms) || json.length > 2e6) throw new Error('Not a set plan')
-    const f = this.addFrame(id, { name: name || 'Set plan', image, kind: 'assets' })
-    fs.writeFileSync(this.p(id).path('assets', f.id, PLAN_FILE), json)
     return { id: f.id, assets: this.assets(id) }
   }
-  /** The plan changed: its file, and its picture (the asset's one layer, which keeps its size). */
-  savePlan(id, fid, { plan, image }) {
-    const p = this.p(id)
-    fid = safeName(fid)
-    const f = p.doc('assets', fid)
-    if (!f || !fs.existsSync(p.path('assets', fid, PLAN_FILE))) throw new Error('No such set plan')
-    const json = JSON.stringify(plan)
-    if (!plan || !Array.isArray(plan.rooms) || json.length > 2e6) throw new Error('Not a set plan')
-    fs.writeFileSync(p.path('assets', fid, PLAN_FILE), json)
-    const file = f.layers[0]?.file
-    if (image && file) fs.writeFileSync(p.path('assets', fid, file), decodeDataUrl(image).buf)
-    fs.rmSync(p.path('assets', fid, 'thumb.jpg'), { force: true })
-    p.writeDoc('assets', { ...f, updated: Date.now() })
-    return this.assets(id)
-  }
-  /** A 3D set as an asset: the set (JSON) and a picture of it (PNG data URL) for its tile. */
-  addSetAsset(id, { name, set, image }) {
-    const json = JSON.stringify(set)
-    if (!set || !Array.isArray(set.objects) || json.length > 8e6) throw new Error('Not a 3D set')
-    const f = this.addFrame(id, { name: name || '3D set', image, kind: 'assets' })
-    fs.writeFileSync(this.p(id).path('assets', f.id, SET_FILE), json)
-    return { id: f.id, assets: this.assets(id) }
-  }
-  /** The set changed: its file, and (if given) its picture (the asset's one layer, which keeps its size). */
-  saveSet(id, fid, { set, image }) {
-    const p = this.p(id)
-    fid = safeName(fid)
-    const f = p.doc('assets', fid)
-    if (!f || !fs.existsSync(p.path('assets', fid, SET_FILE))) throw new Error('No such 3D set')
-    const json = JSON.stringify(set)
-    if (!set || !Array.isArray(set.objects) || json.length > 8e6) throw new Error('Not a 3D set')
-    fs.writeFileSync(p.path('assets', fid, SET_FILE), json)
-    const file = f.layers[0]?.file
-    if (image && file) fs.writeFileSync(p.path('assets', fid, file), decodeDataUrl(image).buf)
-    fs.rmSync(p.path('assets', fid, 'thumb.jpg'), { force: true })
-    p.writeDoc('assets', { ...f, updated: Date.now() })
-    return this.assets(id)
+  /** A Blender file (base64) as a GLB (base64), by the Blender installed on this computer, run in the background. */
+  async blendToGlb({ data }) {
+    const exe = findBlender()
+    if (!exe) throw new Error('Blender was not found on this computer (set STORYBOARD_BLENDER to its program file)')
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sba-blend-'))
+    try {
+      const src = path.join(dir, 'in.blend'), out = path.join(dir, 'out.glb')
+      fs.writeFileSync(src, Buffer.from(String(data).replace(/^data:[^,]*,/, ''), 'base64'))
+      const win = exe.endsWith('.exe') && process.platform !== 'win32' // a Windows Blender run from WSL: Windows paths
+      const native = (p) => (win ? execFileSync('wslpath', ['-w', p]).toString().trim() : p)
+      const expr = `import bpy; bpy.ops.export_scene.gltf(filepath=${JSON.stringify(native(out))}, export_format='GLB', export_apply=True, export_lights=True, export_cameras=False)`
+      await run(exe, ['-b', native(src), '--python-expr', expr], dir)
+      if (!fs.existsSync(out)) throw new Error('Blender did not write a GLB')
+      return { glb: fs.readFileSync(out).toString('base64') }
+    } finally { fs.rmSync(dir, { recursive: true, force: true }) }
   }
   deleteAsset(id, fid) { this.deleteFrame(id, fid, 'assets'); return this.assets(id) }
   renameAsset(id, fid, name) { this.renameFrame(id, fid, name, 'assets'); return this.assets(id) }
@@ -682,10 +641,28 @@ function run(cmd, args, cwd) {
   })
 }
 
-/** A picture's 3D camera (see ShotMeta in src/editor/Model3D.tsx): kept with a layer or an asset as given, if it is
- *  small and names its source asset. */
-function cleanShot(shot) {
-  if (!shot || typeof shot !== 'object' || typeof shot.asset !== 'string') return null
-  const json = JSON.stringify(shot)
-  return json.length < 4000 ? JSON.parse(json) : null
+/** A smart layer's source (see SmartMeta in src/editor/api.ts): the asset it was made from and how (a 3D camera and
+ *  the scene's edits, or a picture's four corners), kept as given if it names its asset and is not huge. */
+function cleanSmart(smart) {
+  if (!smart || typeof smart !== 'object' || typeof smart.asset !== 'string' || !['2d', '3d'].includes(smart.kind)) return null
+  const json = JSON.stringify(smart)
+  return json.length < 400000 ? JSON.parse(json) : null
+}
+
+/** Blender's program: STORYBOARD_BLENDER, else the newest in the usual places (from WSL: the Windows install). */
+function findBlender() {
+  if (process.env.STORYBOARD_BLENDER) return process.env.STORYBOARD_BLENDER
+  const roots = process.platform === 'darwin' ? [] : process.platform === 'win32'
+    ? ['C:\Program Files\Blender Foundation'] : ['/mnt/c/Program Files/Blender Foundation']
+  if (process.platform === 'darwin' && fs.existsSync('/Applications/Blender.app/Contents/MacOS/Blender')) return '/Applications/Blender.app/Contents/MacOS/Blender'
+  for (const root of roots) {
+    if (!fs.existsSync(root)) continue
+    const vers = fs.readdirSync(root).filter((d) => /^Blender/.test(d))
+      .sort((x, y) => y.localeCompare(x, undefined, { numeric: true }))
+    for (const v of vers) {
+      const exe = path.join(root, v, 'blender.exe')
+      if (fs.existsSync(exe)) return exe
+    }
+  }
+  try { return execFileSync('which', ['blender']).toString().trim() || null } catch { return null }
 }

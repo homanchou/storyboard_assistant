@@ -5,7 +5,7 @@
  *     rotate (Shift = 15° steps). Clicking another layer's pixels selects that layer.
  *   brush / eraser / dodge / burn: paint on, erase, lighten or darken the active layer with the brush's tip
  *     (brushes.ts), inside the lasso selection if there is one. Alt+click with the brush picks a colour.
- *   lasso: freehand selection, used by Delete and by the AI actions.
+ *   lasso: freehand selection, used by Delete, copy and the adjustments.
  * Wheel = zoom at the cursor, Space+drag or middle-drag = pan.
  */
 import { useEffect, useRef, useState } from 'react'

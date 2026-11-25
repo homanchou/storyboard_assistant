@@ -6,7 +6,6 @@ import { spawn } from 'node:child_process'
 import { ProjectStore } from './project-store.mjs'
 import { EditorStore } from './editor-store.mjs'
 import { BrushStore } from './brush-store.mjs'
-import { setAi, setAiStatus, setCritic } from './set-ai.mjs'
 
 const port = Number(process.env.STORYBOARD_SERVICE_PORT || 4318)
 const appData = process.env.STORYBOARD_APP_DATA || path.join(os.homedir(), '.storyboard-assistant')
@@ -132,25 +131,7 @@ async function editorRoute(request, response, url) {
     const b = await body(request)
     return json(response, 200, editor.addModelAsset(b.slug, b))
   }
-  if (route === 'POST /api/ed/assets/plan') {
-    const b = await body(request)
-    return json(response, 200, editor.addPlanAsset(b.slug, b))
-  }
-  if (route === 'PUT /api/ed/assets/plan') {
-    const b = await body(request)
-    return json(response, 200, editor.savePlan(b.slug, b.id, b))
-  }
-  if (route === 'POST /api/ed/assets/set') {
-    const b = await body(request)
-    return json(response, 200, editor.addSetAsset(b.slug, b))
-  }
-  if (route === 'PUT /api/ed/assets/set') {
-    const b = await body(request)
-    return json(response, 200, editor.saveSet(b.slug, b.id, b))
-  }
-  if (route === 'POST /api/ed/set/ai') return json(response, 200, await setAi(await body(request)))
-  if (route === 'GET /api/ed/set/ai') return json(response, 200, await setAiStatus())
-  if (route === 'POST /api/ed/set/critic') return json(response, 200, await setCritic(await body(request)))
+  if (route === 'POST /api/ed/assets/blend') return json(response, 200, await editor.blendToGlb(await body(request)))
   if (route === 'POST /api/ed/assets/delete') {
     const b = await body(request)
     return json(response, 200, editor.deleteAsset(b.slug, b.id))

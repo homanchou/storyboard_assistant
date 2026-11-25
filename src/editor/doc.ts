@@ -2,7 +2,7 @@
  * The open frame: layers with their own pixels (a canvas) and a 2D transform (frame px = matrix * layer px),
  * like a Photoshop layer after free transform, but the transform stays editable.
  */
-import type { ShotMeta } from './Model3D'
+import type { SmartMeta } from './api'
 export type Mat = [number, number, number, number, number, number]
 export type Pt = { x: number; y: number }
 
@@ -14,8 +14,8 @@ export type Layer = {
   matrix: Mat
   canvas: HTMLCanvasElement
   dirty: boolean // pixels changed since the last save
-  note?: string // what made it (an AI prompt, a camera move)
-  shot?: ShotMeta // taken in a 3D view: where, to pick that camera up again (Simulate camera move)
+  note?: string // what made it
+  smart?: SmartMeta // made from an asset in the asset window: a click reopens it there (a 3D camera, a picture's corners)
   bounds?: Box | null // cached content bounds, in layer px
 }
 
