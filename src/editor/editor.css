@@ -802,3 +802,14 @@ input.ed-dur { width: 52px; background: var(--ed-panel-2); border-color: var(--e
 .vc-depth.off { opacity: 0.6; }
 .vc-legend { position: absolute; left: 10px; bottom: 8px; margin: 0; padding: 3px 8px; font-size: 12px; color: #ffb37a;
   background: rgba(20, 21, 24, 0.7); border-radius: 4px; pointer-events: none; }
+/* the Tones range: two handles on one black-to-white bar, and the greys it gives */
+.aw-tones { display: grid; gap: 4px; font-size: 12px; }
+.aw-tones > span { color: var(--ed-dim); }
+.aw-tones > span em { font-style: normal; float: right; font-variant-numeric: tabular-nums; }
+.aw-tones-track { position: relative; height: 16px; border-radius: 3px; background: linear-gradient(to right, #000, #fff); border: 1px solid var(--ed-line); }
+.aw-tones-track input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; background: none; pointer-events: none; -webkit-appearance: none; appearance: none; }
+.aw-tones-track input::-webkit-slider-runnable-track { background: none; height: 100%; }
+.aw-tones-track input::-webkit-slider-thumb { -webkit-appearance: none; pointer-events: auto; width: 8px; height: 20px; margin-top: -3px; border-radius: 2px; background: var(--ed-accent); border: 1px solid #fff; cursor: ew-resize; }
+.aw-tones-track input::-moz-range-thumb { pointer-events: auto; width: 8px; height: 20px; border-radius: 2px; background: var(--ed-accent); border: 1px solid #fff; cursor: ew-resize; }
+.aw-tones-steps { display: flex; gap: 2px; height: 10px; }
+.aw-tones-steps i { flex: 1; border-radius: 2px; border: 1px solid var(--ed-line); }

@@ -15,7 +15,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Box, Brush, ChevronDown, ChevronRight, Eye, EyeOff, Image as ImageIcon, Info, Lightbulb, LightbulbOff, ListTree,
   Loader2, Move3d, Plus, RotateCcw, Rotate3d, Save, Scaling, Video, X } from 'lucide-react'
 import { CameraControls, NO_MOVE, type CamMoves } from './camMoves'
-import { View3D, normStyle, type GizmoMode, type NavStyle, type SceneNode } from './view3d'
+import { View3D, normStyle, toneSteps, DEFAULT_STYLE, type GizmoMode, type NavStyle, type SceneNode } from './view3d'
 import { convex, warp } from './warp'
 import type { Asset, Corners, Smart2D, Smart3D, SmartMeta, StyleJson, V3 } from './api'
 
@@ -431,21 +431,12 @@ function Body3D(props: Props) {
             {style.board && <>
               <Range label="Edges" value={style.edges} reset={50} onChange={(n) => setStyle({ ...style, edges: n })} />
               <Range label="Fills" value={style.fills} reset={50} onChange={(n) => setStyle({ ...style, fills: n })} />
-              <div className="aw-seg" role="group" aria-label="Fill">
-                {(['solid', 'gradient'] as const).map((f) => (
-                  <button key={f} className={style.fill === f ? 'on' : ''} disabled={!style.fills} onClick={() => setStyle({ ...style, fill: f })}>{f === 'solid' ? 'Solid' : 'Gradient'}</button>
-                ))}
-              </div>
-              <div className="aw-seg" role="group" aria-label="Greys">
-                {([2, 3] as const).map((n) => (
-                  <button key={n} className={style.tones === n ? 'on' : ''} disabled={!style.fills} onClick={() => setStyle({ ...style, tones: n })}>{n} greys</button>
-                ))}
-              </div>
+              <ToneRange lo={style.toneLo} hi={style.toneHi} onChange={(toneLo, toneHi) => setStyle({ ...style, toneLo, toneHi })} />
               <Range label="Bleed" value={style.bleed} reset={50} onChange={(n) => setStyle({ ...style, bleed: n })} />
             </>}
             <Range label="Grid" value={style.grid} reset={50} onChange={(n) => setStyle({ ...style, grid: n })} />
             <label className="m3-check"><input type="checkbox" checked={style.gridThrough} disabled={!style.grid} onChange={(e) => setStyle({ ...style, gridThrough: e.target.checked })} /> Grid shows through walls</label>
-            <p className="ed-hint">The middle of each slider is the usual board look; double-click a slider to go back to it. Fills paint each object in one light grey by its distance from the camera: the floor and far walls lightest, nearer things a step or two darker (mid greys stay free for the characters). Gradient: a little lighter toward the lights. Bleed lets the fills slip past the lines like marker. The grid lies on the floor; through walls, it is faintly drawn over what stands on it too. All of it goes in the shot.</p>
+            <p className="ed-hint">The middle of each slider is the usual board look; double-click a slider to go back to it. Fills paint each object in one grey by its distance from the camera: the floor and far walls lightest, nearer things darker. Tones sets the darkest and lightest grey the fills may use (keep it light: mid greys are for the characters); there are as many greys as that spread can tell apart. Objects over half a metre across are a little lighter toward the lights; smaller ones are flat. Bleed lets the fills slip past the lines like marker. The grid lies on the floor; through walls, it is faintly drawn over what stands on it too. All of it goes in the shot.</p>
           </>}
         </div>
       </aside>
@@ -526,6 +517,25 @@ function Outliner({ nodes, view, selected }: { nodes: SceneNode[]; view: View3D 
       {q && !shown.length && <li className="ed-hint">Nothing called “{find}”</li>}
     </ul>
     </>
+  )
+}
+
+/** The fills' tone range: two handles on a black-to-white bar, and the greys that range gives (as many as can be told
+ *  apart). Double-click goes back to the usual light range. */
+function ToneRange({ lo, hi, onChange }: { lo: number; hi: number; onChange: (lo: number, hi: number) => void }) {
+  const steps = toneSteps(lo, hi)
+  const reset = () => onChange(DEFAULT_STYLE.toneLo, DEFAULT_STYLE.toneHi)
+  return (
+    <div className="aw-tones" onDoubleClick={reset}>
+      <span>Tones <em>{lo}–{hi} · {steps.length} {steps.length === 1 ? 'grey' : 'greys'}</em></span>
+      <div className="aw-tones-track">
+        <input type="range" min={0} max={100} value={lo} aria-label="Darkest fill grey" onChange={(e) => onChange(Math.min(+e.target.value, hi), hi)} />
+        <input type="range" min={0} max={100} value={hi} aria-label="Lightest fill grey" onChange={(e) => onChange(lo, Math.max(+e.target.value, lo))} />
+      </div>
+      <div className="aw-tones-steps">
+        {steps.map((g, i) => <i key={i} style={{ background: `rgb(${Math.round(g * 255)} ${Math.round(g * 255)} ${Math.round(g * 255)})` }} />)}
+      </div>
+    </div>
   )
 }
 

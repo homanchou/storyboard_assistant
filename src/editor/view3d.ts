@@ -25,19 +25,25 @@ export type NavStyle = 'maya' | 'blender'
 export type GizmoMode = 'translate' | 'rotate' | 'scale'
 // The sliders' middle (50) is the usual board look: faint light edges, low-contrast fills, a faint grid. Below it the
 // effect fades to nothing, above it goes up to full strength.
-export const DEFAULT_STYLE: StyleJson = { board: true, edges: 50, grid: 50, fills: 50, fill: 'solid', exposure: 0, gridThrough: false,
-  tones: 3, bleed: 50 }
+// The fills' greys default to a light spread, since the mid greys are kept for the characters drawn over it.
+export const DEFAULT_STYLE: StyleJson = { board: true, edges: 50, grid: 50, fills: 50, exposure: 0, gridThrough: false,
+  toneLo: 78, toneHi: 92, bleed: 50 }
 const BASELINE = { edges: 10, grid: 18, fills: 88, bleed: 40 }
-// The background's few greys, nearest first: all light, since the mid greys are kept for the characters drawn over it
-const TONES = { 2: [0.8, 0.91], 3: [0.78, 0.85, 0.92] } as const
+const TONE_STEP = 6 // (greys this far apart, in %, read as different tones on a board)
+const GRADIENT_SIZE = 0.5 // m: objects bigger than this across get a gradient, smaller ones a flat fill
+/** The greys a fill may use, nearest the camera (darkest) first: as many as the spread can tell apart. */
+export function toneSteps(lo: number, hi: number): number[] {
+  const n = Math.max(1, Math.min(8, Math.round((hi - lo) / TONE_STEP) + 1))
+  return Array.from({ length: n }, (_, i) => (n === 1 ? (lo + hi) / 2 : lo + ((hi - lo) * i) / (n - 1)) / 100)
+}
 const strength = (slider: number, base: number) =>
   slider <= 50 ? (slider / 50) * base : base + ((slider - 50) / 50) * (100 - base)
 /** A layer's stored look, with defaults (and the first version's names: sketch, lines). */
 export function normStyle(s?: Partial<StyleJson> & { sketch?: boolean; lines?: number }): StyleJson {
   const d = DEFAULT_STYLE
   return { board: s?.board ?? s?.sketch ?? d.board, edges: s?.edges ?? s?.lines ?? d.edges, grid: s?.grid ?? d.grid,
-    fills: s?.fills ?? d.fills, fill: s?.fill === 'gradient' ? 'gradient' : 'solid', exposure: s?.exposure ?? d.exposure,
-    gridThrough: s?.gridThrough ?? d.gridThrough, tones: s?.tones === 2 ? 2 : 3, bleed: s?.bleed ?? d.bleed }
+    fills: s?.fills ?? d.fills, exposure: s?.exposure ?? d.exposure, gridThrough: s?.gridThrough ?? d.gridThrough,
+    toneLo: s?.toneLo ?? d.toneLo, toneHi: s?.toneHi ?? d.toneHi, bleed: s?.bleed ?? d.bleed }
 }
 export const STUDIO_LIGHTS = [
   { key: 'studio-sky', name: 'Studio: sky light' },
@@ -348,7 +354,7 @@ export class View3D {
     let top = scene
     while (top.children.length === 1 && top.children[0].children.length && !(top.children[0] as THREE.Mesh).isMesh) top = top.children[0]
     this.segments = top.children.map((node, i) => {
-      const tone = TONES[3][2]
+      const tone = DEFAULT_STYLE.toneHi / 100
       const mat = new THREE.ShaderMaterial({ vertexShader: FILL_VERT, fragmentShader: FILL_FRAG, side: THREE.DoubleSide,
         uniforms: { tone: { value: tone }, grad: { value: 0 }, id: { value: ((i % 250) + 1) / 255 }, ...this.fillLights } })
       node.traverse((o) => { o.userData.segment = i })
@@ -414,16 +420,14 @@ export class View3D {
     this.queued = requestAnimationFrame(() => { this.queued = 0; this.render() })
   }
 
-  /** The fill pass: each object drawn in its tone (for a gradient, lighter toward the lights that are on), its id in green. */
+  /** The fill pass: each object drawn in its tone (big ones graded: lighter toward the lights that are on), its id in green. */
   private fills(target: THREE.WebGLRenderTarget, cam: THREE.PerspectiveCamera) {
     const r = this.renderer
     r.setRenderTarget(target)
     r.setClearColor(0x000000, 0)
     r.clear()
     if (!this.root || !this.style.board) return
-    const grad = this.style.fill === 'gradient'
-    for (const s of this.segments) s.mat.uniforms.grad.value = grad ? 1 : 0
-    if (grad) this.gatherFillLights(cam)
+    this.gatherFillLights(cam)
     this.setTones(cam)
     const swapped: [THREE.Mesh, THREE.Material | THREE.Material[]][] = []
     this.root.traverse((o) => {
@@ -440,16 +444,20 @@ export class View3D {
   }
 
   /** Each object's fill grey, from how far it is from the camera: the floor and the farthest things (the walls) the
-   *  lightest, things nearer the camera a step or two darker; only the style's 2 or 3 light greys. The steps split the
-   *  range of distances of what is in the shot (from its middle, so a stray far or near piece doesn't stretch them). */
+   *  lightest, things nearer the camera a step or more darker, within the style's tone range. The steps split the
+   *  range of distances of what is in the shot (from its middle, so a stray far or near piece doesn't stretch them).
+   *  Objects bigger than GRADIENT_SIZE across are graded by the lights; smaller ones stay flat. */
   private setTones(cam: THREE.PerspectiveCamera) {
-    const greys = TONES[this.style.tones], at = cam.getWorldPosition(new THREE.Vector3())
+    const greys = toneSteps(Math.min(this.style.toneLo, this.style.toneHi), Math.max(this.style.toneLo, this.style.toneHi))
+    const at = cam.getWorldPosition(new THREE.Vector3()), size = new THREE.Vector3()
     cam.updateMatrixWorld()
     const frustum = new THREE.Frustum().setFromProjectionMatrix(new THREE.Matrix4().multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse))
     const box = new THREE.Box3(), c = new THREE.Vector3(), seen: { s: (typeof this.segments)[number]; d: number }[] = []
     const floorTop = this.groundHi + Math.max(0.02, this.gridStep * 0.05)
     for (const s of this.segments) {
       box.setFromObject(s.node)
+      box.getSize(size)
+      s.mat.uniforms.grad.value = !box.isEmpty() && Math.max(size.x, size.y, size.z) > GRADIENT_SIZE ? 1 : 0
       if (box.isEmpty() || box.max.y <= floorTop) { this.setTone(s, greys[greys.length - 1]); continue } // the floor
       const d = Math.log(Math.max(1e-3, box.getCenter(c).distanceTo(at)))
       if (frustum.intersectsBox(box)) seen.push({ s, d })
