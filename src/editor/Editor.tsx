@@ -9,12 +9,13 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Box, Brush as BrushIcon, ChevronDown as Caret, Copy, Eraser, Eye, EyeOff, FilePlus2, Film, FolderOpen, ImagePlus, Lasso, LogOut, MousePointer2,
   Info, Plus, RectangleHorizontal, Redo2, RotateCcw, SunMedium, Trash2, Undo2, Wand2, X, ArrowLeftRight, ChevronUp, ChevronDown, Loader2,
-  Image as ImageIcon, CircleDot, Circle } from 'lucide-react'
+  Image as ImageIcon, CircleDot, Circle, Video } from 'lucide-react'
 import AdjustPanel, { ADJUSTMENTS, type AdjKind, type Preview, type Target } from './Adjust'
 import { api, readFileAsDataUrl, type Asset, type DocKind, type FrameInfo, type FrameJson, type FrameText, type Project, type SmartMeta } from './api'
 import ShotNotes from './ShotNotes'
 import { FrameShapeDialog, ratioText, refit, type Shape } from './FrameShape'
 import AssetWindow, { type WindowOpen } from './AssetWindow'
+import VirtualCamera, { type VcamResult } from './VirtualCamera'
 import { gltfToGlb, modelTile } from './view3d'
 import ProjectPicker from './ProjectPicker'
 import ExportDialog, { fmtTime, runtime } from './ExportDialog'
@@ -77,6 +78,7 @@ export default function Editor() {
   const [shaping, setShaping] = useState(false) // Project > Frame shape…
   // the asset window (over the storyboard, which stays usable): a project asset to place in the open frame
   const [win, setWin] = useState<WindowOpen | null>(null)
+  const [vcam, setVcam] = useState<{ docId: string; layerId: string } | null>(null) // Image > Virtual Camera…
   const [winFocus, setWinFocus] = useState(false) // the pointer went down in it last: its keys, not the storyboard's
   const closeWin = useCallback(() => { setWin(null); setWinFocus(false) }, [])
   const [pasteTo, setPasteTo] = useState<PasteTo>('layers')
@@ -144,7 +146,7 @@ export default function Editor() {
             canvas = newCanvas(img.naturalWidth, img.naturalHeight)
             ctx2d(canvas).drawImage(img, 0, 0)
           } else canvas = newCanvas(f.width, f.height)
-          return { id: l.id, name: l.name, visible: l.visible, opacity: l.opacity, matrix: l.matrix ?? [...IDENTITY], canvas, dirty: false, note: l.note, smart: l.smart }
+          return { id: l.id, name: l.name, visible: l.visible, opacity: l.opacity, matrix: l.matrix ?? [...IDENTITY], canvas, dirty: false, note: l.note, smart: l.smart, depth: l.depth }
         }))
         if (!layers.length) layers.push({ ...newLayer('Background', f.width, f.height, '#ffffff'), id: 'bg' })
         // an asset is one plain image: one made with several layers (or a moved one) is flattened, and saved so when opened
@@ -255,7 +257,7 @@ export default function Editor() {
     const body: FrameJson = {
       id: d.id, name: d.name, width: d.width, height: d.height, activeLayer: d.activeId,
       layers: d.layers.map((l) => ({ id: l.id, name: l.name, visible: l.visible, opacity: l.opacity, matrix: l.matrix,
-        note: l.note, smart: l.smart, image: l.dirty ? l.canvas.toDataURL('image/png') : undefined })),
+        note: l.note, smart: l.smart, depth: l.depth, image: l.dirty ? l.canvas.toDataURL('image/png') : undefined })),
     }
     sent.forEach((l) => (l.dirty = false))
     const thumb = composite(d, { background: '#ffffff', scale: Math.min(1, 320 / d.width) }).toDataURL('image/jpeg', 0.85)
@@ -561,7 +563,52 @@ export default function Editor() {
     const on = !d || !layer ? 'nothing (pick a layer)' : d.kind === 'assets' ? `asset “${short(d.name, 22)}”` : `layer “${short(layer.name, 22)}”`
     setMenu({ x: r.left, y: r.bottom + 4, title: adjust ? 'Apply or cancel the open adjustment first' : `Adjust ${on}`, items: [...ADJUSTMENTS.map((a) => ({
       label: a.label, icon: <SunMedium size={14} />, disabled: !layer || !!adjust, run: () => startAdjust(a.kind),
-    })), { label: 'Filters… (blur, sharpen, hue, find edges…)', icon: <Wand2 size={14} />, disabled: !layer || !!adjust, run: () => setFiltering(true) }] })
+    })), { label: 'Filters… (blur, sharpen, hue, find edges…)', icon: <Wand2 size={14} />, disabled: !layer || !!adjust, run: () => setFiltering(true) },
+    { label: vcamBg(d) ? 'Virtual Camera… (move the camera, the frame follows)' : 'Virtual Camera… (needs a 3D background)', icon: <Video size={14} />,
+      disabled: !vcamBg(d) || !!adjust, run: () => { const b = vcamBg(docRef.current); if (b) setVcam({ docId: docRef.current!.id, layerId: b.id }) } }] })
+  }
+  /** The 3D background the virtual camera starts from: the frame's visible one (the top one if several show). */
+  const vcamBg = (d: FrameDoc | null | undefined) => d?.kind === 'frames' ? [...d.layers].reverse().find((l) => l.visible && l.smart?.kind === '3d') ?? null : null
+  /** The virtual camera's shot into a frame: the background's new render and camera, each layer warped to where its
+   *  card landed (hidden when it went behind the camera), with its new depth. Layers are matched by their index. */
+  const applyVcam = (d: FrameDoc, r: VcamResult) => {
+    const b = d.layers[r.bg.index]
+    if (!b) throw new Error('the frame changed')
+    Object.assign(b, { canvas: r.bg.canvas, smart: r.bg.smart, name: short(r.bg.name, 40), matrix: [...IDENTITY], dirty: true, bounds: null })
+    for (const x of r.layers) {
+      const l = d.layers[x.index]
+      if (!l) continue
+      if (x.canvas) Object.assign(l, { canvas: x.canvas, matrix: [...IDENTITY], depth: x.depth, dirty: true, bounds: null })
+      else l.visible = false
+    }
+  }
+  const vcamDone = async (r: VcamResult, where: 'here' | 'next') => {
+    const p = projectRef.current, d = docRef.current
+    if (!p || !d) return
+    const said = r.moves ? ` (${r.moves})` : ''
+    if (where === 'here') {
+      pushUndo('Virtual camera')
+      applyVcam(d, r)
+      changed()
+      return setStatus(`Moved the camera of "${short(d.name, 24)}"${said}; Ctrl+Z undoes it`)
+    }
+    await flushSave() // (the copy is made from what is saved)
+    const copy = await api.duplicateFrame(p.slug, d.id)
+    const fresh = await api.project(p.slug)
+    let t = fresh.timeline
+    if (t.includes(d.id)) {
+      t = [...t]
+      t.splice(t.indexOf(d.id) + 1, 0, copy.id)
+      await api.setTimeline(p.slug, t)
+    }
+    setProject({ ...fresh, timeline: t })
+    projectRef.current = { ...fresh, timeline: t }
+    const nd = await loadDoc(p.slug, copy.id)
+    if (nd.layers.length !== d.layers.length) throw new Error('the copy has different layers')
+    applyVcam(nd, r)
+    if (t.includes(copy.id)) pickTimeline(t.indexOf(copy.id))
+    else pickFrame(copy.id)
+    setStatus(`Saved the new camera as "${short(copy.name, 24)}", after "${short(d.name, 24)}"${said}`)
   }
   /** Every frame to a new shape: its artwork scaled to fit and centred (bars, never cropping), saved, with thumbnails. */
   const applyShape = async (s: Shape, progress: (done: number) => void) => {
@@ -577,7 +624,7 @@ export default function Editor() {
       const body: FrameJson = {
         id: d.id, name: d.name, width: d.width, height: d.height, activeLayer: d.activeId,
         layers: d.layers.map((l) => ({ id: l.id, name: l.name, visible: l.visible, opacity: l.opacity, matrix: l.matrix,
-          note: l.note, smart: l.smart, image: l.dirty ? l.canvas.toDataURL('image/png') : undefined })),
+          note: l.note, smart: l.smart, depth: l.depth, image: l.dirty ? l.canvas.toDataURL('image/png') : undefined })),
       }
       d.layers.forEach((l) => (l.dirty = false))
       const thumb = composite(d, { background: '#ffffff', scale: Math.min(1, 320 / d.width) }).toDataURL('image/jpeg', 0.85)
@@ -976,6 +1023,7 @@ export default function Editor() {
   keys.current = (e: KeyboardEvent) => {
     const t = e.target as HTMLElement
     if (win && winFocus) return // (the asset window has its own keys)
+    if (vcam) { if (e.key === 'Escape') setVcam(null); return } // (the virtual camera is modal)
     if (adjust && e.key === 'Escape') { e.preventDefault(); return cancelAdjust() }
     if (t instanceof HTMLInputElement || t instanceof HTMLTextAreaElement || t instanceof HTMLSelectElement) return
     const mod = e.ctrlKey || e.metaKey
@@ -1225,6 +1273,11 @@ export default function Editor() {
           assetImage={(id) => assetImage(id)} onAdd={addSmart} onSaveModel={saveModel} onStatus={setStatus}
           onClose={closeWin} onFocus={() => setWinFocus(true)} />
       )}
+      {vcam && doc?.id === vcam.docId && (() => {
+        const bgl = doc.layers.find((l) => l.id === vcam.layerId)
+        const a = bgl?.smart && assets.find((x) => x.id === bgl.smart!.asset)
+        return bgl && a ? <VirtualCamera doc={doc} bg={bgl} asset={a} onDone={vcamDone} onStatus={setStatus} onClose={() => setVcam(null)} /> : null
+      })()}
       {menu && <ContextMenu menu={menu} onClose={closeMenu} />}
       {about && <About onClose={() => setAbout(false)} />}
       {filtering && doc && active && <Filters doc={doc} layer={active} selection={selection} onClose={() => setFiltering(false)}

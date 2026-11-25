@@ -395,6 +395,7 @@ export class EditorStore {
       if (l.note) layer.note = String(l.note)
       const smart = cleanSmart(l.smart)
       if (smart) layer.smart = smart
+      if (Number(l.depth) > 0 && Number.isFinite(Number(l.depth))) layer.depth = Number(l.depth)
       return layer
     })
     const keep = new Set(layers.map((l) => l.file))

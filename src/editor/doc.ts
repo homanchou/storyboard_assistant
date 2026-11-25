@@ -16,6 +16,7 @@ export type Layer = {
   dirty: boolean // pixels changed since the last save
   note?: string // what made it
   smart?: SmartMeta // made from an asset in the asset window: a click reopens it there (a 3D camera, a picture's corners)
+  depth?: number // metres from the frame's camera: where the virtual camera stands it as a card (VirtualCamera.tsx)
   bounds?: Box | null // cached content bounds, in layer px
 }
 

@@ -39,6 +39,7 @@ export const STUDIO_LIGHTS = [
 export type SceneNode = { path: string; name: string; kind: 'mesh' | 'group' | 'light' | 'other'; depth: number; children: number }
 
 type Rig = { yaw: number; pitch: number; dist: number; target: THREE.Vector3 }
+const rigOf = (r: Rig): CamRig => ({ yaw: r.yaw, pitch: r.pitch, dist: r.dist, target: [r.target.x, r.target.y, r.target.z] })
 const d2r = THREE.MathUtils.degToRad
 
 /** Lens in mm (full-frame equivalent, 36 mm wide) to a vertical field of view in degrees, at an aspect. */
@@ -139,7 +140,15 @@ export class View3D {
   readonly scene = new THREE.Scene()
   readonly camera = new THREE.PerspectiveCamera(30, 1, 0.01, 1000)
   root: THREE.Group | null = null // the file's scene
-  readonly extras = new THREE.Group() // things placed beside the file's scene (later: the frame's characters as sprites)
+  readonly extras = new THREE.Group() // things placed beside the file's scene: the frame's layers as cards (vcam.ts)
+  private front = new THREE.Scene() // (holds `extras`: drawn after the styled picture, never styled or in a shot)
+  /** Scene view: the viewer has a camera of their own, and the shot's camera is drawn as an object with its frustum. */
+  sceneView = false
+  free: Rig = { yaw: 0.65, pitch: 0.5, dist: 10, target: new THREE.Vector3() }
+  frustumLength = 5 // m: how far the drawn frustum reaches
+  private shotCam = new THREE.PerspectiveCamera(30, 1, 0.05, 5)
+  private shotHelper = new THREE.CameraHelper(this.shotCam)
+  private depthOnly = new THREE.MeshBasicMaterial({ colorWrite: false, side: THREE.DoubleSide })
   private sky = new THREE.HemisphereLight(0xffffff, 0x8a8478, 1.4)
   private head = new THREE.DirectionalLight(0xffffff, 1.6)
   private groundY = 0 // the floor's height (the grid is drawn on it)
@@ -173,8 +182,12 @@ export class View3D {
     this.head.userData.lightKey = 'studio-head'
     this.head.position.set(-1, 1.5, 0.5)
     this.camera.add(this.head)
-    this.scene.add(this.sky, this.camera, this.extras)
-    this.overlay.add(this.box)
+    this.scene.add(this.sky, this.camera, this.shotCam)
+    this.front.add(this.extras)
+    this.shotHelper.setColors(new THREE.Color(0xff8a3d), new THREE.Color(0xff8a3d), new THREE.Color(0xffd23d),
+      new THREE.Color(0xffffff), new THREE.Color(0xff8a3d))
+    this.shotHelper.visible = false
+    this.overlay.add(this.box, this.shotHelper)
     this.box.visible = false
     this.gizmo = new TransformControls(this.camera, canvas)
     this.gizmo.setSpace('local')
@@ -205,6 +218,9 @@ export class View3D {
     this.rt.dispose()
     this.fillRt.dispose()
     for (const s of this.segments) s.mat.dispose()
+    disposeTree(this.extras)
+    this.shotHelper.dispose()
+    this.depthOnly.dispose()
     this.quad.geometry.dispose()
     this.quad.material.dispose()
     this.renderer.dispose()
@@ -295,7 +311,7 @@ export class View3D {
     this.onChange()
   }
 
-  rigJson(): CamRig { const r = this.rig; return { yaw: r.yaw, pitch: r.pitch, dist: r.dist, target: [r.target.x, r.target.y, r.target.z] } }
+  rigJson(): CamRig { return rigOf(this.rig) }
   setRig(r: CamRig) { this.rig = { yaw: r.yaw, pitch: r.pitch, dist: r.dist, target: new THREE.Vector3(...r.target) }; this.draw() }
   /** The shot's camera in the world: position, rotation, vertical fov at the frame's shape. */
   pose() { return cameraPose(this.rigJson(), this.moves, this.lens, this.aspect) }
@@ -403,12 +419,60 @@ export class View3D {
 
   render() {
     const b = this.border()
-    this.place(this.camera, this.size.w / this.size.h, this.size.h / b.h)
+    if (this.sceneView) {
+      // the viewer's own camera; the shot's camera is an object in the scene (its frustum drawn), and keeps the head light
+      this.place(this.shotCam, this.aspect)
+      this.shotCam.far = this.frustumLength
+      this.shotCam.updateProjectionMatrix()
+      this.shotCam.add(this.head)
+      this.shotCam.updateMatrixWorld()
+      this.shotHelper.update()
+      const p = cameraPose(rigOf(this.free), NO_MOVE, 24, this.size.w / this.size.h)
+      this.camera.position.copy(p.position)
+      this.camera.quaternion.copy(p.quaternion)
+      this.camera.fov = p.vfov
+      this.camera.aspect = this.size.w / this.size.h
+      const size = this.bounds.getSize(new THREE.Vector3()).length() || 1
+      this.camera.near = Math.max(size / 20000, 0.002, this.free.dist / 500)
+      this.camera.far = Math.max(this.camera.near * 1000, this.free.dist + size * 3)
+      this.camera.updateProjectionMatrix()
+    } else {
+      this.place(this.camera, this.size.w / this.size.h, this.size.h / b.h)
+      this.camera.add(this.head)
+    }
+    this.shotHelper.visible = this.sceneView
+    this.camera.updateMatrixWorld()
     this.styled(this.rt, this.fillRt, null, this.camera)
     const r = this.renderer
     r.autoClear = false
+    if (this.extras.children.length) {
+      // the cards: in the scene view hidden by what stands in front of them (a depth-only pass of the scene first);
+      // through the camera on top, in the frame's layer order, as the frame shows them
+      for (const m of this.cardMaterials()) m.depthTest = this.sceneView
+      if (this.sceneView) {
+        r.clearDepth()
+        this.scene.overrideMaterial = this.depthOnly
+        r.render(this.scene, this.camera)
+        this.scene.overrideMaterial = null
+      }
+      r.render(this.front, this.camera)
+    }
     r.render(this.overlay, this.camera)
     r.autoClear = true
+  }
+
+  private cardMaterials() {
+    const out: THREE.Material[] = []
+    this.extras.traverse((o) => { const m = o as THREE.Mesh; if (m.isMesh) out.push(...mats(m)) })
+    return out
+  }
+
+  /** Scene view: start the viewer's camera behind and above the shot's, looking at the shot camera and its subject. */
+  startSceneView() {
+    const r = this.rig
+    this.free = { yaw: r.yaw + 0.6, pitch: Math.min(1.2, r.pitch + 0.35), dist: Math.max(1, r.dist * 2.2), target: r.target.clone() }
+    this.sceneView = true
+    this.draw()
   }
 
   /** The shot at w × h (the frame's size), in its look (grid included), without the gizmo or the selection box. */
@@ -437,12 +501,11 @@ export class View3D {
   // --- the mouse -------------------------------------------------------------------------------------------------------
   /** Dolly by a log step (out > 0); moving in past the pivot carries it forward, so the camera can go through a room. */
   dolly(step: number) {
-    const r = this.rig
+    const r = this.navRig()
     const d = r.dist * Math.exp(step)
     const min = Math.max(0.05, this.bounds.getSize(new THREE.Vector3()).length() / 400)
     if (d < min) {
-      const p = this.pose()
-      r.target.addScaledVector(new THREE.Vector3(0, 0, -1).applyQuaternion(p.quaternion), min - d)
+      r.target.addScaledVector(new THREE.Vector3(0, 0, -1).applyQuaternion(this.camera.quaternion), min - d)
       r.dist = min
     } else r.dist = Math.min(d, 1e5)
   }
@@ -464,8 +527,11 @@ export class View3D {
   /** The gizmo is under the pointer (its own drag comes first). */
   overGizmo() { return !!this.selected && this.gizmo.axis !== null }
 
+  /** The rig the mouse drives: the shot's, or in the scene view the viewer's own. */
+  private navRig() { return this.sceneView ? this.free : this.rig }
+
   drag(mode: 'tumble' | 'pan' | 'dolly', dx: number, dy: number) {
-    const r = this.rig
+    const r = this.navRig()
     if (mode === 'tumble') {
       r.yaw -= dx * 0.008
       r.pitch = THREE.MathUtils.clamp(r.pitch + dy * 0.008, -1.55, 1.55)

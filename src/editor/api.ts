@@ -45,6 +45,7 @@ const asAssets = (xs: FrameInfo[]): Asset[] => xs.map((a) => ({ ...a, url: a.thu
 export type LayerJson = {
   id: string; name: string; visible: boolean; opacity: number; matrix: Mat
   file?: string | null; url?: string | null; image?: string; note?: string; smart?: SmartMeta
+  depth?: number // metres from the frame's camera (the virtual camera's card for the layer)
 }
 export type FrameJson = { id: string; name: string; width: number; height: number; layers: LayerJson[]; activeLayer: string | null; updated?: number }
 

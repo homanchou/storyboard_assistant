@@ -788,3 +788,17 @@ input.ed-dur { width: 52px; background: var(--ed-panel-2); border-color: var(--e
 .ed-asset-kind.k3 { background: var(--ed-accent); color: #fff; }
 .ed-layer-smart { font-size: 9px; font-weight: 700; padding: 0 4px; border-radius: 3px; background: #3b4048; color: #cfd3da; flex: none; }
 .ed-layer-smart.k3d { background: var(--ed-accent); color: #fff; }
+
+/* --- the virtual camera (VirtualCamera.tsx): a modal asset-style window over a dimmed storyboard --- */
+.vc-back { position: fixed; inset: 0; z-index: 44; background: rgba(10, 11, 13, 0.45); }
+.aw.vc { z-index: 45; }
+.vc-mode { grid-template-columns: auto auto; flex: none; }
+.vc-mode button { display: inline-flex; align-items: center; gap: 5px; padding: 4px 10px; white-space: nowrap; }
+.vc-from { font-weight: 400; margin-left: 4px; }
+.vc-depth { display: grid; grid-template-columns: 1fr 58px auto; align-items: center; gap: 4px 6px; font-size: 12px; }
+.vc-depth .vc-name { grid-column: 1 / -1; display: inline-flex; align-items: center; gap: 5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.vc-depth input[type='range'] { width: 100%; min-width: 0; }
+.vc-depth input[type='number'] { width: 58px; background: var(--ed-panel-2); border: 1px solid var(--ed-line); border-radius: 4px; padding: 1px 4px; }
+.vc-depth.off { opacity: 0.6; }
+.vc-legend { position: absolute; left: 10px; bottom: 8px; margin: 0; padding: 3px 8px; font-size: 12px; color: #ffb37a;
+  background: rgba(20, 21, 24, 0.7); border-radius: 4px; pointer-events: none; }

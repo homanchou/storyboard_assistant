@@ -36,7 +36,7 @@ const GEOM = 'storyboard.assetWindow'
 const NAV = 'storyboard.nav3d'
 const TAB = 'storyboard.tab3d'
 type Tab = 'camera' | 'objects' | 'style'
-const store = { get: (k: string) => { try { return localStorage.getItem(k) } catch { return null } }, set: (k: string, v: string) => { try { localStorage.setItem(k, v) } catch { /* private mode */ } } }
+export const store = { get: (k: string) => { try { return localStorage.getItem(k) } catch { return null } }, set: (k: string, v: string) => { try { localStorage.setItem(k, v) } catch { /* private mode */ } } }
 
 export default function AssetWindow(props: Props) {
   const { open, onClose } = props
@@ -81,16 +81,16 @@ export default function AssetWindow(props: Props) {
   )
 }
 
-const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v))
+export const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v))
 
 /** The frame border inside a view of w × h (css px), at the frame's shape, with a margin around it for context. */
-function borderIn(w: number, h: number, aspect: number) {
+export function borderIn(w: number, h: number, aspect: number) {
   const m = Math.max(16, Math.min(w, h) * 0.06)
   const bw = Math.min(w - 2 * m, (h - 2 * m) * aspect), bh = bw / aspect
   return { x: (w - bw) / 2, y: (h - bh) / 2, w: bw, h: bh }
 }
 
-function useSize(ref: React.RefObject<HTMLElement | null>) {
+export function useSize(ref: React.RefObject<HTMLElement | null>) {
   const [size, setSize] = useState({ w: 1, h: 1 })
   useLayoutEffect(() => {
     const el = ref.current!
@@ -238,7 +238,7 @@ function pointIn(poly: { x: number; y: number }[], p: { x: number; y: number }) 
 }
 
 // --- 3D ----------------------------------------------------------------------------------------------------------------
-const PRIMES = [18, 24, 35, 50, 70, 85, 100, 135]
+export const PRIMES = [18, 24, 35, 50, 70, 85, 100, 135]
 
 function Body3D(props: Props) {
   const { open, frame } = props
