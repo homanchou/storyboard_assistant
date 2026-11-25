@@ -114,9 +114,11 @@ void main() {
   float tg = (groundY - cam.y) / (abs(dir.y) > 1e-6 ? dir.y : -1e-6);
   vec3 pp = cam + dir * tg; // where this pixel's ray meets the ground plane
   float onPlane = step(0.0, tg) * step(tg, 1.0);
-  vec3 p = bg > 0.5 ? pp : ps;
+  // the lines are always those of one flat plane at the floor's height (a perspective aid, not a texture on each
+  // stone): the surface only decides where they show
+  vec3 p = pp;
   float tol = gridStep * 0.005 + viewZ(d) * 0.002;
-  float floorHere = bg > 0.5 ? onPlane : step(groundLo - tol, ps.y) * step(ps.y, groundHi + tol);
+  float floorHere = onPlane * (bg > 0.5 ? 1.0 : step(groundLo - tol, ps.y) * step(ps.y, groundHi + tol));
   float hidden = (1.0 - bg) * (1.0 - floorHere) * onPlane * step(distance(ps, cam), distance(pp, cam)); // floor behind
   float gr = (gridLine(p) * floorHere + gridLine(pp) * hidden * gridThrough * 0.55) * grid / 100.0;
   if (board < 0.5) { gl_FragColor = vec4(mix(paper, c.rgb, c.a) * (1.0 - 0.6 * gr), 1.0); return; }
