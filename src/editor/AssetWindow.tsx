@@ -6,15 +6,16 @@
  *    (Alt: about the centre); Ctrl+drag a corner to move it alone (skew, perspective); drag just outside to rotate
  *    (Shift: 15° steps). Added above the active layer.
  *  - a 3D asset: a camera driven by the mouse (Maya or Blender, a setting) or the crew's moves, the lens, the look
- *    (Board style), and light editing: the object list, lights on and off, pick, hide, move / turn / scale, opacity.
+ *    (board style), and light editing: the object list with its lights, pick, hide, move / turn / scale, opacity.
+ *    The panel has three tabs: Camera, Objects, Board style.
  *    The edits are kept with the layer, or saved as a new 3D asset. Added as a background at the bottom of the frame.
  * Both are smart layers: a click on one in Layers opens it here again as it was.
  */
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { Box, ChevronDown, ChevronRight, Eye, EyeOff, Image as ImageIcon, Lightbulb, Loader2, Move3d, Plus,
-  RotateCcw, Rotate3d, Save, Scaling, X } from 'lucide-react'
+import { Box, Brush, ChevronDown, ChevronRight, Eye, EyeOff, Image as ImageIcon, Info, Lightbulb, LightbulbOff, ListTree,
+  Loader2, Move3d, Plus, RotateCcw, Rotate3d, Save, Scaling, Video, X } from 'lucide-react'
 import { CameraControls, NO_MOVE, type CamMoves } from './camMoves'
-import { View3D, DEFAULT_STYLE, type GizmoMode, type NavStyle, type SceneNode } from './view3d'
+import { View3D, normStyle, type GizmoMode, type NavStyle, type SceneNode } from './view3d'
 import { convex, warp } from './warp'
 import type { Asset, Corners, Smart2D, Smart3D, SmartMeta, StyleJson, V3 } from './api'
 
@@ -33,6 +34,8 @@ type Props = {
 
 const GEOM = 'storyboard.assetWindow'
 const NAV = 'storyboard.nav3d'
+const TAB = 'storyboard.tab3d'
+type Tab = 'camera' | 'objects' | 'style'
 const store = { get: (k: string) => { try { return localStorage.getItem(k) } catch { return null } }, set: (k: string, v: string) => { try { localStorage.setItem(k, v) } catch { /* private mode */ } } }
 
 export default function AssetWindow(props: Props) {
@@ -249,8 +252,9 @@ function Body3D(props: Props) {
   const [, tick] = useState(0)
   const [moves, setMoves] = useState<CamMoves>(start ? { ...NO_MOVE, ...start.moves } : { ...NO_MOVE })
   const [lens, setLens] = useState(start?.lens ?? 35)
-  const [style, setStyle] = useState<StyleJson>(start?.style ?? { ...DEFAULT_STYLE })
-  const [grid, setGrid] = useState(true)
+  const [style, setStyle] = useState<StyleJson>(() => normStyle(start?.style))
+  const [tab, setTab] = useState<Tab>(() => (store.get(TAB) as Tab) || 'camera')
+  useEffect(() => { store.set(TAB, tab) }, [tab])
   const [nav, setNav] = useState<NavStyle>(() => (store.get(NAV) as NavStyle) || 'maya')
   useEffect(() => { store.set(NAV, nav) }, [nav])
   const [gizmo, setGizmo] = useState<GizmoMode>('translate')
@@ -290,9 +294,9 @@ function Body3D(props: Props) {
   useEffect(() => {
     const x = v.current
     if (!x) return
-    x.moves = moves; x.lens = lens; x.style = style; x.showGrid = grid
+    x.moves = moves; x.lens = lens; x.style = style
     x.draw()
-  }, [moves, lens, style, grid])
+  }, [moves, lens, style])
 
   // the mouse
   const down = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -317,7 +321,11 @@ function Body3D(props: Props) {
     const up = () => {
       window.removeEventListener('pointermove', move)
       window.removeEventListener('pointerup', up)
-      if (mode === 'pick' && !moved) x.select(x.pick(x0 - r.left, y0 - r.top))
+      if (mode === 'pick' && !moved) {
+        const o = x.pick(x0 - r.left, y0 - r.top)
+        x.select(o)
+        if (o) setTab('objects')
+      }
       tick((n) => n + 1)
     }
     window.addEventListener('pointermove', move)
@@ -372,52 +380,66 @@ function Body3D(props: Props) {
   return (
     <div className="aw-body">
       <aside className="aw-side ed-options">
-        <h4>Camera</h4>
-        <label className="aw-row">Mouse
-          <select value={nav} onChange={(e) => setNav(e.target.value as NavStyle)} title="How the mouse moves the camera">
-            <option value="maya">Maya</option><option value="blender">Blender</option>
-          </select>
-        </label>
-        <p className="ed-hint">{nav === 'maya'
-          ? 'Left-drag tumble (Alt optional) · middle-drag pan · right-drag or wheel dolly · click picks · W E R move / rotate / scale · F frames'
-          : 'Middle-drag orbit · Shift+middle pan · Ctrl+middle or wheel zoom · Alt+left orbits too · click picks · G R S move / rotate / scale · . frames'}</p>
-        <CameraControls moves={moves} scene={{ depth: x?.rig.dist ?? 5, mm: lens }} onMoves={setMoves} />
-        <div className="m3-lens-wrap">
-          <label className="m3-lens">Lens <input type="range" min={14} max={135} value={lens} onChange={(e) => setLens(Number(e.target.value))} /> <b>{Math.round(lens * moves.zoom)} mm</b></label>
-          <div className="m3-primes">{PRIMES.map((mm) => <button key={mm} className={lens === mm ? 'on' : ''} onClick={() => setLens(mm)}>{mm}</button>)}</div>
-        </div>
-        <button className="ed-btn" onClick={() => x?.home()} disabled={state !== 'ready'}><RotateCcw size={14} /> Frame everything (Home)</button>
-
-        <h4>Look</h4>
-        <label className="m3-check"><input type="checkbox" checked={style.sketch} onChange={(e) => setStyle({ ...style, sketch: e.target.checked })} /> Board style (grey tones, drawn edges)</label>
-        {style.sketch && <>
-          <Range label="Lines" value={style.lines} onChange={(n) => setStyle({ ...style, lines: n })} />
-          <Range label="Lighter" value={style.tone} onChange={(n) => setStyle({ ...style, tone: n })} />
-        </>}
-        <label className="m3-check"><input type="checkbox" checked={grid} onChange={(e) => setGrid(e.target.checked)} /> Ground grid (never in the shot)</label>
-
-        <h4>Lights</h4>
-        {x?.lights().map((l) => (
-          <label key={l.key} className="m3-check"><input type="checkbox" checked={l.on} onChange={(e) => x.setLight(l.key, e.target.checked)} /> <Lightbulb size={12} /> {l.name}</label>
-        ))}
-
-        <h4>Objects {edited ? <em className="aw-edited">{edited} edited</em> : null}</h4>
-        {sel && (
-          <div className="aw-sel">
-            <b>{sel.name || 'Object'}</b>
-            <div className="aw-gizmo">
-              {([['translate', <Move3d size={14} key="m" />, 'Move'], ['rotate', <Rotate3d size={14} key="r" />, 'Rotate'], ['scale', <Scaling size={14} key="s" />, 'Scale']] as const).map(([m, icon, label]) => (
-                <button key={m} className={`ed-btn ${gizmo === m ? 'on' : ''}`} onClick={() => { setGizmo(m); x!.setGizmo(m) }}>{icon} {label}</button>
-              ))}
+        <nav className="aw-tabs" role="tablist">
+          {([['camera', <Video size={14} key="c" />, 'Camera'], ['objects', <ListTree size={14} key="o" />, 'Objects'], ['style', <Brush size={14} key="s" />, 'Board style']] as const).map(([t, icon, label]) => (
+            <button key={t} role="tab" aria-selected={tab === t} className={tab === t ? 'on' : ''} onClick={() => setTab(t)}>{icon} {label}
+              {t === 'objects' && edited ? <em className="aw-edited">{edited}</em> : null}</button>
+          ))}
+        </nav>
+        <div className="aw-pane">
+          {tab === 'camera' && <>
+            <label className="aw-row">Mouse
+              <span className="aw-row">
+                <select value={nav} onChange={(e) => setNav(e.target.value as NavStyle)} title="How the mouse moves the camera">
+                  <option value="maya">Maya</option><option value="blender">Blender</option>
+                </select>
+                <span className="aw-info" title={nav === 'maya'
+                  ? 'Left-drag tumble (Alt optional) · middle-drag pan · right-drag or wheel dolly · click picks · W E R move / rotate / scale · F frames the selection · Home frames everything'
+                  : 'Middle-drag orbit · Shift+middle pan · Ctrl+middle or wheel zoom · Alt+left orbits too · click picks · G R S move / rotate / scale · . frames the selection · Home frames everything'}><Info size={14} /></span>
+              </span>
+            </label>
+            <CameraControls moves={moves} scene={{ depth: x?.rig.dist ?? 5, mm: lens }} onMoves={setMoves} />
+            <div className="m3-lens-wrap">
+              <label className="m3-lens">Lens <input type="range" min={14} max={135} value={lens} onChange={(e) => setLens(Number(e.target.value))} /> <b>{Math.round(lens * moves.zoom)} mm</b></label>
+              <div className="m3-primes">{PRIMES.map((mm) => <button key={mm} className={lens === mm ? 'on' : ''} onClick={() => setLens(mm)}>{mm}</button>)}</div>
             </div>
-            <Range label="Opacity" min={0} max={100} reset={100} value={Math.round((sel.userData.opacity ?? 1) * 100)} onChange={(n) => x!.setOpacity(sel, n / 100)} />
-            <button className="ed-btn" onClick={() => { x!.setHidden(sel, true); x!.select(null) }}><EyeOff size={14} /> Hide (H)</button>
-          </div>
-        )}
-        <Outliner nodes={nodes} view={x} selected={selPath} />
-        <button className="ed-btn" onClick={saveAsset} disabled={state !== 'ready' || saving}>
-          {saving ? <Loader2 size={14} className="ed-spin" /> : <Save size={14} />} Save as a new 3D asset…</button>
-        <p className="ed-hint">Edits are kept with the layer when you add the shot. Saving makes a new 3D asset with them; this one stays as it is.</p>
+            <button className="ed-btn" onClick={() => x?.home()} disabled={state !== 'ready'}><RotateCcw size={14} /> Frame everything (Home)</button>
+          </>}
+
+          {tab === 'objects' && <>
+            <Outliner nodes={nodes} view={x} selected={selPath} />
+            {sel ? (
+              <div className="aw-sel">
+                <b>{sel.name || 'Object'}</b>
+                <div className="aw-gizmo">
+                  {([['translate', <Move3d size={14} key="m" />, 'Move'], ['rotate', <Rotate3d size={14} key="r" />, 'Rotate'], ['scale', <Scaling size={14} key="s" />, 'Scale']] as const).map(([m, icon, label]) => (
+                    <button key={m} className={`ed-btn ${gizmo === m ? 'on' : ''}`} onClick={() => { setGizmo(m); x!.setGizmo(m) }}>{icon} {label}</button>
+                  ))}
+                </div>
+                <Range label="Opacity" min={0} max={100} reset={100} value={Math.round((sel.userData.opacity ?? 1) * 100)} onChange={(n) => x!.setOpacity(sel, n / 100)} />
+                <button className="ed-btn" onClick={() => { x!.setHidden(sel, true); x!.select(null) }}><EyeOff size={14} /> Hide (H)</button>
+              </div>
+            ) : <p className="ed-hint">Click an object in the view or the list to move, turn, scale or fade it.</p>}
+            <button className="ed-btn" onClick={saveAsset} disabled={state !== 'ready' || saving}
+              title="Edits are kept with the layer when you add the shot. Saving makes a new 3D asset with them; this one stays as it is.">
+              {saving ? <Loader2 size={14} className="ed-spin" /> : <Save size={14} />} Save as a new 3D asset…</button>
+          </>}
+
+          {tab === 'style' && <>
+            <label className="m3-check"><input type="checkbox" checked={style.board} onChange={(e) => setStyle({ ...style, board: e.target.checked })} /> Board style (grey tones, drawn edges)</label>
+            {style.board && <>
+              <Range label="Edges" value={style.edges} reset={60} onChange={(n) => setStyle({ ...style, edges: n })} />
+              <Range label="Fills" value={style.fills} reset={0} onChange={(n) => setStyle({ ...style, fills: n })} />
+              <div className="aw-seg" role="group" aria-label="Fill">
+                {(['solid', 'gradient'] as const).map((f) => (
+                  <button key={f} className={style.fill === f ? 'on' : ''} disabled={!style.fills} onClick={() => setStyle({ ...style, fill: f })}>{f === 'solid' ? 'Solid' : 'Gradient'}</button>
+                ))}
+              </div>
+            </>}
+            <Range label="Grid" value={style.grid} reset={25} onChange={(n) => setStyle({ ...style, grid: n })} />
+            <p className="ed-hint">Fills paint each object in one flat tone (or graded top to bottom). The grid lies on the floor, behind walls and furniture. All of it goes in the shot.</p>
+          </>}
+        </div>
       </aside>
       <section className="aw-main" onPointerEnter={() => { over.current = true }} onPointerLeave={() => { over.current = false }}>
         <div className="aw-view" ref={view}>
@@ -438,18 +460,29 @@ function Outliner({ nodes, view, selected }: { nodes: SceneNode[]; view: View3D 
   const [open, setOpen] = useState<Set<string>>(() => new Set(nodes.filter((n) => n.depth === 0).map((n) => n.path)))
   useEffect(() => { setOpen(new Set(nodes.filter((n) => n.depth === 0).map((n) => n.path))) }, [nodes])
   if (!view) return null
-  const shown = nodes.filter((n) => { const parts = n.path.split('/'); for (let i = 1; i < parts.length; i++) if (!open.has(parts.slice(0, i).join('/'))) return false; return true })
+  // (paths start at the file's scene, which is not listed: its children are the top level)
+  const shown = nodes.filter((n) => { const parts = n.path.split('/'); for (let i = 2; i < parts.length; i++) if (!open.has(parts.slice(0, i).join('/'))) return false; return true })
+  const bulb = (on: boolean, flip: () => void) => (
+    <button className="aw-eye" onClick={(e) => { e.stopPropagation(); flip() }} title={on ? 'Turn off' : 'Turn on'}>
+      {on ? <Lightbulb size={12} /> : <LightbulbOff size={12} />}</button>
+  )
   return (
     <ul className="aw-tree">
+      {view.lights().filter((l) => l.key.startsWith('studio-')).map((l) => (
+        <li key={l.key} className="aw-studio" style={{ paddingLeft: 4 }}>
+          <span className="aw-fold" />{bulb(l.on, () => view.setLight(l.key, !l.on))}<span className="aw-kind k-light">{l.name}</span>
+        </li>
+      ))}
       {shown.slice(0, 600).map((n) => {
         const o = view.byPath(n.path)
         if (!o) return null
         return (
-          <li key={n.path} className={n.path === selected ? 'on' : ''} style={{ paddingLeft: 4 + n.depth * 12 }} onClick={() => view.select(o)}>
+          <li key={n.path} className={n.path === selected ? 'on' : ''} style={{ paddingLeft: 4 + n.depth * 12 }} onClick={() => n.kind !== 'light' && view.select(o)}>
             {n.children ? <button className="aw-fold" onClick={(e) => { e.stopPropagation(); const s = new Set(open); if (s.has(n.path)) s.delete(n.path); else s.add(n.path); setOpen(s) }}>
               {open.has(n.path) ? <ChevronDown size={12} /> : <ChevronRight size={12} />}</button> : <span className="aw-fold" />}
-            <button className="aw-eye" onClick={(e) => { e.stopPropagation(); view.setHidden(o, o.visible) }} title={o.visible ? 'Hide' : 'Show'}>
-              {o.visible ? <Eye size={12} /> : <EyeOff size={12} />}</button>
+            {n.kind === 'light' ? bulb(o.visible, () => view.setLight(o.userData.lightKey, !o.visible))
+              : <button className="aw-eye" onClick={(e) => { e.stopPropagation(); view.setHidden(o, o.visible) }} title={o.visible ? 'Hide' : 'Show'}>
+                {o.visible ? <Eye size={12} /> : <EyeOff size={12} />}</button>}
             <span className={`aw-kind k-${n.kind}`}>{n.name}</span>
           </li>
         )

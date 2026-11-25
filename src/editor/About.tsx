@@ -14,7 +14,7 @@ const AIMS: { aim: string; status: Status; note: string }[] = [
   { aim: 'Find shots in 3D sets and models', status: 'partly',
     note: 'Project assets are 2D pictures or 3D files (GLB, glTF with its .bin and textures, or .blend through the Blender on this computer). A 3D asset opens in the asset window, a window that can be moved and resized over the storyboard: the Maya or Blender mouse, the crew\'s moves (pan, tilt, dolly, truck, pedestal, arc, crane, zoom, dutch) and the lens, with the frame\'s shape shown as a border. Light editing: the object list, lights on and off, pick, hide, move, rotate, scale and opacity, kept with the layer or saved as a new 3D asset. Add to current frame makes it the frame\'s background; a click on that layer opens the camera again. Not yet: driving the frame\'s camera with the characters in parallax, or the frame\'s characters as sprites in the 3D scene.' },
   { aim: 'Make backgrounds look hand drawn', status: 'partly',
-    note: 'Board style on 3D backgrounds: grey tones and drawn edges, instant, with line and lightness settings. Still to refine: it is a first, simple version.' },
+    note: 'Board style on 3D backgrounds, instant: grey tones, drawn edges (from the picture, from depth and between objects), flat or graded fills per object, and a ground grid on the floor that walls and furniture hide. Still to refine.' },
   { aim: 'Place reference pictures in a frame', status: 'ready',
     note: 'A 2D asset opens in the asset window: four corner handles move, scale and rotate it, and Ctrl+drag a corner for skew and perspective, inside the frame\'s border. Add to current frame; a click on that layer places it again.' },
   { aim: 'Draw inbetweens', status: 'planned',

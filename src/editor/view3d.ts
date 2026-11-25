@@ -1,6 +1,7 @@
 /**
  * The 3D view of a 3D asset (a GLB): the scene at its own size (glTF is in metres), a camera the artist drives, and the
- * look a shot is taken in (as the file is, or Board style: grey tones and drawn edges, a GPU pass so it is instant).
+ * look a shot is taken in (as the file is, or board style: grey tones, drawn edges, flat fills per object and a ground
+ * grid on the floor; one GPU pass, so it is instant).
  *
  * The camera is a rig (orbit around a target: yaw, pitch, distance) with the crew's moves on top (camMoves.ts), and a
  * lens in mm. `cameraPose` turns that into a world pose; a shot keeps both, so later work can place the frame's camera
@@ -22,7 +23,13 @@ import type { CamRig, NodeEdit, SceneEdits, StyleJson, V3 } from './api'
 
 export type NavStyle = 'maya' | 'blender'
 export type GizmoMode = 'translate' | 'rotate' | 'scale'
-export const DEFAULT_STYLE: StyleJson = { sketch: true, lines: 60, tone: 30 }
+export const DEFAULT_STYLE: StyleJson = { board: true, edges: 60, grid: 25, fills: 0, fill: 'gradient' }
+/** A layer's stored look, with defaults (and the first version's names: sketch, lines). */
+export function normStyle(s?: Partial<StyleJson> & { sketch?: boolean; lines?: number }): StyleJson {
+  const d = DEFAULT_STYLE
+  return { board: s?.board ?? s?.sketch ?? d.board, edges: s?.edges ?? s?.lines ?? d.edges, grid: s?.grid ?? d.grid,
+    fills: s?.fills ?? d.fills, fill: s?.fill === 'solid' ? 'solid' : 'gradient' }
+}
 export const STUDIO_LIGHTS = [
   { key: 'studio-sky', name: 'Studio: sky light' },
   { key: 'studio-head', name: 'Studio: light at the camera' },
@@ -53,18 +60,41 @@ export function cameraPose(r: CamRig, m: CamMoves, lens: number, aspect: number)
   return { position, quaternion, vfov: vfovFor(lens * m.zoom, aspect) }
 }
 
-// --- the Board style pass: grey tones, edges from the picture and from depth, far things fade to paper -------------------
+// --- the board style pass -------------------------------------------------------------------------------------------------
+// Grey tones; edges from the picture, from depth and between objects (the fill pass's object ids); flat fills per object
+// (solid or a top-to-bottom gradient, from the fill pass); far things fade to paper; and a ground grid, drawn only where
+// the floor is (a surface facing up at the ground's height) and on the paper beyond it, so walls and furniture hide it.
 const STYLE_VERT = `varying vec2 vUv; void main() { vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }`
 const STYLE_FRAG = `
-uniform sampler2D tColor; uniform sampler2D tDepth; uniform vec2 texel; uniform float near; uniform float far;
-uniform float sketch; uniform float lines; uniform float tone; uniform float focus; uniform vec3 paper;
+uniform sampler2D tColor; uniform sampler2D tDepth; uniform sampler2D tFill; uniform vec2 texel; uniform float near; uniform float far;
+uniform float board; uniform float edges; uniform float fills; uniform float grid; uniform float gridStep; uniform float groundY;
+uniform float focus; uniform vec3 paper; uniform mat4 projInv; uniform mat4 camWorld;
 varying vec2 vUv;
 float lum(vec2 uv) { vec4 c = texture2D(tColor, uv); return mix(1.0, dot(c.rgb, vec3(0.299, 0.587, 0.114)), c.a); }
-float viewZ(vec2 uv) { float d = texture2D(tDepth, uv).x; float z = d * 2.0 - 1.0; return 2.0 * near * far / (far + near - z * (far - near)); }
-float ldep(vec2 uv) { return log(viewZ(uv)); }
+float viewZ(float d) { float z = d * 2.0 - 1.0; return 2.0 * near * far / (far + near - z * (far - near)); }
+float ldep(vec2 uv) { return log(viewZ(texture2D(tDepth, uv).x)); }
+float fid(vec2 uv) { vec4 f = texture2D(tFill, uv); return f.a > 0.5 ? f.g : -1.0; }
+vec3 worldAt(vec2 uv, float d) { vec4 v = projInv * vec4(uv * 2.0 - 1.0, d * 2.0 - 1.0, 1.0); return (camWorld * vec4(v.xyz / v.w, 1.0)).xyz; }
+float gridLine(vec3 p) {
+  vec2 c = p.xz / gridStep;
+  vec2 w = max(fwidth(c), vec2(1e-5));
+  vec2 g = abs(fract(c - 0.5) - 0.5) / w;
+  return (1.0 - smoothstep(0.4, 1.4, min(g.x, g.y))) * (1.0 - smoothstep(0.12, 0.45, max(w.x, w.y))); // (fades where cells get tiny)
+}
 void main() {
   vec4 c = texture2D(tColor, vUv);
-  if (sketch < 0.5) { gl_FragColor = vec4(mix(paper, c.rgb, c.a), 1.0); return; }
+  float d = texture2D(tDepth, vUv).x;
+  float bg = step(0.9999, d);
+  // the ground grid
+  vec3 cam = camWorld[3].xyz;
+  vec3 ps = worldAt(vUv, d);
+  vec3 dir = worldAt(vUv, 1.0) - cam;
+  float tg = (groundY - cam.y) / (abs(dir.y) > 1e-6 ? dir.y : -1e-6);
+  vec3 p = bg > 0.5 ? cam + dir * tg : ps;
+  float tol = gridStep * 0.01 + viewZ(d) * 0.004; // (on the floor: at its height; a wall only touches it at its foot)
+  float floorHere = bg > 0.5 ? step(0.0, tg) * step(tg, 1.0) : step(abs(ps.y - groundY), tol);
+  float gr = gridLine(p) * floorHere * grid / 100.0;
+  if (board < 0.5) { gl_FragColor = vec4(mix(paper, c.rgb, c.a) * (1.0 - 0.6 * gr), 1.0); return; }
   vec2 t = texel;
   float tl = lum(vUv + vec2(-t.x, t.y)), tc = lum(vUv + vec2(0.0, t.y)), tr = lum(vUv + vec2(t.x, t.y));
   float ml = lum(vUv + vec2(-t.x, 0.0)), mr = lum(vUv + vec2(t.x, 0.0));
@@ -73,17 +103,22 @@ void main() {
   float e = length(vec2(gx, gy));
   float dl = ldep(vUv + vec2(-t.x, 0.0)), dr = ldep(vUv + vec2(t.x, 0.0)), du = ldep(vUv + vec2(0.0, t.y)), dd = ldep(vUv - vec2(0.0, t.y));
   float de = max(abs(dr - dl), abs(du - dd));
-  float bg = step(0.9999, texture2D(tDepth, vUv).x);
-  float k = lines / 100.0;
-  float ink = clamp(smoothstep(0.25, 0.9, e) * k + smoothstep(0.02, 0.08, de) * (0.4 + 0.6 * k), 0.0, 1.0);
-  float g = lum(vUv);
-  g = mix(g, 1.0, tone / 100.0 * 0.8); // lighter overall: a drawing's tones, not a photo's
-  float far01 = clamp((log(viewZ(vUv)) - log(focus)) / 2.5, 0.0, 1.0);
-  g = mix(g, 1.0, far01 * 0.55 * (1.0 - bg)); // depth: far things fade towards the paper
-  g = mix(g, 1.0, bg);
-  float v = g * (1.0 - 0.85 * ink);
-  gl_FragColor = vec4(mix(paper, vec3(v), 1.0 - bg * (1.0 - ink)), 1.0);
+  float ie = step(0.002, max(abs(fid(vUv + vec2(t.x, 0.0)) - fid(vUv - vec2(t.x, 0.0))), abs(fid(vUv + vec2(0.0, t.y)) - fid(vUv - vec2(0.0, t.y)))));
+  float k = edges / 100.0;
+  float ink = clamp((smoothstep(0.25, 0.9, e) * 0.8 + smoothstep(0.02, 0.08, de) + ie) * k, 0.0, 1.0);
+  vec4 f = texture2D(tFill, vUv);
+  float g = mix(lum(vUv), 1.0, 0.25); // a drawing's light tones, not a photo's
+  g = mix(g, f.r, fills / 100.0 * f.a); // flat fills per object
+  float far01 = clamp((log(viewZ(d)) - log(focus)) / 2.5, 0.0, 1.0);
+  g = mix(g, 1.0, far01 * 0.55 * (1.0 - fills / 100.0 * 0.6)); // depth: far things fade towards the paper
+  vec3 col = bg > 0.5 ? paper : vec3(g);
+  gl_FragColor = vec4(col * (1.0 - 0.85 * ink) * (1.0 - 0.6 * gr), 1.0);
 }`
+
+// the fill pass: each object (a top-level node of the file) in one tone, flat or graded top to bottom; g: its id
+const FILL_VERT = `varying float vY; void main() { vec4 w = modelMatrix * vec4(position, 1.0); vY = w.y; gl_Position = projectionMatrix * viewMatrix * w; }`
+const FILL_FRAG = `uniform float top; uniform float bottom; uniform float y0; uniform float y1; uniform float id; varying float vY;
+void main() { float k = clamp((vY - y0) / max(y1 - y0, 1e-5), 0.0, 1.0); gl_FragColor = vec4(mix(bottom, top, k), id, 0.0, 1.0); }`
 
 function makeTarget(w: number, h: number) {
   const rt = new THREE.WebGLRenderTarget(w, h, { samples: 0 })
@@ -102,7 +137,10 @@ export class View3D {
   readonly extras = new THREE.Group() // things placed beside the file's scene (later: the frame's characters as sprites)
   private sky = new THREE.HemisphereLight(0xffffff, 0x8a8478, 1.4)
   private head = new THREE.DirectionalLight(0xffffff, 1.6)
-  private grid = new THREE.GridHelper(10, 10, 0x8a8f98, 0x5c6068)
+  private groundY = 0 // the floor's height (the grid is drawn on it)
+  private gridStep = 1 // m between grid lines
+  private segments: { id: number; node: THREE.Object3D; tone: number; mat: THREE.ShaderMaterial }[] = [] // objects for fills
+  private fillRt: THREE.WebGLRenderTarget
   private box = new THREE.Box3Helper(new THREE.Box3(), 0x3da5ff)
   private gizmo: TransformControls
   private rt: THREE.WebGLRenderTarget
@@ -116,7 +154,6 @@ export class View3D {
   lens = 35
   aspect = 16 / 9 // the frame's shape (the shot)
   style: StyleJson = { ...DEFAULT_STYLE }
-  showGrid = true
   selected: THREE.Object3D | null = null
   onChange: () => void = () => {} // the camera, selection or an object changed (for the panel)
   private size = { w: 1, h: 1 }
@@ -131,7 +168,7 @@ export class View3D {
     this.head.userData.lightKey = 'studio-head'
     this.head.position.set(-1, 1.5, 0.5)
     this.camera.add(this.head)
-    this.scene.add(this.sky, this.camera, this.grid, this.extras)
+    this.scene.add(this.sky, this.camera, this.extras)
     this.overlay.add(this.box)
     this.box.visible = false
     this.gizmo = new TransformControls(this.camera, canvas)
@@ -143,11 +180,13 @@ export class View3D {
     })
     this.overlay.add(this.gizmo.getHelper())
     this.rt = makeTarget(2, 2)
+    this.fillRt = new THREE.WebGLRenderTarget(2, 2)
     this.quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), new THREE.ShaderMaterial({
       vertexShader: STYLE_VERT, fragmentShader: STYLE_FRAG, depthTest: false, depthWrite: false,
-      uniforms: { tColor: { value: null }, tDepth: { value: null }, texel: { value: new THREE.Vector2() }, near: { value: 0.1 },
-        far: { value: 100 }, sketch: { value: 1 }, lines: { value: 60 }, tone: { value: 30 }, focus: { value: 5 },
-        paper: { value: new THREE.Color(0xffffff) } },
+      uniforms: { tColor: { value: null }, tDepth: { value: null }, tFill: { value: null }, texel: { value: new THREE.Vector2() },
+        near: { value: 0.1 }, far: { value: 100 }, board: { value: 1 }, edges: { value: 60 }, fills: { value: 0 }, grid: { value: 0 },
+        gridStep: { value: 1 }, groundY: { value: 0 }, focus: { value: 5 }, paper: { value: new THREE.Color(0xffffff) },
+        projInv: { value: new THREE.Matrix4() }, camWorld: { value: new THREE.Matrix4() } },
     }))
     this.quadScene.add(this.quad)
   }
@@ -159,6 +198,8 @@ export class View3D {
     this.gizmo.dispose()
     if (this.root) disposeTree(this.root)
     this.rt.dispose()
+    this.fillRt.dispose()
+    for (const s of this.segments) s.mat.dispose()
     this.quad.geometry.dispose()
     this.quad.material.dispose()
     this.renderer.dispose()
@@ -181,14 +222,55 @@ export class View3D {
     this.bounds = new THREE.Box3().setFromObject(gltf.scene)
     if (this.bounds.isEmpty()) this.bounds.set(new THREE.Vector3(-1, 0, -1), new THREE.Vector3(1, 2, 1))
     const size = this.bounds.getSize(new THREE.Vector3()).length()
-    this.scene.remove(this.grid)
-    this.grid.dispose()
-    const step = Math.pow(10, Math.floor(Math.log10(Math.max(0.1, size / 4))))
-    const cells = Math.min(200, Math.ceil((size * 1.5) / step / 2) * 2)
-    this.grid = new THREE.GridHelper(cells * step, cells, 0x8a8f98, 0x5c6068)
-    this.grid.position.y = this.bounds.min.y
-    this.scene.add(this.grid)
+    this.gridStep = Math.pow(10, Math.floor(Math.log10(Math.max(0.1, size / 4))))
+    this.groundY = this.findGround()
+    this.makeSegments(gltf.scene)
     this.home()
+  }
+
+  /** The floor's height: looking straight down over the model, the lowest surface facing up under each spot (a floor's
+   *  top, under the ceiling and the furniture), the middle of those; the model's bottom when nothing faces up. */
+  private findGround() {
+    this.root!.updateMatrixWorld(true)
+    const b = this.bounds, ray = new THREE.Raycaster(), lows: number[] = []
+    const down = new THREE.Vector3(0, -1, 0), n = new THREE.Vector3()
+    for (let i = 0; i < 9; i++) for (let j = 0; j < 9; j++) {
+      const x = THREE.MathUtils.lerp(b.min.x, b.max.x, (i + 0.5) / 9), z = THREE.MathUtils.lerp(b.min.z, b.max.z, (j + 0.5) / 9)
+      ray.set(new THREE.Vector3(x, b.max.y + 1, z), down)
+      let low = Infinity
+      for (const h of ray.intersectObject(this.root!, true)) {
+        if (!h.face || !isShown(h.object)) continue
+        n.copy(h.face.normal).transformDirection(h.object.matrixWorld)
+        if (n.y > 0.7) low = Math.min(low, h.point.y)
+      }
+      if (low < Infinity) lows.push(low)
+    }
+    if (!lows.length) return b.min.y
+    lows.sort((p, q) => p - q)
+    return lows[Math.floor(lows.length / 2)]
+  }
+
+  /** The objects that get one fill each: the file's top-level nodes (inside its single top group, if that is all
+   *  there is). Each one's tone comes from its materials' colours, so a dark object stays darker than a light one. */
+  private makeSegments(scene: THREE.Object3D) {
+    for (const s of this.segments) s.mat.dispose()
+    let top = scene
+    while (top.children.length === 1 && top.children[0].children.length && !(top.children[0] as THREE.Mesh).isMesh) top = top.children[0]
+    const lumOf = (m: THREE.Material) => {
+      const c = (m as THREE.MeshStandardMaterial).color
+      if (!c) return 0.6
+      const l = 0.299 * c.r + 0.587 * c.g + 0.114 * c.b
+      return (m as THREE.MeshStandardMaterial).map ? Math.max(l, 0.5) * 0.9 : l
+    }
+    this.segments = top.children.map((node, i) => {
+      let sum = 0, count = 0
+      node.traverse((o) => { const m = o as THREE.Mesh; if (m.isMesh) for (const x of mats(m)) { sum += lumOf(x); count++ } })
+      const tone = 0.5 + 0.42 * Math.sqrt(count ? sum / count : 0.6) // (light, marker-like tones)
+      const mat = new THREE.ShaderMaterial({ vertexShader: FILL_VERT, fragmentShader: FILL_FRAG, side: THREE.DoubleSide,
+        uniforms: { top: { value: tone }, bottom: { value: tone }, y0: { value: 0 }, y1: { value: 1 }, id: { value: ((i % 250) + 1) / 255 } } })
+      node.traverse((o) => { o.userData.segment = i })
+      return { id: i, node, tone, mat }
+    })
   }
 
   /** A three-quarter view from slightly above with the whole file (or the picked object) in the shot. */
@@ -216,6 +298,7 @@ export class View3D {
     this.rt.setSize(Math.round(this.size.w * pr), Math.round(this.size.h * pr))
     this.rt.depthTexture!.image.width = Math.round(this.size.w * pr)
     this.rt.depthTexture!.image.height = Math.round(this.size.h * pr)
+    this.fillRt.setSize(Math.round(this.size.w * pr), Math.round(this.size.h * pr))
     this.draw()
   }
 
@@ -247,23 +330,62 @@ export class View3D {
     this.queued = requestAnimationFrame(() => { this.queued = 0; this.render() })
   }
 
-  private styled(target: THREE.WebGLRenderTarget, out: THREE.WebGLRenderTarget | null, cam: THREE.PerspectiveCamera) {
+  /** The fill pass: each object drawn in its tone (graded over its own height for a gradient), its id in green. */
+  private fills(target: THREE.WebGLRenderTarget, cam: THREE.PerspectiveCamera) {
     const r = this.renderer
+    r.setRenderTarget(target)
+    r.setClearColor(0x000000, 0)
+    r.clear()
+    if (!this.root || !this.style.board) return
+    const grad = this.style.fill === 'gradient'
+    for (const s of this.segments) {
+      const u = s.mat.uniforms
+      if (grad) {
+        const b = new THREE.Box3().setFromObject(s.node)
+        u.y0.value = b.isEmpty() ? 0 : b.min.y
+        u.y1.value = b.isEmpty() ? 1 : b.max.y
+      }
+      u.top.value = Math.min(1, s.tone + (grad ? 0.08 : 0))
+      u.bottom.value = s.tone - (grad ? 0.16 : 0)
+    }
+    const swapped: [THREE.Mesh, THREE.Material | THREE.Material[]][] = []
+    this.root.traverse((o) => {
+      const m = o as THREE.Mesh
+      if (!m.isMesh || o.userData.segment == null) return
+      swapped.push([m, m.material])
+      m.material = this.segments[o.userData.segment].mat
+    })
+    const keep = this.extras.visible
+    this.extras.visible = false
+    r.render(this.scene, cam)
+    this.extras.visible = keep
+    for (const [m, mat] of swapped) m.material = mat
+  }
+
+  private styled(target: THREE.WebGLRenderTarget, fill: THREE.WebGLRenderTarget, out: THREE.WebGLRenderTarget | null, cam: THREE.PerspectiveCamera) {
+    const r = this.renderer
+    this.fills(fill, cam)
     r.setRenderTarget(target)
     r.setClearColor(0xffffff, 0)
     r.clear()
     r.render(this.scene, cam)
-    const u = this.quad.material.uniforms
+    const u = this.quad.material.uniforms, s = this.style
     u.tColor.value = target.texture
     u.tDepth.value = target.depthTexture
+    u.tFill.value = fill.texture
     u.texel.value.set(1 / target.width, 1 / target.height)
     u.near.value = cam.near
     u.far.value = cam.far
-    u.sketch.value = this.style.sketch ? 1 : 0
-    u.lines.value = this.style.lines
-    u.tone.value = this.style.tone
+    u.board.value = s.board ? 1 : 0
+    u.edges.value = s.edges
+    u.fills.value = s.fills
+    u.grid.value = s.grid
+    u.gridStep.value = this.gridStep
+    u.groundY.value = this.groundY
+    ;(u.projInv.value as THREE.Matrix4).copy(cam.projectionMatrixInverse)
+    ;(u.camWorld.value as THREE.Matrix4).copy(cam.matrixWorld)
     u.focus.value = Math.max(cam.near * 2, this.rig.dist - this.moves.dolly)
-    ;(u.paper.value as THREE.Color).set(this.style.sketch ? 0xffffff : 0xe9ebee)
+    ;(u.paper.value as THREE.Color).set(s.board ? 0xffffff : 0xe9ebee)
     r.setRenderTarget(out)
     r.render(this.quadScene, this.quadCam)
     r.setRenderTarget(null)
@@ -272,29 +394,26 @@ export class View3D {
   render() {
     const b = this.border()
     this.place(this.camera, this.size.w / this.size.h, this.size.h / b.h)
-    this.grid.visible = this.showGrid
-    this.styled(this.rt, null, this.camera)
+    this.styled(this.rt, this.fillRt, null, this.camera)
     const r = this.renderer
     r.autoClear = false
     r.render(this.overlay, this.camera)
     r.autoClear = true
   }
 
-  /** The shot at w × h (the frame's size), without the grid, the gizmo or the selection box. */
+  /** The shot at w × h (the frame's size), in its look (grid included), without the gizmo or the selection box. */
   capture(w: number, h: number): HTMLCanvasElement {
     const cam = new THREE.PerspectiveCamera()
     this.place(cam, w / h)
     cam.add(this.head) // (the head light follows whichever camera renders)
-    const keepGrid = this.grid.visible
-    this.grid.visible = false
-    const a = makeTarget(w, h), b = new THREE.WebGLRenderTarget(w, h)
+    cam.updateMatrixWorld()
+    const a = makeTarget(w, h), f = new THREE.WebGLRenderTarget(w, h), b = new THREE.WebGLRenderTarget(w, h)
     b.texture.colorSpace = THREE.SRGBColorSpace
-    this.styled(a, b, cam)
+    this.styled(a, f, b, cam)
     const px = new Uint8Array(w * h * 4)
     this.renderer.readRenderTargetPixels(b, 0, 0, w, h, px)
-    a.dispose(); b.dispose()
+    a.dispose(); f.dispose(); b.dispose()
     this.camera.add(this.head)
-    this.grid.visible = keepGrid
     const out = document.createElement('canvas')
     out.width = w
     out.height = h
@@ -381,7 +500,7 @@ export class View3D {
         walk(c, depth + 1)
       }
     }
-    if (this.root) walk(this.root, 0)
+    if (this.root?.children[0]) walk(this.root.children[0], 0) // (the file's scene itself is not listed: its contents are)
     return out
   }
 
@@ -493,7 +612,7 @@ export async function modelTile(data: ArrayBuffer, size = 512) {
   const v = new View3D(canvas)
   try {
     v.aspect = 1
-    v.style = { ...DEFAULT_STYLE, sketch: false }
+    v.style = { ...DEFAULT_STYLE, board: false, grid: 0 }
     v.setSize(size, size)
     await v.load(data)
     return v.capture(size, size).toDataURL('image/png')

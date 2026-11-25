@@ -8,7 +8,9 @@ export type CamMovesJson = { pan: number; tilt: number; roll: number; dolly: num
 /** One object changed in the 3D window, by its path in the file's scene (child indices from the root). */
 export type NodeEdit = { hidden?: boolean; pos?: V3; quat?: [number, number, number, number]; scale?: V3; opacity?: number }
 export type SceneEdits = Record<string, NodeEdit>
-export type StyleJson = { sketch: boolean; lines: number; tone: number }
+/** A 3D background's look. board: board style (else as the file is); edges, grid, fills: 0..100; fill: how objects
+ *  are filled (one tone, or graded top to bottom). */
+export type StyleJson = { board: boolean; edges: number; grid: number; fills: number; fill: 'solid' | 'gradient' }
 export type Smart3D = { kind: '3d'; asset: string; rig: CamRig; moves: CamMovesJson; lens: number; edits: SceneEdits
   lights: Record<string, boolean>; style: StyleJson
   /** the shot's camera in the scene's world (metres): for placing the frame's characters around it later */
