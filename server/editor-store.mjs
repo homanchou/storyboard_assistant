@@ -396,6 +396,8 @@ export class EditorStore {
       const smart = cleanSmart(l.smart)
       if (smart) layer.smart = smart
       if (Number(l.depth) > 0 && Number.isFinite(Number(l.depth))) layer.depth = Number(l.depth)
+      const scene = cleanScene(l.scene)
+      if (scene) layer.scene = scene
       return layer
     })
     const keep = new Set(layers.map((l) => l.file))
@@ -648,6 +650,14 @@ function cleanSmart(smart) {
   if (!smart || typeof smart !== 'object' || typeof smart.asset !== 'string' || !['2d', '3d'].includes(smart.kind)) return null
   const json = JSON.stringify(smart)
   return json.length < 400000 ? JSON.parse(json) : null
+}
+
+/** A slice of a frame's scene layer (see SceneSlice in src/editor/api.ts). */
+function cleanScene(x) {
+  if (!x || typeof x !== 'object' || typeof x.id !== 'string') return null
+  const num = (v) => (Number.isFinite(Number(v)) ? Number(v) : 0)
+  return { id: safeName(x.id), k: Math.max(0, Math.round(num(x.k))), n: Math.max(1, Math.round(num(x.n))), near: num(x.near), far: num(x.far),
+    names: Array.isArray(x.names) ? x.names.slice(0, 6).map((n) => String(n).slice(0, 60)) : [] }
 }
 
 /** Blender's program: STORYBOARD_BLENDER, else the newest in the usual places (from WSL: the Windows install). */

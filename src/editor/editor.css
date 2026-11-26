@@ -828,3 +828,9 @@ input.ed-dur { width: 52px; background: var(--ed-panel-2); border-color: var(--e
 .aw-side { border-right-color: var(--ed-win-rim); }
 .vc-back { background: rgba(6, 7, 9, 0.62); }
 .ed-modal { background: rgba(6, 7, 9, 0.62); }
+
+/* the scene's slices in the Layers list: one tinted block with a teal edge (drawn layers between them stay plain) */
+.ed-layer.scene { background: rgba(56, 178, 172, 0.1); box-shadow: inset 3px 0 0 #38b2ac; cursor: pointer; }
+.ed-layer.scene > span:not(.ed-layer-smart) { color: #9fe3dd; }
+.ed-layer.scene.on { background: rgba(56, 178, 172, 0.24); }
+.ed-layer.scene .ed-layer-smart.k3d { border-color: #38b2ac; color: #9fe3dd; }

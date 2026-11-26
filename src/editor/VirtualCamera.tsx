@@ -14,7 +14,7 @@ import { useEffect, useRef, useState } from 'react'
 import { Box, Clapperboard, Eye, EyeOff, Loader2, RotateCcw, Video, X } from 'lucide-react'
 import * as THREE from 'three'
 import { CameraControls, NO_MOVE, type CamMoves } from './camMoves'
-import { View3D, cameraPose, normStyle, type NavStyle } from './view3d'
+import { View3D, cameraPose, normStyle, type NavStyle, type Slice } from './view3d'
 import { PRIMES, borderIn, clamp, store, useSize } from './AssetWindow'
 import { cardCorners, cardMesh, cardOf, depthFrom, disposeMesh, moveMesh, shotCorners, type Card, type Pose } from './vcam'
 import { warp } from './warp'
@@ -24,7 +24,7 @@ import type { FrameDoc, Layer } from './doc'
 /** What the camera made: the background's new shot and each card's layer in the new frame (by its index in the
  *  frame's layers; canvas null: it went behind the camera, so it is hidden). */
 export type VcamResult = {
-  bg: { index: number; canvas: HTMLCanvasElement; smart: Smart3D; name: string }
+  bg: { index: number; canvas: HTMLCanvasElement; slices: Slice[]; smart: Smart3D; name: string } // (slices: the scene's, by depth)
   layers: { index: number; canvas: HTMLCanvasElement | null; depth: number }[]
   moves: string // the move in words, for the status line
 }
@@ -100,7 +100,7 @@ export default function VirtualCamera(props: Props) {
   const [cards] = useState<{ card: Card; index: number }[]>(() => {
     const at = doc.layers.indexOf(bg)
     return doc.layers.flatMap((l, index) => {
-      if (index <= at || l.smart?.kind === '3d') return []
+      if (index <= at || l.smart?.kind === '3d' || l.scene) return []
       const card = cardOf(l)
       return card ? [{ card, index }] : []
     })
@@ -204,7 +204,7 @@ export default function VirtualCamera(props: Props) {
     setBusy(true)
     try {
       const all = addMoves(base, moves)
-      const canvas = x.capture(frame.width, frame.height)
+      const { canvas, slices } = x.captureScene(frame.width, frame.height)
       const to = x.pose()
       const p = { position: to.position, quaternion: to.quaternion, vfov: to.vfov }
       const layers = cards.map(({ card, index }) => {
@@ -216,7 +216,7 @@ export default function VirtualCamera(props: Props) {
       const next: Smart3D = { ...smart, rig: x.rigJson(), moves: all, lens,
         cam: { pos: to.position.toArray() as V3, quat: to.quaternion.toArray() as [number, number, number, number], vfov: to.vfov, aspect } }
       const said = describe(moves, lens, smart.lens)
-      await props.onDone({ bg: { index: doc.layers.indexOf(bg), canvas, smart: next, name: `${props.asset.name} · ${Math.round(lens * all.zoom)} mm` },
+      await props.onDone({ bg: { index: doc.layers.indexOf(bg), canvas, slices, smart: next, name: `${props.asset.name} · ${Math.round(lens * all.zoom)} mm` },
         layers, moves: said }, where)
       onClose()
     } catch (e) {
