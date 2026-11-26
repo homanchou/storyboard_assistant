@@ -411,7 +411,8 @@ export class EditorStore {
         } else if (oldZ.get(l.id)) layer.zfile = oldZ.get(l.id)
       }
       const stand = cleanStand(l.stand)
-      if (stand) { // a layer standing in the scene: where, and its picture as drawn (srcimage)
+      if (l.pinned) layer.pinned = true
+      if (stand) { // a layer's card in the scene's world: where, and its picture as drawn (srcimage)
         layer.stand = stand
         if (l.srcimage) {
           layer.srcfile = `${layer.id}.src.png`
@@ -673,9 +674,9 @@ function run(cmd, args, cwd) {
  *  the scene's edits, or a picture's four corners), kept as given if it names its asset and is not huge. */
 function cleanStand(s) {
   const num = (x) => Number.isFinite(Number(x))
-  if (!s || !Array.isArray(s.foot) || s.foot.length !== 3 || !s.foot.every(num) || !Array.isArray(s.quad) || s.quad.length !== 4
-    || !s.quad.every((q) => Array.isArray(q) && q.length === 2 && q.every(num))) return null
-  return { foot: s.foot.map(Number), quad: s.quad.map((q) => q.map(Number)) }
+  const v3 = (v) => Array.isArray(v) && v.length === 3 && v.every(num)
+  if (!s || !v3(s.eye) || !Array.isArray(s.corners) || s.corners.length !== 4 || !s.corners.every(v3)) return null
+  return { eye: s.eye.map(Number), corners: s.corners.map((q) => q.map(Number)) }
 }
 
 function cleanSmart(smart) {

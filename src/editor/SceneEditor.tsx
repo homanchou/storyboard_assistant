@@ -13,7 +13,8 @@ import { Box, Brush, ChevronDown, ChevronRight, Eye, EyeOff, FilePlus2, Info, La
 import { CameraControls, NO_MOVE, type CamMoves } from './camMoves'
 import { View3D, normStyle, toneSteps, DEFAULT_STYLE, type GizmoMode, type NavStyle, type SceneNode } from './view3d'
 import { borderIn, store, useSize, clamp } from './AssetWindow'
-import { sceneOf, type FrameDoc } from './doc'
+import { sceneOf, DEFAULT_DEPTH, type FrameDoc } from './doc'
+import { plant, poseOf } from './stand'
 import type { Asset, Smart3D, StyleJson, V3 } from './api'
 
 const NAV = 'storyboard.nav3d'
@@ -194,8 +195,11 @@ export default function SceneEditor(props: Props) {
     const x = v.current
     if (!x) return
     const d = live?.doc
+    const sm = d && sceneOf(d)?.smart, pose = sm?.kind === '3d' ? poseOf(sm) : null
     x.setLayers(!d || !showLayers ? [] : d.layers.filter((l) => l.visible && !l.scene).map((l) => {
-      if (l.stand) return { stand: l.stand, opacity: l.opacity } // (stands in the scene: drawn there, facing the camera)
+      // in the scene: its card in the world (a layer not there yet goes there as the frame's camera sees it)
+      const st = l.stand ?? (!l.pinned && pose ? plant(l, pose, d, l.depth ?? DEFAULT_DEPTH) : null)
+      if (st) return { stand: st, opacity: l.opacity }
       const c = document.createElement('canvas')
       c.width = d.width
       c.height = d.height

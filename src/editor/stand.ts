@@ -1,25 +1,26 @@
 /**
- * Layers that stand in the scene: a drawn layer as a flat cut-out card in the 3D world, its bottom (the figure's feet)
- * on the floor, turned about its upright axis to face the camera (like an old game's sprites). The layer keeps the
- * picture as it was drawn and where it stands; each view of the scene renders it into the frame afresh from that, so
- * a tumbled camera sees it in true perspective and the picture never goes soft. Painting on it (or moving it) in a
- * later view stands it again from that view.
+ * Drawn layers in the smart scene's world. A layer is drawn over the frame as the scene's camera sees it; when the
+ * camera moves, the layer stays where it was in the world: its picture on an invisible flat card the frame's shape,
+ * square to the view it was drawn in, at its depth (the camera's distance to it then). From anywhere else the card is
+ * seen in perspective, like a picture hung in the room; it never turns. The layer keeps its picture as drawn, and each
+ * new view renders it into the frame afresh from that. (A layer pinned to the camera does none of this: it stays put
+ * in the frame.)
  */
 import * as THREE from 'three'
 import { alphaBox, apply, contentBounds, ctx2d, newCanvas, type Layer } from './doc'
-import type { Corners, Smart3D, V3 } from './api'
-import { warp } from './warp'
+import type { Smart3D, V3 } from './api'
+import { inverse3, warpBy } from './warp'
 
 /** A camera in the world: position, rotation, vertical fov (degrees) at the frame's shape. */
 export type Pose = { position: THREE.Vector3; quaternion: THREE.Quaternion; vfov: number }
 type Frame = { width: number; height: number }
-/** Where a layer stands: its foot (bottom middle, on the floor; world m) and its card's corners (tl, tr, br, bl) in
- *  metres about the foot: u to the card's right as the camera sees it, v up. `src` is its picture as drawn. */
-export type Stand = { foot: V3; quad: [number, number][]; src: HTMLCanvasElement }
+/** A layer's card in the world: its corners (top-left, top-right, bottom-right, bottom-left; m) with its picture as
+ *  drawn (`src`) spanning them, and where the camera was that it is square to (`eye`). */
+export type Stand = { eye: V3; corners: V3[]; src: HTMLCanvasElement }
 
 const MAX_SIDE = 4096
-const UP = new THREE.Vector3(0, 1, 0)
-const STEP = 1 // m: what feet are drawn on stands them there when it is no higher than this above the floor
+const vec = (v: V3) => new THREE.Vector3(...v)
+const arr = (v: THREE.Vector3) => v.toArray() as V3
 
 export const poseOf = (s: Smart3D): Pose => ({ position: new THREE.Vector3(...s.cam.pos), quaternion: new THREE.Quaternion(...s.cam.quat), vfov: s.cam.vfov })
 
@@ -42,6 +43,7 @@ export function cardOf(l: Layer) {
 }
 
 const tans = (p: Pose, f: Frame) => { const ty = Math.tan(THREE.MathUtils.degToRad(p.vfov) / 2); return { tx: ty * (f.width / f.height), ty } }
+const forward = (p: Pose) => new THREE.Vector3(0, 0, -1).applyQuaternion(p.quaternion)
 
 /** A point of the frame (px) at `depth` metres in front of the camera, in the world. */
 export function unproject(p: Pose, f: Frame, x: number, y: number, depth: number) {
@@ -58,99 +60,129 @@ export function project(p: Pose, f: Frame, w: THREE.Vector3) {
   return { x: ((v.x / z / tx + 1) / 2) * f.width, y: ((1 - v.y / z / ty) / 2) * f.height, z }
 }
 
-/** The card's right (as seen from `eye`) and its normal (toward `eye`, level): it turns about its upright axis. */
-export function facing(foot: THREE.Vector3, eye: THREE.Vector3) {
-  const n = new THREE.Vector3(eye.x - foot.x, 0, eye.z - foot.z)
-  if (n.lengthSq() < 1e-8) n.set(0, 0, 1)
-  n.normalize()
-  return { n, r: new THREE.Vector3(n.z, 0, -n.x) }
+/** The card's top-left corner, its right and down (unit), its size (m) and its normal. */
+export function cardAxes(s: { corners: V3[] }) {
+  const [tl, tr, , bl] = s.corners.map(vec)
+  const right = tr.clone().sub(tl), down = bl.clone().sub(tl)
+  const w = right.length(), h = down.length()
+  right.normalize()
+  down.normalize()
+  return { tl, right, down, w, h, n: right.clone().cross(down).normalize() }
 }
 
-/** A standing card's distance along the view at each frame pixel: k / (a x + b y + c) (the plane it stands in, facing
- *  the camera); a pixel whose ray never meets the plane gets a distance <= 0. */
+/** The layer put in the world as the camera `p` sees it: its card square to the view, `depth` m in front of it; null
+ *  when nothing is drawn. */
+export function plant(l: Layer, p: Pose, f: Frame, depth: number): Stand | null {
+  const card = cardOf(l)
+  if (!card) return null
+  const { x, y, w, h } = card.box
+  const corners = [[x, y], [x + w, y], [x + w, y + h], [x, y + h]].map(([px, py]) => arr(unproject(p, f, px, py, depth)))
+  return { eye: arr(p.position), corners, src: card.canvas }
+}
+
+/** The card's distance from the camera `p` (at its middle, along the view). */
+export function depthOf(s: { corners: V3[] }, p: Pose, f: Frame) {
+  const c = s.corners.reduce((a, q) => a.add(vec(q)), new THREE.Vector3()).multiplyScalar(1 / s.corners.length)
+  return project(p, f, c).z
+}
+
+/** The camera is where the card was drawn from, looking square at it. */
+export function sameView(s: Stand, p: Pose) {
+  return vec(s.eye).distanceTo(p.position) < 1e-3 && Math.abs(cardAxes(s).n.dot(forward(p))) > 0.99999
+}
+
+/** The projective map from the card's picture (0..1, y down) to the frame (px, homogeneous: w > 0 in front). */
+function toFrame(s: Stand, p: Pose, f: Frame) {
+  const { tl, right, down, w, h } = cardAxes(s)
+  const { tx, ty } = tans(p, f)
+  const inv = p.quaternion.clone().invert()
+  const hom = (v: THREE.Vector3) => { const c = v.applyQuaternion(inv), z = -c.z; return [((c.x / tx + z) * f.width) / 2, ((z - c.y / ty) * f.height) / 2, z] }
+  const a = hom(right.multiplyScalar(w)), b = hom(down.multiplyScalar(h)), o = hom(tl.sub(p.position))
+  return [a[0], b[0], o[0], a[1], b[1], o[1], a[2], b[2], o[2]]
+}
+
+/** The layer as the camera `p` sees it: its picture on its card, drawn into the frame (null: not in view), and its
+ *  depth. */
+export function render(s: Stand, p: Pose, f: Frame): { canvas: HTMLCanvasElement | null; depth: number } {
+  const depth = Math.max(0.01, depthOf(s, p, f))
+  if (s.corners.every((q) => project(p, f, vec(q)).z < 0.01)) return { canvas: null, depth }
+  const H = inverse3(toFrame(s, p, f))
+  if (!H.every(Number.isFinite)) return { canvas: null, depth } // (seen edge-on)
+  return { canvas: warpBy(s.src, H, f.width, f.height), depth }
+}
+
+/** A standing card's distance along the view at each frame pixel: k / (a x + b y + c); a pixel whose ray never meets
+ *  the card's plane gets a distance <= 0 (or not finite). */
 export type Plane = { k: number; a: number; b: number; c: number }
-export function depthPlane(s: { foot: V3 }, p: Pose, f: Frame): Plane {
-  const foot = new THREE.Vector3(...s.foot)
-  const { n } = facing(foot, p.position)
+export function depthPlane(s: { corners: V3[] }, p: Pose, f: Frame): Plane {
+  const { tl, n } = cardAxes(s)
   const m = n.clone().applyQuaternion(p.quaternion.clone().invert()) // (the normal as the camera sees it)
   const { tx, ty } = tans(p, f)
   // a pixel's ray at distance 1 along the view is ((2x/W - 1) tx, (1 - 2y/H) ty, -1); the plane is n . (P - C) = k
   const r = (v: number) => Math.round(v * 1e9) / 1e9
-  return { k: r(foot.sub(p.position).dot(n)), a: r((2 * tx * m.x) / f.width), b: r((-2 * ty * m.y) / f.height), c: r(-tx * m.x + ty * m.y - m.z) }
+  return { k: r(tl.sub(p.position).dot(n)), a: r((2 * tx * m.x) / f.width), b: r((-2 * ty * m.y) / f.height), c: r(-tx * m.x + ty * m.y - m.z) }
 }
 
-/** The card's four corners in the world, facing `eye`. */
-export function standCorners(s: { foot: V3; quad: [number, number][] }, eye: THREE.Vector3) {
-  const foot = new THREE.Vector3(...s.foot)
-  const { r } = facing(foot, eye)
-  return s.quad.map(([u, v]) => foot.clone().addScaledVector(r, u).addScaledVector(UP, v))
+/** The card moved toward or away from where it was drawn from (bigger or smaller with it, so that view still sees
+ *  it the same) until it is `depth` from the camera `p`; null when that cannot be (seen side-on from here). */
+export function slide(s: Stand, p: Pose, f: Frame, depth: number): Stand | null {
+  const e = vec(s.eye)
+  const ze = project(p, f, e).z, zc = depthOf(s, p, f)
+  if (Math.abs(zc - ze) < 1e-4) return null
+  const k = (depth - ze) / (zc - ze)
+  if (!(k > 0.01) || !Number.isFinite(k)) return null
+  return { ...s, corners: s.corners.map((q) => arr(e.clone().add(vec(q).sub(e).multiplyScalar(k)))) }
 }
 
 /**
- * Stand a layer in the scene as the camera `p` sees it: its feet (the bottom middle of what is drawn) go where that
- * pixel meets the floor (`floor`: its height), or what they are drawn on when that is low (a step, a platform:
- * `sceneAt` is the scene's distance at a frame pixel, null for the floor or nothing); else at `depth`: above the
- * horizon, no floor known, or the feet drawn over a wall or a tall thing. The card faces the camera; its corners are where the picture's
- * corners reach it. Returns the stand, the layer's depth (the foot's distance along the view) and whether the feet
- * are on the floor, or null when nothing is drawn.
+ * The card after the layer was drawn on (or moved, or erased) as the camera `p` sees it: the part of the card in view
+ * now takes what the frame shows there; the rest of it (out of the frame, behind the camera) keeps its picture. The
+ * card grows to hold what was drawn beyond it. From where it was drawn, with the card all in view, its picture is
+ * taken as is; otherwise the view is unwarped onto it (a little softer). Null: nothing is left on it.
  */
-export function anchor(l: Layer, p: Pose, f: Frame, floor: number | undefined, depth: number,
-  sceneAt?: (x: number, y: number) => number | null): { stand: Stand; depth: number; floored: boolean } | null {
+export function repaint(s: Stand, l: Layer, p: Pose, f: Frame): Stand | null {
+  const inView = s.corners.every((q) => { const c = project(p, f, vec(q)); return c.z > 0 && c.x >= -1 && c.y >= -1 && c.x <= f.width + 1 && c.y <= f.height + 1 })
+  if (inView && sameView(s, p)) return plant(l, p, f, depthOf(s, p, f))
+  const { tl, right, down, w, h, n } = cardAxes(s)
+  // the card grows to hold what is drawn now (where that meets its plane)
+  let u0 = 0, u1 = w, v0 = 0, v1 = h
   const card = cardOf(l)
-  if (!card) return null
-  const { x, y, w, h } = card.box
-  const C = p.position
-  const fx = x + w / 2, fy = y + h
-  const dir = unproject(p, f, fx, fy, 1).sub(C)
-  let foot: THREE.Vector3 | null = null
-  if (floor !== undefined) {
-    const under = sceneAt?.(fx, Math.max(0, Math.min(f.height - 1, fy - 1))) ?? null
-    if (under !== null) { // drawn over something: stood on it when it is low (a step, a platform, a rug), else not
-      const on = unproject(p, f, fx, fy, under)
-      if (on.y - floor < STEP) foot = on
-    } else if (dir.y < -1e-4) { // over the floor (or nothing): where the ray meets it
-      const t = (floor - C.y) / dir.y
-      if (t > 0.05 && t < 500) foot = C.clone().addScaledVector(dir, t)
+  if (card) {
+    const C = p.position, k = tl.clone().sub(C).dot(n)
+    const { x, y, w: bw, h: bh } = card.box
+    for (const [px, py] of [[x, y], [x + bw, y], [x + bw, y + bh], [x, y + bh]]) {
+      const d = unproject(p, f, px, py, 1).sub(C)
+      const t = k / d.dot(n)
+      if (!(t > 0.01) || !Number.isFinite(t)) continue // (that corner is off the plane: the card keeps its size that way)
+      const P = C.clone().addScaledVector(d, t).sub(tl)
+      u0 = Math.min(u0, P.dot(right)); u1 = Math.max(u1, P.dot(right)); v0 = Math.min(v0, P.dot(down)); v1 = Math.max(v1, P.dot(down))
     }
+    u0 = Math.max(-w, u0); u1 = Math.min(2 * w, u1); v0 = Math.max(-h, v0); v1 = Math.min(2 * h, v1)
   }
-  const floored = !!foot
-  if (!foot) foot = unproject(p, f, fx, fy, depth)
-  const { n, r } = facing(foot, C)
-  const quad = [[x, y], [x + w, y], [x + w, y + h], [x, y + h]].map(([px, py]) => {
-    const d = unproject(p, f, px, py, 1).sub(C)
-    const den = d.dot(n)
-    // the plane through the foot facing the camera: where the corner's ray meets it (or, seen edge-on, at the foot's distance)
-    const t = Math.abs(den) > 1e-6 ? foot!.clone().sub(C).dot(n) / den : project(p, f, foot!).z
-    const P = C.clone().addScaledVector(d, Math.max(0.01, t)).sub(foot!)
-    return [P.dot(r), P.y] as [number, number]
-  })
-  return { stand: { foot: foot.toArray() as V3, quad, src: card.canvas }, depth: project(p, f, foot).z, floored }
+  let ppm = s.src.width / Math.max(1e-6, w) // (px per m: the picture keeps its sharpness)
+  ppm *= Math.min(1, MAX_SIDE / (Math.max(u1 - u0, v1 - v0) * ppm))
+  const W = Math.max(1, Math.round((u1 - u0) * ppm)), H = Math.max(1, Math.round((v1 - v0) * ppm))
+  // new card px -> the frame (px) -> the frame's 0..1: what the frame shows at each point of the card
+  const T = toFrame(s, p, f)
+  const S = [1 / (ppm * w), 0, u0 / w, 0, 1 / (ppm * h), v0 / h, 0, 0, 1]
+  const D = [1 / f.width, 0, 0, 0, 1 / f.height, 0, 0, 0, 1]
+  const toView = mul3(D, mul3(T, S))
+  const view = newCanvas(f.width, f.height)
+  const vc = ctx2d(view)
+  vc.setTransform(...l.matrix)
+  vc.drawImage(l.canvas, 0, 0)
+  const full = newCanvas(f.width, f.height)
+  ctx2d(full).fillRect(0, 0, f.width, f.height)
+  const out = newCanvas(W, H)
+  const o = ctx2d(out)
+  o.imageSmoothingQuality = 'high'
+  o.drawImage(s.src, -u0 * ppm, -v0 * ppm, w * ppm, h * ppm) // the picture it had
+  o.globalCompositeOperation = 'destination-out'
+  o.drawImage(warpBy(full, toView, W, H), 0, 0) // less the part in view now
+  o.globalCompositeOperation = 'source-over'
+  o.drawImage(warpBy(view, toView, W, H), 0, 0) // and what the view shows there
+  if (!alphaBox(out)) return null
+  const at = (u: number, v: number) => arr(tl.clone().addScaledVector(right, u).addScaledVector(down, v))
+  return { eye: s.eye, corners: [at(u0, v0), at(u1, v0), at(u1, v1), at(u0, v1)], src: out }
 }
-
-/** The layer as the camera `p` sees it: its picture warped onto the frame (null: the card is behind the camera), and
- *  its depth (the foot's). */
-export function render(s: Stand, p: Pose, f: Frame): { canvas: HTMLCanvasElement | null; depth: number } {
-  const foot = new THREE.Vector3(...s.foot)
-  const depth = Math.max(0.01, project(p, f, foot).z)
-  const q = standCorners(s, p.position).map((w) => project(p, f, w))
-  if (q.some((c) => c.z < 0.01)) return { canvas: null, depth }
-  return { canvas: warp(s.src, q.map(({ x, y }) => ({ x, y })) as Corners, f.width, f.height), depth }
-}
-
-/** The stand moved along the floor (toward or away from the camera, level) so that its foot is `depth` along the
- *  view; null when the camera looks straight down at it (no along-the-floor to move in). */
-export function slide(s: Stand, p: Pose, depth: number): Stand | null {
-  const foot = new THREE.Vector3(...s.foot)
-  const fwd = new THREE.Vector3(0, 0, -1).applyQuaternion(p.quaternion)
-  const base = new THREE.Vector3(p.position.x, foot.y, p.position.z)
-  const h = foot.clone().sub(base)
-  h.y = 0
-  if (h.lengthSq() < 1e-8) h.set(fwd.x, 0, fwd.z)
-  if (h.lengthSq() < 1e-8) return null
-  h.normalize()
-  const k = h.dot(fwd)
-  if (k < 0.05) return null
-  const t = (depth - base.clone().sub(p.position).dot(fwd)) / k
-  if (t <= 0.05) return null
-  return { ...s, foot: base.addScaledVector(h, t).toArray() as V3 }
-}
+const mul3 = (a: number[], b: number[]) => [0, 1, 2].flatMap((r) => [0, 1, 2].map((c) => a[r * 3] * b[c] + a[r * 3 + 1] * b[3 + c] + a[r * 3 + 2] * b[6 + c]))

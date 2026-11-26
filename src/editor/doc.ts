@@ -19,7 +19,8 @@ export type Layer = {
   smart?: SmartMeta // made from an asset in the asset window: a click reopens it there (a 3D camera, a picture's corners)
   depth?: number // metres from the frame's camera: the smart scene covers the layer where it is nearer (none: in front
   // of everything)
-  stand?: Stand // stands in the scene as a card on the floor, facing the camera; else pinned to the camera (stand.ts)
+  stand?: Stand // its card in the scene's world, once the camera has moved (stand.ts)
+  pinned?: boolean // stays where it is in the frame as the scene's camera moves (else it stays where it is in the world)
   scene?: boolean // the frame's smart scene: its 3D shot, whole, always at the bottom (scene.ts)
   zbuf?: Float32Array // the scene's distance at each frame pixel (m along the view; Infinity: the floor, the sky)
   bounds?: Box | null // cached content bounds, in layer px

@@ -63,6 +63,11 @@ function context() {
 
 /** `src` drawn onto a transparent w × h canvas with its corners at `q` (top-left, top-right, bottom-right, bottom-left). */
 export function warp(src: HTMLCanvasElement | HTMLImageElement, q: Corners, w: number, h: number) {
+  return warpBy(src, inverse3(squareToQuad(q)), w, h)
+}
+/** `src` drawn onto a transparent w × h canvas by `H` (3x3 row-major: frame px -> the picture's 0..1, y down); where
+ *  it gives w <= 0 (behind the camera, for a plane seen in perspective) nothing is drawn. */
+export function warpBy(src: HTMLCanvasElement | HTMLImageElement, H: number[], w: number, h: number) {
   const { canvas, ctx, prog } = context()
   canvas.width = w
   canvas.height = h
@@ -82,7 +87,6 @@ export function warp(src: HTMLCanvasElement | HTMLImageElement, q: Corners, w: n
   ctx.texParameteri(ctx.TEXTURE_2D, ctx.TEXTURE_MAG_FILTER, ctx.LINEAR)
   ctx.texParameteri(ctx.TEXTURE_2D, ctx.TEXTURE_WRAP_S, ctx.CLAMP_TO_EDGE)
   ctx.texParameteri(ctx.TEXTURE_2D, ctx.TEXTURE_WRAP_T, ctx.CLAMP_TO_EDGE)
-  const H = inverse3(squareToQuad(q)) // frame px -> picture uv
   // GLSL mat3 is column-major: pass the transpose of the row-major matrix
   ctx.uniformMatrix3fv(ctx.getUniformLocation(prog, 'inv'), false, [H[0], H[3], H[6], H[1], H[4], H[7], H[2], H[5], H[8]])
   ctx.uniform2f(ctx.getUniformLocation(prog, 'size'), w, h)

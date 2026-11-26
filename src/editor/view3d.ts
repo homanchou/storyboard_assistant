@@ -236,15 +236,11 @@ void main() {
   #include <colorspace_fragment>
 }`
 
-// a layer standing in the scene: a card through the world, hidden by the scene where the scene is nearer (the depth
-// buffer); its picture by the projective map from the card's plane (local m) to the picture as drawn
-const CARD_VERT = `varying vec2 vL; void main() { vL = position.xy; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`
-const CARD_FRAG = `uniform sampler2D tLayer; uniform mat3 toPic; uniform float opacity; varying vec2 vL;
+// a layer in the scene: its card in the world, hidden by the scene where the scene is nearer (the depth buffer)
+const CARD_VERT = `varying vec2 vU; void main() { vU = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`
+const CARD_FRAG = `uniform sampler2D tLayer; uniform float opacity; varying vec2 vU;
 void main() {
-  vec3 u = toPic * vec3(vL, 1.0);
-  vec2 uv = u.xy / u.z;
-  if (u.z <= 0.0 || uv.x < 0.0 || uv.y < 0.0 || uv.x > 1.0 || uv.y > 1.0) discard;
-  vec4 c = texture2D(tLayer, uv);
+  vec4 c = texture2D(tLayer, vU);
   if (c.a < 0.004) discard;
   gl_FragColor = vec4(c.rgb, c.a * opacity);
   #include <colorspace_fragment>
@@ -253,9 +249,9 @@ void main() {
 const FLOORLESS_FRAG = `uniform float floorTop; varying vec3 vW; varying float vZ;
 void main() { if (vW.y <= floorTop) discard; gl_FragColor = vec4(0.0); }`
 
-/** A layer over the live view: pinned to the camera (a frame-size picture at a depth), or standing in the scene. */
+/** A layer over the live view: pinned to the camera (a frame-size picture at a depth), or its card in the world. */
 export type LiveLayer = { canvas: HTMLCanvasElement; depth?: number; opacity: number }
-  | { stand: { foot: V3; quad: [number, number][]; src: HTMLCanvasElement }; opacity: number }
+  | { stand: { corners: V3[]; src: HTMLCanvasElement }; opacity: number }
 
 function makeTarget(w: number, h: number) {
   // (linear and half float: bright lights and glowing materials keep their range for the tone mapping in the style pass)
@@ -670,20 +666,18 @@ export class View3D {
     this.frameH = frameH
     for (const l of list) {
       if ('stand' in l) {
-        const { quad, src } = l.stand
+        const { corners, src } = l.stand
         const tex = new THREE.CanvasTexture(src)
         tex.colorSpace = THREE.SRGBColorSpace
-        tex.flipY = false // (picture uv as warp.ts: 0 at the top)
+        tex.flipY = false // (picture uv: 0 at the top)
         tex.anisotropy = 4
-        const H = inverse3(squareToQuad(quad.map(([x, y]) => ({ x, y })))) // card m -> picture uv
-        const toPic = new THREE.Matrix3().set(H[0], H[1], H[2], H[3], H[4], H[5], H[6], H[7], H[8])
-        const g = new THREE.BufferGeometry()
-        g.setAttribute('position', new THREE.Float32BufferAttribute(quad.flatMap(([x, y]) => [x, y, 0]), 3))
+        const g = new THREE.BufferGeometry() // (a flat card: the GPU's perspective-correct uv maps the picture exactly)
+        g.setAttribute('position', new THREE.Float32BufferAttribute(corners.flat(), 3))
+        g.setAttribute('uv', new THREE.Float32BufferAttribute([0, 0, 1, 0, 1, 1, 0, 1], 2))
         g.setIndex([0, 3, 1, 1, 3, 2])
         const mat = new THREE.ShaderMaterial({ vertexShader: CARD_VERT, fragmentShader: CARD_FRAG, transparent: true, depthTest: true,
-          depthWrite: false, side: THREE.DoubleSide, uniforms: { tLayer: { value: tex }, toPic: { value: toPic }, opacity: { value: l.opacity } } })
+          depthWrite: false, side: THREE.DoubleSide, uniforms: { tLayer: { value: tex }, opacity: { value: l.opacity } } })
         const m = new THREE.Mesh(g, mat)
-        m.position.set(...l.stand.foot)
         m.frustumCulled = false
         m.userData.stands = true
         this.layers.push(m)
@@ -723,10 +717,8 @@ export class View3D {
     }
     const pr = r.getPixelRatio()
     const rad = Math.max(1, (b.h * pr / 720) * 1.5 * Math.max(0.5, strength(this.style.edgeWidth, BASELINE.edgeWidth) / 50))
-    const eye = this.camera.getWorldPosition(new THREE.Vector3())
     for (const m of this.layers) {
       if (m.userData.stands) {
-        m.rotation.set(0, Math.atan2(eye.x - m.position.x, eye.z - m.position.z), 0) // (faces the camera, upright)
         r.render(m, this.camera)
         continue
       }

@@ -57,7 +57,8 @@ export type LayerJson = {
   scene?: boolean // the frame's smart scene (one, at the bottom): its 3D shot, whole
   zimage?: string // (sent) the scene's distances, a PNG of centimetres (scene.ts)
   zurl?: string | null // (received) where they are
-  stand?: { foot: V3; quad: [number, number][] } // a layer standing in the scene (stand.ts)
+  stand?: { eye: V3; corners: V3[] } // a layer's card in the scene's world (stand.ts)
+  pinned?: boolean // stays put in the frame as the scene's camera moves
   srcimage?: string // (sent) its picture as drawn
   srcurl?: string | null // (received) where that is
 }
