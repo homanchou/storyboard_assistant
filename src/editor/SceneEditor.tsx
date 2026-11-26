@@ -13,7 +13,7 @@ import { Box, Brush, ChevronDown, ChevronRight, Eye, EyeOff, FilePlus2, Info, La
 import { CameraControls, NO_MOVE, type CamMoves } from './camMoves'
 import { View3D, normStyle, toneSteps, DEFAULT_STYLE, type GizmoMode, type NavStyle, type SceneNode } from './view3d'
 import { borderIn, store, useSize, clamp } from './AssetWindow'
-import { composite, sceneOf, type FrameDoc } from './doc'
+import { sceneOf, type FrameDoc } from './doc'
 import type { Asset, Smart3D, StyleJson, V3 } from './api'
 
 const NAV = 'storyboard.nav3d'
@@ -74,7 +74,6 @@ export default function SceneEditor(props: Props) {
   const start = props.start
   const view = useRef<HTMLDivElement>(null)
   const host = useRef<HTMLDivElement>(null)
-  const overlay = useRef<HTMLCanvasElement>(null)
   const v = useRef<View3D | null>(null)
   const size = useSize(view)
   const [state, setState] = useState<'loading' | 'ready' | 'error'>('loading')
@@ -188,19 +187,23 @@ export default function SceneEditor(props: Props) {
     tick((n) => n + 1)
   }, [start, state]) // eslint-disable-line react-hooks/exhaustive-deps
 
-  // the frame's drawn layers over the view, each cut where the scene stands in front of it
+  // the frame's drawn layers over the view, each cut (on the GPU, as the camera moves) where the scene is nearer
   const b = borderIn(size.w, size.h, frame.width / frame.height)
   useEffect(() => {
-    const c = overlay.current
-    if (!c) return
-    const pr = Math.min(2, window.devicePixelRatio || 1)
-    c.width = Math.max(1, Math.round(b.w * pr))
-    c.height = Math.max(1, Math.round(b.h * pr))
-    const x = c.getContext('2d')!
-    x.clearRect(0, 0, c.width, c.height)
-    if (!live || !showLayers) return
-    x.drawImage(composite(live.doc, { noScene: true, scale: c.width / live.doc.width }), 0, 0)
-  }, [live?.version, live?.doc, showLayers, b.w, b.h]) // eslint-disable-line react-hooks/exhaustive-deps
+    const x = v.current
+    if (!x) return
+    const d = live?.doc
+    x.setLayers(!d || !showLayers ? [] : d.layers.filter((l) => l.visible && !l.scene).map((l) => {
+      const c = document.createElement('canvas')
+      c.width = d.width
+      c.height = d.height
+      const g = c.getContext('2d')!
+      g.imageSmoothingQuality = 'high'
+      g.setTransform(...l.matrix)
+      g.drawImage(l.canvas, 0, 0)
+      return { canvas: c, depth: l.depth, opacity: l.opacity }
+    }), d?.height ?? frame.height)
+  }, [live?.version, live?.doc, showLayers, state]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // the mouse
   const down = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -365,7 +368,6 @@ export default function SceneEditor(props: Props) {
         <div className="aw-view" ref={view}>
           <div ref={host} className="aw-3d" style={{ width: size.w, height: size.h }} onPointerDown={down} onWheel={wheel}
             onContextMenu={(e) => e.preventDefault()} onAuxClick={(e) => e.preventDefault()} onMouseDown={(e) => { if (e.button === 1) e.preventDefault() }} />
-          <canvas ref={overlay} className="sc-overlay" style={{ left: b.x, top: b.y, width: b.w, height: b.h }} />
           <div className="aw-border" style={{ left: b.x, top: b.y, width: b.w, height: b.h }} />
           {live && <span className="sc-badge">Live: {live.doc.name}</span>}
           {state !== 'ready' && <p className="aw-msg">{state === 'error' ? <span className="ex-error">{error}</span> : <><Loader2 size={18} className="ed-spin" /> Opening {asset.name}…</>}</p>}

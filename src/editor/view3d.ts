@@ -220,6 +220,21 @@ void main() { vec4 w = modelMatrix * vec4(position, 1.0); vW = w.xyz; vec4 v = v
 const ZDIST_FRAG = `uniform float floorTop; varying vec3 vW; varying float vZ;
 void main() { gl_FragColor = vec4(vW.y <= floorTop ? 0.0 : 1.0 / max(vZ, 1e-4), 0.0, 0.0, 1.0); }`
 
+// a frame's drawn layer over the live view, hidden where the scene is nearer than its depth (the distance pass of the
+// same view, read a line's width around each pixel so outlines cover it too, as in captureShot)
+const LAYER_VERT = `varying vec2 vUv; void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`
+const LAYER_FRAG = `uniform sampler2D tLayer; uniform sampler2D tZ; uniform vec2 texel; uniform float rad; uniform float inv; uniform float opacity;
+varying vec2 vUv;
+void main() {
+  vec2 p = gl_FragCoord.xy * texel;
+  float v = 0.0;
+  for (int i = -1; i <= 1; i++) for (int j = -1; j <= 1; j++) v = max(v, texture2D(tZ, p + vec2(float(i), float(j)) * rad * texel).r);
+  if (v > inv) discard; // (1 / distance: larger is nearer)
+  vec4 c = texture2D(tLayer, vUv);
+  gl_FragColor = vec4(c.rgb, c.a * opacity);
+  #include <colorspace_fragment>
+}`
+
 function makeTarget(w: number, h: number) {
   // (linear and half float: bright lights and glowing materials keep their range for the tone mapping in the style pass)
   const rt = new THREE.WebGLRenderTarget(w, h, { samples: 0, type: THREE.HalfFloatType })
@@ -264,6 +279,11 @@ export class View3D {
   private quadScene = new THREE.Scene()
   private overlay = new THREE.Scene() // the gizmo and the selection box: drawn over the styled picture, never in a shot
   private quadCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1)
+  // the frame's drawn layers over the shot (the scene editor), each cut live where the scene is nearer
+  private layerScene = new THREE.Scene()
+  private zRt = new THREE.WebGLRenderTarget(2, 2, { type: THREE.FloatType })
+  private zMat = new THREE.ShaderMaterial({ vertexShader: ZDIST_VERT, fragmentShader: ZDIST_FRAG, side: THREE.DoubleSide, uniforms: { floorTop: { value: 0 } } })
+  private frameH = 720 // (the frame's height in px, for the outlines' width)
   private bounds = new THREE.Box3(new THREE.Vector3(-1, 0, -1), new THREE.Vector3(1, 2, 1))
   rig: Rig = { yaw: 0.65, pitch: 0.3, dist: 5, target: new THREE.Vector3(0, 1, 0) }
   moves: CamMoves = { ...NO_MOVE }
@@ -322,6 +342,9 @@ export class View3D {
     this.rt.dispose()
     this.fillRt.dispose()
     this.normRt.dispose()
+    this.setLayers([], 720)
+    this.zRt.dispose()
+    this.zMat.dispose()
     this.normMat.dispose()
     for (const s of this.segments) s.mat.dispose()
     disposeTree(this.extras)
@@ -430,6 +453,7 @@ export class View3D {
     this.rt.depthTexture!.image.width = Math.round(this.size.w * pr)
     this.rt.depthTexture!.image.height = Math.round(this.size.h * pr)
     this.fillRt.setSize(Math.round(this.size.w * pr), Math.round(this.size.h * pr))
+    this.zRt.setSize(Math.round(this.size.w * pr), Math.round(this.size.h * pr))
     this.draw()
   }
 
@@ -631,6 +655,7 @@ export class View3D {
       }
       r.render(this.front, this.camera)
     }
+    if (this.layerScene.children.length && !this.sceneView) this.drawLayers()
     r.render(this.overlay, this.camera)
     r.autoClear = true
   }
@@ -674,6 +699,50 @@ export class View3D {
 
   /** The shot (as capture) and how far its scene is at each pixel: m along the view, Infinity where nothing is or on
    *  the floor. Each object's outline (a line drawn a little outside it) counts as that object's distance. */
+  /** The frame's drawn layers (frame-size pictures, bottom first) over the shot: each hidden, as the view moves, where
+   *  the scene is nearer than its depth (none: in front of everything). frameH: the frame's height in px. */
+  setLayers(list: { canvas: HTMLCanvasElement; depth?: number; opacity: number }[], frameH: number) {
+    for (const m of this.layerScene.children as THREE.Mesh<THREE.PlaneGeometry, THREE.ShaderMaterial>[]) {
+      m.material.uniforms.tLayer.value.dispose()
+      m.material.dispose()
+      m.geometry.dispose()
+    }
+    this.layerScene.clear()
+    this.frameH = frameH
+    list.forEach((l, i) => {
+      const tex = new THREE.CanvasTexture(l.canvas)
+      tex.colorSpace = THREE.SRGBColorSpace
+      const mat = new THREE.ShaderMaterial({ vertexShader: LAYER_VERT, fragmentShader: LAYER_FRAG, transparent: true, depthTest: false, depthWrite: false,
+        uniforms: { tLayer: { value: tex }, tZ: { value: this.zRt.texture }, texel: { value: new THREE.Vector2() }, rad: { value: 1 },
+          inv: { value: l.depth && l.depth > 0 ? 1 / l.depth : 1e9 }, opacity: { value: l.opacity } } })
+      const m = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), mat)
+      m.renderOrder = i
+      this.layerScene.add(m)
+    })
+    this.draw()
+  }
+  private drawLayers() {
+    const r = this.renderer, b = this.border(), { w, h } = this.size
+    // the scene's distances from this camera, this frame
+    this.zMat.uniforms.floorTop.value = this.groundHi + Math.max(0.05, this.gridStep * 0.05)
+    r.setRenderTarget(this.zRt)
+    r.setClearColor(0x000000, 0)
+    r.clear()
+    this.scene.overrideMaterial = this.zMat
+    r.render(this.scene, this.camera)
+    this.scene.overrideMaterial = null
+    r.setRenderTarget(null)
+    const pr = r.getPixelRatio()
+    const rad = Math.max(1, (b.h * pr / 720) * 1.5 * Math.max(0.5, strength(this.style.edgeWidth, BASELINE.edgeWidth) / 50))
+    for (const m of this.layerScene.children as THREE.Mesh<THREE.PlaneGeometry, THREE.ShaderMaterial>[]) {
+      m.position.set(((b.x + b.w / 2) / w) * 2 - 1, 1 - ((b.y + b.h / 2) / h) * 2, 0)
+      m.scale.set(b.w / w, b.h / h, 1)
+      m.material.uniforms.texel.value.set(1 / this.zRt.width, 1 / this.zRt.height)
+      m.material.uniforms.rad.value = rad
+    }
+    r.render(this.layerScene, this.quadCam)
+  }
+
   captureShot(w: number, h: number): { canvas: HTMLCanvasElement; zbuf: Float32Array } {
     const canvas = this.capture(w, h)
     const cam = new THREE.PerspectiveCamera()

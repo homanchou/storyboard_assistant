@@ -838,7 +838,6 @@ input.ed-dur { width: 52px; background: var(--ed-panel-2); border-color: var(--e
 .sc-foot { flex: none; display: flex; flex-direction: column; gap: 6px; padding: 8px 10px; border-top: 1px solid var(--ed-line); background: var(--ed-panel-2); }
 .sc-foot .ed-hint { margin: 0; }
 .sc-main .aw-view { position: absolute; inset: 0; }
-.sc-overlay { position: absolute; pointer-events: none; }
 .sc-badge { position: absolute; left: 10px; top: 8px; font-size: 11px; padding: 2px 8px; border-radius: 10px; background: rgba(20, 110, 100, 0.85); color: #e8fffb; pointer-events: none; }
 .ed-layer.scene { background: #1f3433; border-top: 1px solid #2c5552; }
 .ed-layer.scene:hover { background: #24403e; }
