@@ -16,8 +16,7 @@ import ShotNotes from './ShotNotes'
 import { FrameShapeDialog, ratioText, refit, type Shape } from './FrameShape'
 import AssetWindow, { type WindowOpen } from './AssetWindow'
 import VirtualCamera, { type VcamResult } from './VirtualCamera'
-import { gltfToGlb, modelTile, type Slice } from './view3d'
-import { isScene, placeScene, sceneOf, sliceName, syncDepth } from './scene'
+import { gltfToGlb, modelTile } from './view3d'
 import ProjectPicker from './ProjectPicker'
 import ExportDialog, { fmtTime, runtime } from './ExportDialog'
 import About from './About'
@@ -147,7 +146,7 @@ export default function Editor() {
             canvas = newCanvas(img.naturalWidth, img.naturalHeight)
             ctx2d(canvas).drawImage(img, 0, 0)
           } else canvas = newCanvas(f.width, f.height)
-          return { id: l.id, name: l.name, visible: l.visible, opacity: l.opacity, matrix: l.matrix ?? [...IDENTITY], canvas, dirty: false, note: l.note, smart: l.smart, depth: l.depth, scene: l.scene }
+          return { id: l.id, name: l.name, visible: l.visible, opacity: l.opacity, matrix: l.matrix ?? [...IDENTITY], canvas, dirty: false, note: l.note, smart: l.smart, depth: l.depth }
         }))
         if (!layers.length) layers.push({ ...newLayer('Background', f.width, f.height, '#ffffff'), id: 'bg' })
         // an asset is one plain image: one made with several layers (or a moved one) is flattened, and saved so when opened
@@ -258,7 +257,7 @@ export default function Editor() {
     const body: FrameJson = {
       id: d.id, name: d.name, width: d.width, height: d.height, activeLayer: d.activeId,
       layers: d.layers.map((l) => ({ id: l.id, name: l.name, visible: l.visible, opacity: l.opacity, matrix: l.matrix,
-        note: l.note, smart: l.smart, depth: l.depth, scene: l.scene, image: l.dirty ? l.canvas.toDataURL('image/png') : undefined })),
+        note: l.note, smart: l.smart, depth: l.depth, image: l.dirty ? l.canvas.toDataURL('image/png') : undefined })),
     }
     sent.forEach((l) => (l.dirty = false))
     const thumb = composite(d, { background: '#ffffff', scale: Math.min(1, 320 / d.width) }).toDataURL('image/jpeg', 0.85)
@@ -336,13 +335,11 @@ export default function Editor() {
     pushUndo('New layer')
     const l = newLayer(`Layer ${d.layers.length}`, d.width, d.height)
     insertAbove(l, active)
-    syncDepth(d, l)
     changed(l)
   }
   const duplicateLayer = () => {
     if (!active) return
     if (isAssetOpen()) return setStatus(NO_ASSET_LAYERS)
-    if (isScene(active)) return setStatus('The scene is one per frame: add it again from its 3D asset to change it')
     pushUndo('Duplicate layer')
     const l = { ...cloneLayer(active), id: uid(), name: `${active.name} copy`, dirty: true }
     insertAbove(l, active)
@@ -351,37 +348,19 @@ export default function Editor() {
   const deleteLayer = () => {
     const d = docRef.current
     if (!d || !active || d.layers.length < 2) return
-    if (isScene(active)) {
-      // the scene goes as a whole (its slices are one picture)
-      const sc = sceneOf(d)
-      if (sc.length >= d.layers.length) return
-      pushUndo('Delete scene')
-      const i = d.layers.indexOf(sc[0])
-      d.layers = d.layers.filter((l) => !l.scene)
-      d.activeId = d.layers[Math.max(0, Math.min(d.layers.length - 1, i - 1))].id
-      changed()
-      return setStatus('Deleted the scene (all its slices); Ctrl+Z brings it back')
-    }
     pushUndo('Delete layer')
     const i = d.layers.indexOf(active)
     d.layers.splice(i, 1)
     d.activeId = d.layers[Math.max(0, i - 1)].id
     changed()
   }
-  const SCENE_FIXED = 'The scene’s slices stay in depth order: move your drawn layers between them instead'
-  /** A drawn layer moved among the scene's slices: its depth follows (said in the status line when it changed). */
-  const movedAmongScene = (d: FrameDoc, l: Layer) => {
-    if (syncDepth(d, l) && l.depth !== undefined) setStatus(`"${short(l.name, 24)}" now stands ${l.depth.toFixed(2)} m from the camera, between the scene’s slices`)
-  }
   const moveLayer = (dir: 1 | -1) => {
     const d = docRef.current
     if (!d || !active) return
-    if (isScene(active)) return setStatus(SCENE_FIXED)
     const i = d.layers.indexOf(active), j = i + dir
     if (j < 0 || j >= d.layers.length) return
     pushUndo('Reorder layers')
     ;[d.layers[i], d.layers[j]] = [d.layers[j], d.layers[i]]
-    movedAmongScene(d, active)
     changed()
   }
   /** Drop a dragged layer just above or below another (as the list shows them: top of the stack first). */
@@ -390,7 +369,6 @@ export default function Editor() {
     if (!d || dragId === targetId) return
     const from = d.layers.findIndex((l) => l.id === dragId)
     if (from < 0) return
-    if (isScene(d.layers[from])) return setStatus(SCENE_FIXED)
     const order = d.layers.filter((l) => l.id !== dragId)
     const t = order.findIndex((l) => l.id === targetId)
     if (t < 0) return
@@ -399,7 +377,6 @@ export default function Editor() {
     pushUndo('Reorder layers')
     order.splice(at, 0, d.layers[from])
     d.layers = order
-    movedAmongScene(d, d.layers[at])
     changed()
   }
   const [layerDrop, setLayerDrop] = useState<{ id: string; above: boolean } | null>(null)
@@ -588,44 +565,22 @@ export default function Editor() {
       label: a.label, icon: <SunMedium size={14} />, disabled: !layer || !!adjust, run: () => startAdjust(a.kind),
     })), { label: 'Filters… (blur, sharpen, hue, find edges…)', icon: <Wand2 size={14} />, disabled: !layer || !!adjust, run: () => setFiltering(true) },
     { label: vcamBg(d) ? 'Virtual Camera… (move the camera, the frame follows)' : 'Virtual Camera… (needs a 3D background)', icon: <Video size={14} />,
-      disabled: !vcamBg(d) || !!adjust, run: () => { const b = vcamBg(docRef.current); if (b) { depthsFromScene(docRef.current!); setVcam({ docId: docRef.current!.id, layerId: b.id }) } } }] })
+      disabled: !vcamBg(d) || !!adjust, run: () => { const b = vcamBg(docRef.current); if (b) setVcam({ docId: docRef.current!.id, layerId: b.id }) } }] })
   }
-  /** The 3D background the virtual camera starts from: the frame's scene (its far slice), else the visible old-style
-   *  3D background (the top one if several show). */
-  const vcamBg = (d: FrameDoc | null | undefined) => d?.kind !== 'frames' ? null
-    : sceneOf(d).find((l) => l.smart?.kind === '3d') ?? [...d.layers].reverse().find((l) => l.visible && l.smart?.kind === '3d') ?? null
-  /** The virtual camera's shot into a frame: each layer warped to where its card landed (hidden when it went behind
-   *  the camera), with its new depth (layers matched by their index), then the scene's new slices from the new camera,
-   *  put back between the layers by those depths. */
+  /** The 3D background the virtual camera starts from: the frame's visible one (the top one if several show). */
+  const vcamBg = (d: FrameDoc | null | undefined) => d?.kind === 'frames' ? [...d.layers].reverse().find((l) => l.visible && l.smart?.kind === '3d') ?? null : null
+  /** The virtual camera's shot into a frame: the background's new render and camera, each layer warped to where its
+   *  card landed (hidden when it went behind the camera), with its new depth. Layers are matched by their index. */
   const applyVcam = (d: FrameDoc, r: VcamResult) => {
     const b = d.layers[r.bg.index]
     if (!b) throw new Error('the frame changed')
+    Object.assign(b, { canvas: r.bg.canvas, smart: r.bg.smart, name: short(r.bg.name, 40), matrix: [...IDENTITY], dirty: true, bounds: null })
     for (const x of r.layers) {
       const l = d.layers[x.index]
       if (!l) continue
       if (x.canvas) Object.assign(l, { canvas: x.canvas, matrix: [...IDENTITY], depth: x.depth, dirty: true, bounds: null })
       else l.visible = false
     }
-    if (r.bg.slices.length) {
-      const at = d.layers.indexOf(b)
-      if (!b.scene) d.layers.splice(at, 1) // (an old-style background becomes the scene)
-      placeScene(d, sceneLayers(r.bg.slices, r.bg.smart, r.bg.name, b.visible), at)
-    } else Object.assign(b, { canvas: r.bg.canvas, smart: r.bg.smart, name: short(r.bg.name, 40), matrix: [...IDENTITY], dirty: true, bounds: null })
-  }
-  /** The scene's slices as layers (far first; the far one keeps the smart 3D meta, so a click reopens the shot). */
-  const sceneLayers = (slices: Slice[], smart: SmartMeta, name: string, visible = true): Layer[] => {
-    const id = uid()
-    return slices.map((s) => ({
-      id: uid(), name: short(sliceName(s), 60), visible, opacity: 1, matrix: [...IDENTITY], canvas: s.canvas, dirty: true,
-      note: `scene: ${name}`, smart: s.k === 0 ? smart : undefined,
-      scene: { id, k: s.k, n: s.n, near: Math.round(s.near * 1000) / 1000, far: Math.round(s.far * 1000) / 1000, names: s.names },
-    }))
-  }
-  /** Before the virtual camera: each drawn layer gets a depth that matches its place among the scene's slices. */
-  const depthsFromScene = (d: FrameDoc) => {
-    let n = 0
-    for (const l of d.layers) if (!l.scene && syncDepth(d, l)) n++
-    if (n) changed()
   }
   const vcamDone = async (r: VcamResult, where: 'here' | 'next') => {
     const p = projectRef.current, d = docRef.current
@@ -669,7 +624,7 @@ export default function Editor() {
       const body: FrameJson = {
         id: d.id, name: d.name, width: d.width, height: d.height, activeLayer: d.activeId,
         layers: d.layers.map((l) => ({ id: l.id, name: l.name, visible: l.visible, opacity: l.opacity, matrix: l.matrix,
-          note: l.note, smart: l.smart, depth: l.depth, scene: l.scene, image: l.dirty ? l.canvas.toDataURL('image/png') : undefined })),
+          note: l.note, smart: l.smart, depth: l.depth, image: l.dirty ? l.canvas.toDataURL('image/png') : undefined })),
       }
       d.layers.forEach((l) => (l.dirty = false))
       const thumb = composite(d, { background: '#ffffff', scale: Math.min(1, 320 / d.width) }).toDataURL('image/jpeg', 0.85)
@@ -932,10 +887,7 @@ export default function Editor() {
   // --- the asset window and smart layers -------------------------------------------------------------------------------
   const openWindow = (o: WindowOpen) => { setWin(o); setWinFocus(true) }
   /** A click on a smart layer opens its asset in the window again, as the layer was made. */
-  const openSmart = (picked: Layer) => {
-    // (any slice of the scene opens its 3D shot, kept on the far slice)
-    const l = picked.scene && !picked.smart ? sceneOf(docRef.current!).find((x) => x.smart) : picked
-    if (!l?.smart) return
+  const openSmart = (l: Layer) => {
     const a = assetsRef.current.find((x) => x.id === l.smart!.asset)
     if (!a) return setStatus(`The asset "${short(l.name, 24)}" was made from is gone`)
     if (win?.layerId === l.id) return
@@ -954,7 +906,7 @@ export default function Editor() {
    *  bottom, just above the 3D backgrounds already there (or above the layer it was opened from), which are hidden; a
    *  plain white Background layer stays under it. A picture goes above the active layer (or the layer it came from,
    *  which is hidden). */
-  const addSmart = async (canvas: HTMLCanvasElement, smart: SmartMeta, name: string, slices?: Slice[]) => {
+  const addSmart = async (canvas: HTMLCanvasElement, smart: SmartMeta, name: string) => {
     const p = projectRef.current
     if (!p) return
     let d = docRef.current
@@ -972,19 +924,6 @@ export default function Editor() {
       if (!d || d.kind !== 'frames') return
     }
     const from = win?.layerId ? d.layers.find((x) => x.id === win.layerId) ?? null : null
-    if (smart.kind === '3d' && slices?.length) {
-      // the frame's scene: one per frame, so a new one replaces it (old-style 3D backgrounds are hidden)
-      const had = sceneOf(d).length > 0
-      pushUndo(had ? 'Replace scene' : 'Add scene')
-      d.layers.forEach((x) => { if (x.smart?.kind === '3d' && !x.scene) x.visible = false })
-      const at = from && !from.scene ? d.layers.indexOf(from) + 1 : plainWhite(d.layers[0]) ? 1 : 0
-      const ls = sceneLayers(slices, smart, short(name, 40))
-      placeScene(d, ls, at)
-      d.activeId = ls[0].id
-      changed(ls[0])
-      setWin((w) => w && { ...w, smart, layerId: ls[0].id })
-      return setStatus(`${had ? 'Replaced' : 'Added'} the scene of "${short(d.name, 24)}": ${ls.length} slice${ls.length === 1 ? '' : 's'} by depth. Move your drawn layers between them; click one to move the camera again`)
-    }
     pushUndo(smart.kind === '3d' ? 'Add 3D background' : 'Add picture')
     const l: Layer = { id: uid(), name: short(name, 40), visible: true, opacity: 1, matrix: [...IDENTITY], canvas, dirty: true,
       note: smart.kind === '3d' ? '3D background' : 'placed picture', smart }
@@ -1267,8 +1206,8 @@ export default function Editor() {
             {layersTopFirst.map((l) => (
               <LayerRow key={l.id} layer={l} active={l.id === doc?.activeId} version={version}
                 dropMark={layerDrop?.id === l.id ? (layerDrop.above ? 'above' : 'below') : null}
-                onSelect={() => { setActive(l.id); if (l.smart || l.scene) openSmart(l) }} onToggle={() => toggleVisible(l)}
-                onUseBackground={l.smart?.kind === '3d' && !l.scene ? () => useBackground(l) : undefined}
+                onSelect={() => { setActive(l.id); if (l.smart) openSmart(l) }} onToggle={() => toggleVisible(l)}
+                onUseBackground={l.smart?.kind === '3d' ? () => useBackground(l) : undefined}
                 onRename={(name) => { pushUndo('Rename layer'); l.name = name; changed(l, false) }}
                 onDragOverRow={(above) => setLayerDrop((m) => (m?.id === l.id && m.above === above ? m : { id: l.id, above }))}
                 onDrop={(dragId) => { setLayerDrop(null); dropLayer(dragId, l.id, layerDrop?.id === l.id ? layerDrop.above : true) }}
@@ -1493,8 +1432,7 @@ function LayerRow({ layer, active, dropMark, onSelect, onToggle, onUseBackground
     x.drawImage(layer.canvas, (c.width - layer.canvas.width * s) / 2, (c.height - layer.canvas.height * s) / 2, layer.canvas.width * s, layer.canvas.height * s)
   })
   return (
-    <li className={`ed-layer ${active ? 'on' : ''} ${layer.visible ? '' : 'hidden'} ${dropMark ? `drop-${dropMark}` : ''} ${layer.scene ? `scene${layer.scene.k === 0 ? ' scene-far' : ''}` : ''}`}
-      onClick={onSelect} draggable={!layer.scene}
+    <li className={`ed-layer ${active ? 'on' : ''} ${layer.visible ? '' : 'hidden'} ${dropMark ? `drop-${dropMark}` : ''}`} onClick={onSelect} draggable
       onDragStart={(e) => { e.dataTransfer.setData('text/layer-id', layer.id); e.dataTransfer.effectAllowed = 'move' }}
       onDragOver={(e) => {
         const asset = e.dataTransfer.types.includes('text/asset-id')
@@ -1512,8 +1450,7 @@ function LayerRow({ layer, active, dropMark, onSelect, onToggle, onUseBackground
         if (id) onDrop(id)
       }}
       onDragEnd={onDragEnd}
-      title={layer.scene ? `Slice ${layer.scene.n - layer.scene.k} of ${layer.scene.n} of the scene (from the front)${layer.scene.far > 0 ? `: its objects ${layer.scene.near.toFixed(1)}–${layer.scene.far.toFixed(1)} m from the camera` : ''}. Drawn layers above it stand in front of it; click to move the camera again`
-        : layer.note ? `Made by: ${layer.note}` : undefined}>
+      title={layer.note ? `Made by: ${layer.note}` : undefined}>
       <button className="ed-eye" onClick={(e) => { e.stopPropagation(); onToggle() }} title={layer.visible ? 'Hide' : 'Show'}>
         {layer.visible ? <Eye size={14} /> : <EyeOff size={14} />}
       </button>
@@ -1523,7 +1460,6 @@ function LayerRow({ layer, active, dropMark, onSelect, onToggle, onUseBackground
             onBlur={(e) => { setEditing(false); if (e.target.value.trim()) onRename(e.target.value.trim()) }}
             onKeyDown={(e) => { if (e.key === 'Enter' || e.key === 'Escape') (e.target as HTMLInputElement).blur() }} />
         : <span onDoubleClick={() => setEditing(true)}>{layer.name}</span>}
-      {layer.scene && !layer.smart && <span className="ed-layer-smart k3d" title="A slice of the scene">3D</span>}
       {layer.smart && <span className={`ed-layer-smart k${layer.smart.kind}`} title={layer.smart.kind === '3d'
         ? '3D background: click to move its camera again' : 'Placed picture: click to place it again'}>{layer.smart.kind === '3d' ? '3D' : '2D'}</span>}
       {onUseBackground && (

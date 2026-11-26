@@ -32,13 +32,6 @@ export const DEFAULT_STYLE: StyleJson = { board: true, edges: 50, edgeTone: 50, 
 const BASELINE = { edges: 50, edgeTone: 78, edgeWidth: 50, edgeVary: 50, detail: 50, grid: 18, fills: 88, gradient: 50, bleed: 40 }
 const TONE_STEP = 6 // (greys this far apart, in %, read as different tones on a board)
 const GRADIENT_SIZE = 0.5 // m: objects bigger than this across get a gradient, smaller ones a flat fill
-/** A depth slice of a scene's shot: k of n (0 the farthest), how near and far its objects are (m from the camera),
- *  its biggest few objects by name, and its picture (frame size, see-through where the other slices are). */
-export type Slice = { k: number; n: number; near: number; far: number; names: string[]; canvas: HTMLCanvasElement }
-/** An object's name for people: "Uneven_flagstone012" → "uneven flagstone". */
-export function niceName(n: string) {
-  return n.replace(/[._-]?\d+$/, '').replace(/[_.]+/g, ' ').replace(/([a-z])([A-Z])/g, '$1 $2').trim().toLowerCase()
-}
 /** The greys a fill may use, nearest the camera (darkest) first: as many as the spread can tell apart. */
 export function toneSteps(lo: number, hi: number): number[] {
   const n = Math.max(1, Math.min(8, Math.round((hi - lo) / TONE_STEP) + 1))
@@ -650,13 +643,6 @@ export class View3D {
 
   /** The shot at w × h (the frame's size), in its look (grid included), without the gizmo or the selection box. */
   capture(w: number, h: number): HTMLCanvasElement {
-    return this.captureScene(w, h, false).canvas
-  }
-
-  /** The shot, and (slices) the same picture cut into depth slices of whole objects: far (0: the walls, the floor and
-   *  the paper) to near, each a frame-size picture that is see-through where the other slices are. Drawn layers go
-   *  between them. A line on a slice's edge belongs to the nearer slice. */
-  captureScene(w: number, h: number, slices = true): { canvas: HTMLCanvasElement; slices: Slice[] } {
     const cam = new THREE.PerspectiveCamera()
     this.place(cam, w / h)
     cam.add(this.head) // (the head light follows whichever camera renders)
@@ -666,99 +652,16 @@ export class View3D {
     this.styled(a, f, b, cam)
     const px = new Uint8Array(w * h * 4)
     this.renderer.readRenderTargetPixels(b, 0, 0, w, h, px)
-    const flip = (src: Uint8Array) => { // (GL rows are bottom-up)
-      const img = new ImageData(w, h)
-      for (let y = 0; y < h; y++) img.data.set(src.subarray((h - 1 - y) * w * 4, (h - y) * w * 4), y * w * 4)
-      return img
-    }
-    const picture = flip(px)
-    const toCanvas = (img: ImageData) => {
-      const c = document.createElement('canvas')
-      c.width = w
-      c.height = h
-      c.getContext('2d')!.putImageData(img, 0, 0)
-      return c
-    }
-    let out: Slice[] = []
-    if (slices && this.root && this.segments.length) {
-      const bands = this.bands(cam)
-      // each object drawn in its slice's number (the fill pass, ids swapped for slice numbers)
-      const ids = this.segments.map((s) => s.mat.uniforms.id.value as number)
-      this.segments.forEach((s, i) => { s.mat.uniforms.id.value = (bands.of[i] + 1) / 255 })
-      const keepBoard = this.style.board
-      this.style.board = true
-      this.fills(f, cam)
-      this.style.board = keepBoard
-      this.segments.forEach((s, i) => { s.mat.uniforms.id.value = ids[i] })
-      const fp = new Uint8Array(w * h * 4)
-      this.renderer.readRenderTargetPixels(f, 0, 0, w, h, fp)
-      const band = new Uint8Array(w * h)
-      for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
-        const k = ((h - 1 - y) * w + x) * 4
-        band[y * w + x] = fp[k + 3] > 127 ? Math.max(0, Math.round(fp[k + 1]) - 1) : 0
-      }
-      // the nearer slice takes the few pixels around its edge (its outline is drawn there)
-      const r = Math.max(2, Math.round(2 * h / 720))
-      const grown = new Uint8Array(band)
-      for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
-        let m = band[y * w + x]
-        for (let dy = -r; dy <= r; dy++) {
-          const yy = y + dy
-          if (yy < 0 || yy >= h) continue
-          for (let dx = -r; dx <= r; dx++) {
-            const xx = x + dx
-            if (xx >= 0 && xx < w && band[yy * w + xx] > m) m = band[yy * w + xx]
-          }
-        }
-        grown[y * w + x] = m
-      }
-      out = bands.slices.map((s, k) => {
-        const img = new ImageData(new Uint8ClampedArray(picture.data), w, h)
-        for (let i = 0; i < w * h; i++) if (grown[i] !== k) img.data[i * 4 + 3] = 0
-        return { ...s, canvas: toCanvas(img) }
-      })
-    }
     a.dispose(); f.dispose(); b.dispose()
     this.camera.add(this.head)
+    const out = document.createElement('canvas')
+    out.width = w
+    out.height = h
+    const img = new ImageData(w, h)
+    for (let y = 0; y < h; y++) img.data.set(px.subarray((h - 1 - y) * w * 4, (h - y) * w * 4), y * w * 4) // (GL rows are bottom-up)
+    out.getContext('2d')!.putImageData(img, 0, 0)
     this.draw()
-    return { canvas: toCanvas(picture), slices: out }
-  }
-
-  /** The objects in depth bands (0 the farthest: the walls, with the floor and what is out of the shot; up to 3), each
-   *  with how near and far its objects are (m from the camera) and the biggest few by name. */
-  private bands(cam: THREE.PerspectiveCamera) {
-    const at = cam.getWorldPosition(new THREE.Vector3())
-    cam.updateMatrixWorld()
-    const frustum = new THREE.Frustum().setFromProjectionMatrix(new THREE.Matrix4().multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse))
-    const box = new THREE.Box3(), c = new THREE.Vector3(), size = new THREE.Vector3()
-    const floorTop = this.groundHi + Math.max(0.02, this.gridStep * 0.05)
-    const seen: { i: number; d: number; big: number }[] = []
-    this.segments.forEach((s, i) => {
-      box.setFromObject(s.node)
-      if (box.isEmpty() || box.max.y <= floorTop || !frustum.intersectsBox(box)) return
-      const d = Math.max(1e-3, box.getCenter(c).distanceTo(at))
-      seen.push({ i, d, big: box.getSize(size).length() / d })
-    })
-    const B = 3, of = this.segments.map(() => 0)
-    if (seen.length) {
-      const ls = seen.map((x) => Math.log(x.d)).sort((p, q) => p - q)
-      const lo = ls[Math.floor(ls.length * 0.1)], hi = ls[Math.min(ls.length - 1, Math.floor(ls.length * 0.9))]
-      for (const x of seen) {
-        const j = hi > lo ? Math.min(B - 1, Math.max(0, Math.floor(((Math.log(x.d) - lo) / (hi - lo)) * B))) : B - 1 // (0 nearest)
-        of[x.i] = B - 1 - j
-      }
-    }
-    // drop the bands nothing is in (the far one always stays)
-    const used = [...new Set([0, ...of])].sort((p, q) => p - q)
-    const renum = new Map(used.map((b, k) => [b, k]))
-    for (let i = 0; i < of.length; i++) of[i] = renum.get(of[i])!
-    const slices: Omit<Slice, 'canvas'>[] = used.map((_, k) => {
-      const mine = seen.filter((x) => of[x.i] === k)
-      const names = mine.sort((p, q) => q.big - p.big).map((x) => niceName(this.segments[x.i].node.name)).filter((n, j, a) => n && a.indexOf(n) === j).slice(0, 3)
-      const ds = mine.map((x) => x.d)
-      return { k, n: used.length, near: ds.length ? Math.min(...ds) : 0, far: ds.length ? Math.max(...ds) : 0, names }
-    })
-    return { of, slices }
+    return out
   }
 
   // --- the mouse -------------------------------------------------------------------------------------------------------

@@ -46,15 +46,10 @@ export type DocKind = 'frames' | 'assets'
 /** An asset as listed: its thumbnail is `url`, for tiles and pickers. */
 export type Asset = FrameInfo & { url: string }
 const asAssets = (xs: FrameInfo[]): Asset[] => xs.map((a) => ({ ...a, url: a.thumb ?? '' }))
-/** A slice of the frame's scene layer (its 3D shot cut by depth: k of n, 0 the farthest; one scene per frame, `id`
- *  shared by its slices; the far slice also holds the smart 3D meta). near/far: how near and far its objects are, in
- *  metres from the frame's camera; names: its biggest few objects. Drawn layers stand between the slices. */
-export type SceneSlice = { id: string; k: number; n: number; near: number; far: number; names: string[] }
 export type LayerJson = {
   id: string; name: string; visible: boolean; opacity: number; matrix: Mat
   file?: string | null; url?: string | null; image?: string; note?: string; smart?: SmartMeta
   depth?: number // metres from the frame's camera (the virtual camera's card for the layer)
-  scene?: SceneSlice
 }
 export type FrameJson = { id: string; name: string; width: number; height: number; layers: LayerJson[]; activeLayer: string | null; updated?: number }
 

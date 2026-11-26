@@ -2,7 +2,7 @@
  * The open frame: layers with their own pixels (a canvas) and a 2D transform (frame px = matrix * layer px),
  * like a Photoshop layer after free transform, but the transform stays editable.
  */
-import type { SceneSlice, SmartMeta } from './api'
+import type { SmartMeta } from './api'
 export type Mat = [number, number, number, number, number, number]
 export type Pt = { x: number; y: number }
 
@@ -17,7 +17,6 @@ export type Layer = {
   note?: string // what made it
   smart?: SmartMeta // made from an asset in the asset window: a click reopens it there (a 3D camera, a picture's corners)
   depth?: number // metres from the frame's camera: where the virtual camera stands it as a card (VirtualCamera.tsx)
-  scene?: SceneSlice // a slice of the frame's scene layer (scene.ts)
   bounds?: Box | null // cached content bounds, in layer px
 }
 

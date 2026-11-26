@@ -15,7 +15,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Box, Brush, ChevronDown, ChevronRight, Eye, EyeOff, Image as ImageIcon, Info, Lightbulb, LightbulbOff, ListTree,
   Loader2, Move3d, Plus, RotateCcw, Rotate3d, Save, Scaling, Video, X } from 'lucide-react'
 import { CameraControls, NO_MOVE, type CamMoves } from './camMoves'
-import { View3D, normStyle, toneSteps, DEFAULT_STYLE, type GizmoMode, type NavStyle, type SceneNode, type Slice } from './view3d'
+import { View3D, normStyle, toneSteps, DEFAULT_STYLE, type GizmoMode, type NavStyle, type SceneNode } from './view3d'
 import { convex, warp } from './warp'
 import type { Asset, Corners, Smart2D, Smart3D, SmartMeta, StyleJson, V3 } from './api'
 
@@ -25,7 +25,7 @@ type Props = {
   frame: { width: number; height: number } // the project's frame size
   target: string // where Add goes: "“Frame 3”" or "a new frame"
   assetImage: (id: string) => Promise<HTMLCanvasElement>
-  onAdd: (canvas: HTMLCanvasElement, smart: SmartMeta, name: string, slices?: Slice[]) => void // (slices: a 3D shot cut by depth, the frame's scene)
+  onAdd: (canvas: HTMLCanvasElement, smart: SmartMeta, name: string) => void
   onSaveModel: (name: string, glb: ArrayBuffer) => Promise<void>
   onStatus: (s: string) => void
   onClose: () => void
@@ -363,8 +363,7 @@ function Body3D(props: Props) {
   }
   const add = () => {
     if (!x) return
-    const shot = x.captureScene(frame.width, frame.height)
-    props.onAdd(shot.canvas, meta(), `${open.asset.name} · ${Math.round(lens * moves.zoom)} mm`, shot.slices)
+    props.onAdd(x.capture(frame.width, frame.height), meta(), `${open.asset.name} · ${Math.round(lens * moves.zoom)} mm`)
   }
   const saveAsset = async () => {
     if (!x) return
@@ -457,7 +456,7 @@ function Body3D(props: Props) {
           {state !== 'ready' && <p className="aw-msg">{state === 'error' ? <span className="ex-error">{error}</span> : <><Loader2 size={18} className="ed-spin" /> Opening {open.asset.name}…</>}</p>}
         </div>
         <AddBar props={props} onAdd={add} disabled={state !== 'ready'}
-          note={'The frame’s scene, cut into slices by depth (far walls to near objects) so drawn layers can stand between them; it replaces the frame’s scene.'} />
+          note={open.layerId ? 'Adds a new background above its layer and hides the old one.' : 'Added as the frame’s background (at the bottom); an older 3D background is hidden.'} />
       </section>
     </div>
   )
