@@ -26,7 +26,9 @@ export type SmartMeta = Smart3D | Smart2D
 /** An open project. `slug` is its id; `file` is its .sba project file and `home` the folder it lives in. */
 export type ProjectInfo = { slug: string; id: string; title: string; file: string; home: string
   frameWidth: number; frameHeight: number // the size (so the aspect ratio) of the project's frames
+  units: Units // how distances show (they are kept in metres)
 }
+export type Units = 'm' | 'ft'
 export type RecentProject = { id: string; title: string; file: string; display: string; exists: boolean; opened: number; thumb: string | null }
 /** A frame's dialogue and action (screen direction), for the board pages. */
 export type FrameText = { dialogue?: string; action?: string }
@@ -49,7 +51,10 @@ const asAssets = (xs: FrameInfo[]): Asset[] => xs.map((a) => ({ ...a, url: a.thu
 export type LayerJson = {
   id: string; name: string; visible: boolean; opacity: number; matrix: Mat
   file?: string | null; url?: string | null; image?: string; note?: string; smart?: SmartMeta
-  depth?: number // metres from the frame's camera (the virtual camera's card for the layer)
+  depth?: number // metres from the frame's camera: the smart scene hides the layer where it is nearer (scene.ts)
+  scene?: boolean // the frame's smart scene (one, at the bottom): its 3D shot, whole
+  zimage?: string // (sent) the scene's distances, a PNG of centimetres (scene.ts)
+  zurl?: string | null // (received) where they are
 }
 export type FrameJson = { id: string; name: string; width: number; height: number; layers: LayerJson[]; activeLayer: string | null; updated?: number }
 
@@ -74,6 +79,7 @@ export const api = {
   /** A new project folder `name` inside `parent`, with its <name>.sba project file. */
   createProject: (parent: string, name: string, size?: { width: number; height: number }) =>
     call<ProjectInfo>('POST', '/api/ed/projects', { parent, name, ...size }),
+  setUnits: (slug: string, units: Units) => call<ProjectInfo>('PUT', '/api/ed/project/units', { slug, units }),
   setFrameSize: (slug: string, width: number, height: number) => call<ProjectInfo>('PUT', '/api/ed/project/frame-size', { slug, width, height }),
   /** Open a .sba project file (or a folder holding one). */
   openProject: (file: string) => call<ProjectInfo>('POST', '/api/ed/open', { file }),

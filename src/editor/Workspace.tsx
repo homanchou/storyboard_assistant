@@ -10,7 +10,7 @@
  */
 import { useEffect, useRef, useState } from 'react'
 import {
-  alphaAt, apply, composite, contentBounds, ctx2d, invert, mul, rotateAbout, scaleAbout, skewAbout, translate,
+  alphaAt, apply, composite, contentBounds, ctx2d, drawLayer, invert, mul, rotateAbout, scaleAbout, skewAbout, translate,
   type FrameDoc, type Layer, type Mat, type Pt,
 } from './doc'
 import { Stroke, type Brush } from './brushes'
@@ -40,6 +40,8 @@ type Props = {
   onDropAsset?: (assetId: string, at: Pt) => void
   /** an image adjustment's result, drawn instead of that layer's pixels until it is applied or cancelled */
   preview?: { layerId: string; canvas: HTMLCanvasElement; matrix: Mat } | null
+  /** picking a depth from the scene: the next click gives its frame point instead of using the tool */
+  onPickPoint?: ((at: Pt) => void) | null
 }
 
 type Handle = { id: string; fx: number; fy: number }
@@ -132,6 +134,8 @@ export default function Workspace(props: Props) {
   }, [])
   useEffect(fit, [props.doc?.id, props.doc?.width, props.doc?.height, props.fitSignal])
   useEffect(() => { need.current = true }, [props.version, props.selection, props.tool, props.doc?.activeId, props.brush.size, props.preview])
+  const picking = !!props.onPickPoint
+  useEffect(() => { setCursor(picking ? 'crosshair' : 'default') }, [picking])
 
   // --- box of the active layer for the picker ---------------------------------------------------------
   const corners = (l: Layer) => {
@@ -151,6 +155,7 @@ export default function Workspace(props: Props) {
   const hoverCursor = (s: Pt, e?: { altKey: boolean }) => {
     const { tool } = p.current
     if (!p.current.doc) return 'default' // nothing open: no brush circle is drawn, so keep the system cursor
+    if (p.current.onPickPoint) return 'crosshair'
     if (space.current) return 'grab'
     if (isPaintTool(tool)) return e?.altKey && tool === 'brush' ? 'copy' : 'none'
     if (tool === 'lasso') return 'crosshair'
@@ -186,6 +191,7 @@ export default function Workspace(props: Props) {
     }
     if (!doc || e.button !== 0) return
     const f = toFrame(s)
+    if (p.current.onPickPoint) return p.current.onPickPoint(f)
     if (isPaintTool(tool)) {
       if (tool === 'brush' && e.altKey) { // eyedropper
         const px = composite(doc, { background: '#ffffff' })
@@ -375,12 +381,7 @@ export default function Workspace(props: Props) {
       const pv = p.current.preview
       for (const l of doc.layers) {
         if (!l.visible) continue
-        const shown = pv?.layerId === l.id ? pv : l
-        x.save()
-        x.transform(...shown.matrix)
-        x.globalAlpha = l.opacity
-        x.drawImage(shown.canvas, 0, 0)
-        x.restore()
+        drawLayer(x, doc, l, pv?.layerId === l.id ? pv : l) // (cut where the smart scene stands in front of it)
       }
       x.restore()
       x.setTransform(dpr, 0, 0, dpr, 0, 0)
@@ -402,7 +403,7 @@ export default function Workspace(props: Props) {
           x.strokeRect(q.x - 4, q.y - 4, 8, 8)
         }
       }
-      if (isPaintTool(tool) && pointer.current && !drag.current?.kind.startsWith('pan')) {
+      if (isPaintTool(tool) && pointer.current && !drag.current?.kind.startsWith('pan') && !p.current.onPickPoint) {
         const r = Math.max(1, (brush.size / 2) * v.z)
         x.beginPath()
         x.arc(pointer.current.x, pointer.current.y, r, 0, Math.PI * 2)

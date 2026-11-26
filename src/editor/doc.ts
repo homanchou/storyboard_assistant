@@ -16,7 +16,10 @@ export type Layer = {
   dirty: boolean // pixels changed since the last save
   note?: string // what made it
   smart?: SmartMeta // made from an asset in the asset window: a click reopens it there (a 3D camera, a picture's corners)
-  depth?: number // metres from the frame's camera: where the virtual camera stands it as a card (VirtualCamera.tsx)
+  depth?: number // metres from the frame's camera: the smart scene covers the layer where it is nearer (none: in front
+  // of everything); the virtual camera stands it there as a card (VirtualCamera.tsx)
+  scene?: boolean // the frame's smart scene: its 3D shot, whole, always at the bottom (scene.ts)
+  zbuf?: Float32Array // the scene's distance at each frame pixel (m along the view; Infinity: the floor, the sky)
   bounds?: Box | null // cached content bounds, in layer px
 }
 
@@ -87,8 +90,9 @@ export function cloneLayer(l: Layer): Layer {
   return { ...l, matrix: [...l.matrix], canvas: cloneCanvas(l.canvas) }
 }
 
-/** Visible layers (or one layer) drawn in frame space, optionally on a solid background. */
-export function composite(doc: FrameDoc, opts: { only?: Layer; background?: string; scale?: number } = {}) {
+/** Visible layers (or one layer) drawn in frame space, optionally on a solid background; noScene: the drawn layers
+ *  only (each still hidden where the scene stands in front of it). */
+export function composite(doc: FrameDoc, opts: { only?: Layer; background?: string; scale?: number; noScene?: boolean } = {}) {
   const s = opts.scale ?? 1
   const out = newCanvas(doc.width * s, doc.height * s)
   const c = ctx2d(out)
@@ -99,14 +103,106 @@ export function composite(doc: FrameDoc, opts: { only?: Layer; background?: stri
   c.imageSmoothingQuality = 'high'
   for (const l of opts.only ? [opts.only] : doc.layers) {
     if (!opts.only && !l.visible) continue
+    if (opts.noScene && l.scene) continue
     c.save()
     c.setTransform(s, 0, 0, s, 0, 0)
-    c.transform(...l.matrix)
-    c.globalAlpha = l.opacity
-    c.drawImage(l.canvas, 0, 0)
+    drawLayer(c, doc, l)
     c.restore()
   }
   return out
+}
+
+// --- the smart scene: each drawn layer is hidden where the scene is nearer than the layer's depth ------------------------
+/** The frame's smart scene layer (its 3D shot), if it has one. */
+export const sceneOf = (d: FrameDoc | null | undefined) => d?.layers.find((l) => l.scene) ?? null
+/** A new drawn layer's depth in a frame with a scene (m): about where people stand in a room. */
+export const DEFAULT_DEPTH = 5
+
+const masks = new WeakMap<Float32Array, { depth: number; canvas: HTMLCanvasElement }[]>()
+/** Where the scene (zbuf w × h) is nearer than `depth`: opaque there, clear elsewhere. A few are kept per scene. */
+export function occluder(zbuf: Float32Array, w: number, h: number, depth: number) {
+  let list = masks.get(zbuf)
+  if (!list) masks.set(zbuf, (list = []))
+  const hit = list.find((m) => m.depth === depth)
+  if (hit) return hit.canvas
+  const c = newCanvas(w, h)
+  const img = new ImageData(w, h)
+  const px = new Uint32Array(img.data.buffer)
+  for (let i = 0; i < px.length; i++) if (zbuf[i] < depth) px[i] = 0xff000000
+  ctx2d(c).putImageData(img, 0, 0)
+  list.unshift({ depth, canvas: c })
+  if (list.length > 6) list.pop()
+  return c
+}
+
+let scratch: HTMLCanvasElement | null = null
+/** One layer into `x` (which draws in frame px): with its transform and opacity, cut where the scene covers it.
+ *  `shown`: other pixels to draw in its place (an adjustment's preview). */
+export function drawLayer(x: CanvasRenderingContext2D, doc: FrameDoc, l: Layer, shown: { canvas: HTMLCanvasElement; matrix: Mat } = l) {
+  const sc = l.scene ? null : sceneOf(doc)
+  const cut = sc?.visible && sc.zbuf && l.depth !== undefined
+  if (!cut) {
+    x.save()
+    x.transform(...shown.matrix)
+    x.globalAlpha *= l.opacity
+    x.drawImage(shown.canvas, 0, 0)
+    x.restore()
+    return
+  }
+  // (the layer into a frame-size scratch canvas, the scene's nearer parts cut out of it, then that drawn)
+  if (!scratch || scratch.width !== doc.width || scratch.height !== doc.height) scratch = newCanvas(doc.width, doc.height)
+  const t = ctx2d(scratch)
+  t.setTransform(1, 0, 0, 1, 0, 0)
+  t.clearRect(0, 0, doc.width, doc.height)
+  t.imageSmoothingQuality = 'high'
+  t.setTransform(...shown.matrix)
+  t.drawImage(shown.canvas, 0, 0)
+  t.setTransform(...sc!.matrix)
+  t.globalCompositeOperation = 'destination-out'
+  t.drawImage(occluder(sc!.zbuf!, sc!.canvas.width, sc!.canvas.height, l.depth!), 0, 0)
+  t.globalCompositeOperation = 'source-over'
+  t.setTransform(1, 0, 0, 1, 0, 0)
+  x.save()
+  x.globalAlpha *= l.opacity
+  x.drawImage(scratch, 0, 0)
+  x.restore()
+}
+
+/** The scene's distance (m) under a frame point, or null (the floor, nothing there, no scene). */
+export function sceneDepthAt(doc: FrameDoc, p: Pt) {
+  const sc = sceneOf(doc)
+  if (!sc?.zbuf) return null
+  const q = apply(invert(sc.matrix), p)
+  const x = Math.floor(q.x), y = Math.floor(q.y)
+  if (x < 0 || y < 0 || x >= sc.canvas.width || y >= sc.canvas.height) return null
+  const z = sc.zbuf[y * sc.canvas.width + x]
+  return Number.isFinite(z) ? z : null
+}
+
+/** The scene's distances as a PNG (red and green: centimetres, 0 for none), for saving. */
+export function encodeZ(zbuf: Float32Array, w: number, h: number) {
+  const c = newCanvas(w, h)
+  const img = new ImageData(w, h)
+  for (let i = 0; i < w * h; i++) {
+    const z = zbuf[i]
+    const cm = Number.isFinite(z) ? Math.max(1, Math.min(65535, Math.round(z * 100))) : 0
+    img.data[i * 4] = cm >> 8
+    img.data[i * 4 + 1] = cm & 255
+    img.data[i * 4 + 3] = 255
+  }
+  ctx2d(c).putImageData(img, 0, 0)
+  return c.toDataURL('image/png')
+}
+export async function decodeZ(url: string) {
+  const img = await loadImage(url)
+  const w = img.naturalWidth, h = img.naturalHeight
+  const c = newCanvas(w, h)
+  const x = c.getContext('2d', { willReadFrequently: true })!
+  x.drawImage(img, 0, 0)
+  const d = x.getImageData(0, 0, w, h).data
+  const z = new Float32Array(w * h)
+  for (let i = 0; i < w * h; i++) { const cm = (d[i * 4] << 8) | d[i * 4 + 1]; z[i] = cm ? cm / 100 : Infinity }
+  return { zbuf: z, w, h }
 }
 
 /** Bounding box of a layer's non-transparent pixels, in layer px (whole canvas if it is empty). */

@@ -96,6 +96,10 @@ async function editorRoute(request, response, url) {
     const b = await body(request)
     return json(response, 200, editor.setFrameSize(b.slug, b.width, b.height))
   }
+  if (route === 'PUT /api/ed/project/units') {
+    const b = await body(request)
+    return json(response, 200, editor.setUnits(b.slug, b.units))
+  }
   if (route === 'PUT /api/ed/frame/text') {
     const b = await body(request)
     return json(response, 200, editor.setFrameText(b.slug, b.id, { dialogue: b.dialogue, action: b.action }))

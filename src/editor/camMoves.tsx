@@ -4,6 +4,7 @@
  * at the edge of the screen (like Blender's wrapping cursor). The 3D view applies them on top of the mouse's camera.
  */
 import { useRef, useState, type ReactNode } from 'react'
+import { fmtDist, unitLabel } from './units'
 import * as THREE from 'three'
 import { RotateCcw } from 'lucide-react'
 
@@ -25,7 +26,7 @@ type MoveDef = {
   glyph: ReactNode
 }
 const signed = (v: number, unit: string, digits = 0) => `${v > 0 ? '+' : ''}${v.toFixed(digits)}${unit}`
-const metres = (v: number) => signed(v, ' m', Math.abs(v) < 10 ? 2 : 1)
+const metres = (v: number) => `${v > 0 ? '+' : ''}${fmtDist(v)}` // (in the project's units)
 const angle = (lo: number, hi: number) => (v: number, d: number) => THREE.MathUtils.clamp(v + d * 0.25, lo, hi)
 const dist = (v: number, d: number, depth: number) => v + d * depth * 0.004
 
@@ -46,7 +47,7 @@ export const MOVES: MoveDef[] = [
     show: (v) => (v ? `${v > 0 ? 'Up' : 'Dn'} ${Math.abs(v).toFixed(0)}°` : '0°'),
     glyph: <>{SIDE}<path d="M20 5 A8 8 0 0 1 20 21" />{head(20, 5, 200)}{head(20, 21, 160)}</> },
   { key: 'dolly', name: 'Dolly', hint: 'move the camera in or out along the lens', axis: 'y', step: dist,
-    show: (v) => (v ? `${v > 0 ? 'In' : 'Out'} ${Math.abs(v).toFixed(2)} m` : '0 m'),
+    show: (v) => (v ? `${v > 0 ? 'In' : 'Out'} ${fmtDist(Math.abs(v))}` : `0 ${unitLabel()}`),
     glyph: <>{TOP}<path d="M12 2 V7 M12 20 V23" />{head(12, 2, -90)}{head(12, 23, 90)}</> },
   { key: 'truck', name: 'Truck', hint: 'slide the camera sideways', axis: 'x', step: dist,
     show: metres,

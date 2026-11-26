@@ -192,7 +192,14 @@ export class EditorStore {
   }
 
   // --- opening and creating ----------------------------------------------------------------------------
-  info(p) { return { slug: p.id, id: p.id, title: p.get('title'), file: displayPath(p.file), home: displayPath(p.home), ...this.frameSize(p) } }
+  info(p) { return { slug: p.id, id: p.id, title: p.get('title'), file: displayPath(p.file), home: displayPath(p.home), ...this.frameSize(p),
+    units: p.get('units') === 'ft' ? 'ft' : 'm' } }
+  /** How distances show (metres or feet); they are kept in metres. */
+  setUnits(id, units) {
+    const p = this.p(id)
+    p.set('units', units === 'ft' ? 'ft' : 'm')
+    return this.info(p)
+  }
 
   /** The project's frame size (its aspect ratio): set when it was made, or else the first frame's, or 1280 × 720. */
   frameSize(p) {
@@ -369,7 +376,8 @@ export class EditorStore {
     const p = this.p(id)
     const f = p.doc(kind, fid)
     if (!f) throw new Error(`No such ${kind === 'assets' ? 'asset' : 'frame'}`)
-    return { ...f, kind, layers: f.layers.map((l) => ({ ...l, url: l.file ? this.fileUrl(p.id, `${kind}/${f.id}/${l.file}`, f.updated) : null })) }
+    return { ...f, kind, layers: f.layers.map((l) => ({ ...l, url: l.file ? this.fileUrl(p.id, `${kind}/${f.id}/${l.file}`, f.updated) : null,
+      zurl: l.zfile ? this.fileUrl(p.id, `${kind}/${f.id}/${l.zfile}`, f.updated) : null })) }
   }
 
   /** layers: [{ id, name, visible, opacity, matrix, image? (data URL, only for changed layers) }] */
@@ -382,6 +390,7 @@ export class EditorStore {
     const folder = p.path(kind, fid)
     fs.mkdirSync(folder, { recursive: true })
     const oldFiles = new Map(old.layers.map((l) => [l.id, l.file]))
+    const oldZ = new Map(old.layers.map((l) => [l.id, l.zfile]))
     const layers = doc.layers.map((l) => {
       const layer = { id: safeName(l.id), name: String(l.name || 'Layer'), visible: l.visible !== false,
         opacity: Number(l.opacity ?? 1), matrix: (l.matrix || [1, 0, 0, 1, 0, 0]).map(Number), file: oldFiles.get(l.id) || null }
@@ -392,14 +401,21 @@ export class EditorStore {
         if (layer.file && layer.file !== file) fs.rmSync(path.join(folder, layer.file), { force: true })
         layer.file = file
       }
+      if (l.scene) { // the frame's smart scene: its picture, and how far each pixel is (zimage: a PNG of centimetres)
+        layer.scene = true
+        if (l.zimage) {
+          layer.zfile = `${layer.id}.z.png`
+          fs.writeFileSync(path.join(folder, layer.zfile), decodeDataUrl(l.zimage).buf)
+        } else if (oldZ.get(l.id)) layer.zfile = oldZ.get(l.id)
+      }
       if (l.note) layer.note = String(l.note)
       const smart = cleanSmart(l.smart)
       if (smart) layer.smart = smart
       if (Number(l.depth) > 0 && Number.isFinite(Number(l.depth))) layer.depth = Number(l.depth)
       return layer
     })
-    const keep = new Set(layers.map((l) => l.file))
-    for (const [, file] of oldFiles) if (file && !keep.has(file)) fs.rmSync(path.join(folder, file), { force: true })
+    const keep = new Set([...layers.map((l) => l.file), ...layers.map((l) => l.zfile)])
+    for (const file of [...oldFiles.values(), ...oldZ.values()]) if (file && !keep.has(file)) fs.rmSync(path.join(folder, file), { force: true })
     if (thumb) fs.writeFileSync(path.join(folder, 'thumb.jpg'), decodeDataUrl(thumb).buf)
     p.writeDoc(kind, { id: fid, name: String(doc.name || old.name), width: Number(doc.width), height: Number(doc.height),
       layers, activeLayer: doc.activeLayer || layers.at(-1)?.id, created: old.created, updated: Date.now() })

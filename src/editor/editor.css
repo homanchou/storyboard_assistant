@@ -828,3 +828,30 @@ input.ed-dur { width: 52px; background: var(--ed-panel-2); border-color: var(--e
 .aw-side { border-right-color: var(--ed-win-rim); }
 .vc-back { background: rgba(6, 7, 9, 0.62); }
 .ed-modal { background: rgba(6, 7, 9, 0.62); }
+
+/* --- the smart scene: its editor in place of the tools and the frame, its row in Layers, the layers' depth --- */
+.ed.scene-on { grid-template-columns: 272px 1fr 300px; }
+.sc-tools { padding: 0; overflow: hidden; }
+.sc-head { display: flex; align-items: center; gap: 6px; padding: 6px 6px 6px 10px; border-bottom: 1px solid var(--ed-line); background: var(--ed-panel-2); flex: none; }
+.sc-head b { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 12px; }
+.sc-head svg { color: #4fd1c5; flex: none; }
+.sc-foot { flex: none; display: flex; flex-direction: column; gap: 6px; padding: 8px 10px; border-top: 1px solid var(--ed-line); background: var(--ed-panel-2); }
+.sc-foot .ed-hint { margin: 0; }
+.sc-main .aw-view { position: absolute; inset: 0; }
+.sc-overlay { position: absolute; pointer-events: none; }
+.sc-badge { position: absolute; left: 10px; top: 8px; font-size: 11px; padding: 2px 8px; border-radius: 10px; background: rgba(20, 110, 100, 0.85); color: #e8fffb; pointer-events: none; }
+.ed-layer.scene { background: #1f3433; border-top: 1px solid #2c5552; }
+.ed-layer.scene:hover { background: #24403e; }
+.ed-layer.scene.on { background: #23605a; }
+.ed-layer.scene.live { box-shadow: inset 3px 0 0 #4fd1c5; }
+.ed-layer.scene[draggable='false'] { cursor: pointer; }
+.ed-scene-name em { font-style: normal; color: var(--ed-dim); font-size: 11px; }
+.ed-layer.scene .ed-layer-smart.k3d { background: #2b8f86; }
+.ed-layer-depth { flex: none !important; font-size: 10px; color: #8fd9d1; font-variant-numeric: tabular-nums; }
+.ed-depth { display: grid; grid-template-columns: 1fr 64px 16px 26px; align-items: center; gap: 4px; font-size: 12px; margin-top: 6px; }
+.ed-depth > span { color: var(--ed-dim); }
+.ed-depth input { width: 64px; background: var(--ed-panel-2); border: 1px solid var(--ed-line); border-radius: 3px; padding: 1px 4px; font-size: 12px; cursor: ew-resize; text-align: right; }
+.ed-depth input:focus { cursor: text; border-color: var(--ed-accent); outline: none; }
+.ed-depth em { font-style: normal; color: var(--ed-dim); font-size: 11px; }
+.ed-depth .ed-icon.on { background: var(--ed-accent); color: #fff; }
+.ed-scene-note .ed-hint { margin: 0; }

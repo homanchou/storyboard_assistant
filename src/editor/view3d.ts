@@ -212,6 +212,14 @@ void main() {
   gl_FragColor = vec4(clamp(tone + grad * gradK * (s - 0.55) * 0.32, 0.0, 1.0), id, small, 1.0); // (b: too small for lines)
 }`
 
+// the distance pass (for the smart scene, scene.ts): 1 / the distance along the view, so the clear (0) is "nothing here";
+// the floor (anything no higher than floorTop: the floor and what lies flat on it) is 0 too, as it never covers a
+// drawn layer (a figure's feet would be cut off where the drawing dips below the ground line)
+const ZDIST_VERT = `varying vec3 vW; varying float vZ;
+void main() { vec4 w = modelMatrix * vec4(position, 1.0); vW = w.xyz; vec4 v = viewMatrix * w; vZ = -v.z; gl_Position = projectionMatrix * v; }`
+const ZDIST_FRAG = `uniform float floorTop; varying vec3 vW; varying float vZ;
+void main() { gl_FragColor = vec4(vW.y <= floorTop ? 0.0 : 1.0 / max(vZ, 1e-4), 0.0, 0.0, 1.0); }`
+
 function makeTarget(w: number, h: number) {
   // (linear and half float: bright lights and glowing materials keep their range for the tone mapping in the style pass)
   const rt = new THREE.WebGLRenderTarget(w, h, { samples: 0, type: THREE.HalfFloatType })
@@ -499,7 +507,7 @@ export class View3D {
     const lying = this.groundHi + Math.max(0.15, this.gridStep * 0.15)
     cam.updateMatrixWorld()
     const frustum = new THREE.Frustum().setFromProjectionMatrix(new THREE.Matrix4().multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse))
-    const box = new THREE.Box3(), c = new THREE.Vector3(), seen: { s: (typeof this.segments)[number]; d: number }[] = []
+    const box = new THREE.Box3(), c = new THREE.Vector3(), seen: { s: View3D['segments'][number]; d: number }[] = []
     const floorTop = this.groundHi + Math.max(0.02, this.gridStep * 0.05)
     for (const s of this.segments) {
       box.setFromObject(s.node)
@@ -662,6 +670,40 @@ export class View3D {
     out.getContext('2d')!.putImageData(img, 0, 0)
     this.draw()
     return out
+  }
+
+  /** The shot (as capture) and how far its scene is at each pixel: m along the view, Infinity where nothing is or on
+   *  the floor. Each object's outline (a line drawn a little outside it) counts as that object's distance. */
+  captureShot(w: number, h: number): { canvas: HTMLCanvasElement; zbuf: Float32Array } {
+    const canvas = this.capture(w, h)
+    const cam = new THREE.PerspectiveCamera()
+    this.place(cam, w / h)
+    cam.updateMatrixWorld()
+    const t = new THREE.WebGLRenderTarget(w, h, { type: THREE.FloatType })
+    const mat = new THREE.ShaderMaterial({ vertexShader: ZDIST_VERT, fragmentShader: ZDIST_FRAG, side: THREE.DoubleSide,
+      uniforms: { floorTop: { value: this.groundHi + Math.max(0.05, this.gridStep * 0.05) } } })
+    const r = this.renderer
+    r.setRenderTarget(t)
+    r.setClearColor(0x000000, 0)
+    r.clear()
+    this.scene.overrideMaterial = mat
+    r.render(this.scene, cam)
+    this.scene.overrideMaterial = null
+    const px = new Float32Array(w * h * 4)
+    r.readRenderTargetPixels(t, 0, 0, w, h, px)
+    r.setRenderTarget(null)
+    t.dispose()
+    mat.dispose()
+    let z = new Float32Array(w * h)
+    for (let y = 0; y < h; y++) {
+      const row = (h - 1 - y) * w // (GL rows are bottom-up)
+      for (let x = 0; x < w; x++) { const v = px[(row + x) * 4]; z[y * w + x] = v > 0 ? 1 / v : Infinity }
+    }
+    // the lines: the nearer side's distance spreads over them (a min filter as wide as a line)
+    const rad = Math.max(1, Math.round((h / 720) * 1.5 * Math.max(0.5, strength(this.style.edgeWidth, BASELINE.edgeWidth) / 50)))
+    z = minFilter(z, w, h, rad)
+    this.draw()
+    return { canvas, zbuf: z }
   }
 
   // --- the mouse -------------------------------------------------------------------------------------------------------
@@ -841,6 +883,18 @@ export class View3D {
     return out
   }
   lightState(): Record<string, boolean> { return Object.fromEntries([...this.lights(), ...this.glows()].map((l) => [l.key, l.on])) }
+  /** Every object back as the file has it (before applying another set of edits, e.g. after an undo). */
+  resetEdits() {
+    this.root?.traverse((o) => {
+      const orig = o.userData.orig
+      if (!orig || (o as THREE.Light).isLight) return
+      o.position.fromArray(orig.pos)
+      o.quaternion.fromArray(orig.quat)
+      o.scale.fromArray(orig.scale)
+      o.visible = orig.visible
+      if (o.userData.opacity != null && o.userData.opacity !== 1) this.setOpacity(o, 1)
+    })
+  }
   applyEdits(edits: SceneEdits, lights?: Record<string, boolean>) {
     for (const [path, e] of Object.entries(edits)) {
       const o = this.byPath(path)
@@ -863,6 +917,22 @@ export class View3D {
     const out = await new GLTFExporter().parseAsync([...this.root.children[0].children], { binary: true, onlyVisible: true })
     return out as ArrayBuffer
   }
+}
+
+/** Each pixel the smallest value within r px (a square, done as rows then columns). */
+function minFilter(src: Float32Array, w: number, h: number, r: number) {
+  const tmp = new Float32Array(w * h), out = new Float32Array(w * h)
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    let m = Infinity
+    for (let k = Math.max(0, x - r); k <= Math.min(w - 1, x + r); k++) { const v = src[y * w + k]; if (v < m) m = v }
+    tmp[y * w + x] = m
+  }
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    let m = Infinity
+    for (let k = Math.max(0, y - r); k <= Math.min(h - 1, y + r); k++) { const v = tmp[k * w + x]; if (v < m) m = v }
+    out[y * w + x] = m
+  }
+  return out
 }
 
 function mats(m: THREE.Mesh): THREE.Material[] { return Array.isArray(m.material) ? m.material : [m.material] }

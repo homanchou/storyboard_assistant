@@ -9,13 +9,15 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Box, Brush as BrushIcon, ChevronDown as Caret, Copy, Eraser, Eye, EyeOff, FilePlus2, Film, FolderOpen, ImagePlus, Lasso, LogOut, MousePointer2,
   Info, Plus, RectangleHorizontal, Redo2, RotateCcw, SunMedium, Trash2, Undo2, Wand2, X, ArrowLeftRight, ChevronUp, ChevronDown, Loader2,
-  Image as ImageIcon, CircleDot, Circle, Video } from 'lucide-react'
+  Image as ImageIcon, Video, Crosshair } from 'lucide-react'
 import AdjustPanel, { ADJUSTMENTS, type AdjKind, type Preview, type Target } from './Adjust'
-import { api, readFileAsDataUrl, type Asset, type DocKind, type FrameInfo, type FrameJson, type FrameText, type Project, type SmartMeta } from './api'
+import { api, readFileAsDataUrl, type Asset, type DocKind, type FrameInfo, type FrameJson, type FrameText, type LayerJson, type Project, type Smart3D, type SmartMeta } from './api'
 import ShotNotes from './ShotNotes'
 import { FrameShapeDialog, ratioText, refit, type Shape } from './FrameShape'
 import AssetWindow, { type WindowOpen } from './AssetWindow'
 import VirtualCamera, { type VcamResult } from './VirtualCamera'
+import SceneEditor, { renderShot, type Shot } from './SceneEditor'
+import { fmtDist, fromUnits, setUnits, toUnits, unitLabel } from './units'
 import { gltfToGlb, modelTile } from './view3d'
 import ProjectPicker from './ProjectPicker'
 import ExportDialog, { fmtTime, runtime } from './ExportDialog'
@@ -24,7 +26,7 @@ import { installPenDrag } from './penDrag'
 import Filters from './Filters'
 import {
   cloneLayer, composite, ctx2d, IDENTITY, imageData, loadImage, newCanvas, newLayer,
-  polygonPath, uid, alphaBox, cloneCanvas, type FrameDoc, type Layer, type Pt,
+  polygonPath, uid, alphaBox, cloneCanvas, sceneOf, DEFAULT_DEPTH, encodeZ, decodeZ, sceneDepthAt, type FrameDoc, type Layer, type Pt,
 } from './doc'
 import Workspace, { isPaintTool, type Tool } from './Workspace'
 import { BrushOptions, useBrushTools } from './BrushPanel'
@@ -79,6 +81,9 @@ export default function Editor() {
   // the asset window (over the storyboard, which stays usable): a project asset to place in the open frame
   const [win, setWin] = useState<WindowOpen | null>(null)
   const [vcam, setVcam] = useState<{ docId: string; layerId: string } | null>(null) // Image > Virtual Camera…
+  // the smart scene editor in place of the drawing tools and the frame: a frame's scene (live) or a 3D asset on its own
+  const [stage, setStage] = useState<{ kind: 'frame'; docId: string } | { kind: 'asset'; assetId: string } | null>(null)
+  const [picking, setPicking] = useState(false) // the next click in the frame sets the active layer's depth
   const [winFocus, setWinFocus] = useState(false) // the pointer went down in it last: its keys, not the storyboard's
   const closeWin = useCallback(() => { setWin(null); setWinFocus(false) }, [])
   const [pasteTo, setPasteTo] = useState<PasteTo>('layers')
@@ -139,15 +144,24 @@ export default function Editor() {
     if (!job) {
       job = (async () => {
         const f = await api.frame(slug, id, kind)
-        const layers: Layer[] = await Promise.all(f.layers.map(async (l) => {
+        // (the near and middle slices of the earlier sliced scene go: the far one, with the 3D settings, becomes the scene)
+        const legacy = (l: { scene?: unknown }) => typeof l.scene === 'object' && l.scene !== null ? (l.scene as { k?: number }).k ?? 0 : -1
+        const layers: Layer[] = await Promise.all(f.layers.filter((l) => legacy(l) <= 0).map(async (l) => {
           let canvas: HTMLCanvasElement
           if (l.url) {
             const img = await loadImage(l.url)
             canvas = newCanvas(img.naturalWidth, img.naturalHeight)
             ctx2d(canvas).drawImage(img, 0, 0)
           } else canvas = newCanvas(f.width, f.height)
-          return { id: l.id, name: l.name, visible: l.visible, opacity: l.opacity, matrix: l.matrix ?? [...IDENTITY], canvas, dirty: false, note: l.note, smart: l.smart, depth: l.depth }
+          let zbuf: Float32Array | undefined
+          if (l.scene === true && l.zurl) {
+            const z = await decodeZ(l.zurl).catch(() => null)
+            if (z && z.w === canvas.width && z.h === canvas.height) zbuf = z.zbuf
+          }
+          return { id: l.id, name: l.name, visible: l.visible, opacity: l.opacity, matrix: l.matrix ?? [...IDENTITY], canvas, dirty: false,
+            note: l.note, smart: l.smart, depth: l.depth, ...(l.scene === true ? { scene: true, zbuf } : {}) } as Layer
         }))
+        if (kind === 'frames') toScene(layers)
         if (!layers.length) layers.push({ ...newLayer('Background', f.width, f.height, '#ffffff'), id: 'bg' })
         // an asset is one plain image: one made with several layers (or a moved one) is flattened, and saved so when opened
         if (kind === 'assets' && (layers.length > 1 || !isPlain(layers[0], f.width, f.height))) {
@@ -182,6 +196,7 @@ export default function Editor() {
       return
     }
     setPickerError('')
+    setUnits(p.units)
     setProject(p)
     projectRef.current = p
     sessionStorage.setItem(OPEN_PROJECT, slug)
@@ -239,9 +254,12 @@ export default function Editor() {
       undoStack.current = h.undo
       redoStack.current = h.redo
       setSelection(null)
+      setPicking(false)
+      setStage((s) => (s?.kind === 'frame' ? null : s))
       setStatus(`${d.name}: ${d.width}×${d.height}, ${d.layers.length} layer${d.layers.length === 1 ? '' : 's'}`)
       bump()
       if (d.layers.some((l) => l.dirty)) scheduleSave()
+      fillDepth(d)
     } catch (e) {
       setStatus(`Could not open the frame: ${(e as Error).message}`)
     }
@@ -254,11 +272,7 @@ export default function Editor() {
     saveTimer.current = undefined
     if (!d || !p) return
     const sent = d.layers.filter((l) => l.dirty)
-    const body: FrameJson = {
-      id: d.id, name: d.name, width: d.width, height: d.height, activeLayer: d.activeId,
-      layers: d.layers.map((l) => ({ id: l.id, name: l.name, visible: l.visible, opacity: l.opacity, matrix: l.matrix,
-        note: l.note, smart: l.smart, depth: l.depth, image: l.dirty ? l.canvas.toDataURL('image/png') : undefined })),
-    }
+    const body: FrameJson = { id: d.id, name: d.name, width: d.width, height: d.height, activeLayer: d.activeId, layers: d.layers.map(layerJson) }
     sent.forEach((l) => (l.dirty = false))
     const thumb = composite(d, { background: '#ffffff', scale: Math.min(1, 320 / d.width) }).toDataURL('image/jpeg', 0.85)
     setSaveState('saving')
@@ -321,10 +335,14 @@ export default function Editor() {
   // Assets are single images: they become layers in frames, but never have layers of their own.
   const NO_ASSET_LAYERS = 'Assets are single images without layers: drag it onto a frame, or make a new frame from it'
   const isAssetOpen = () => docRef.current?.kind === 'assets'
+  /** A drawn layer above `ref` (never under the smart scene); in a frame with a scene it gets a depth: the scene
+   *  covers it where it is nearer. */
   const insertAbove = (layer: Layer, ref: Layer | null) => {
     const d = docRef.current!
     if (d.kind === 'assets') throw new Error(NO_ASSET_LAYERS)
-    const i = ref ? d.layers.indexOf(ref) : d.layers.length - 1
+    const sc = sceneOf(d)
+    const i = Math.max(ref ? d.layers.indexOf(ref) : d.layers.length - 1, sc ? d.layers.indexOf(sc) : -1)
+    if (sc && layer.depth === undefined) layer.depth = defaultDepth(sc)
     d.layers.splice(i + 1, 0, layer)
     d.activeId = layer.id
   }
@@ -347,18 +365,25 @@ export default function Editor() {
   }
   const deleteLayer = () => {
     const d = docRef.current
-    if (!d || !active || d.layers.length < 2) return
-    pushUndo('Delete layer')
+    if (!d || !active || (d.layers.length < 2 && !active.scene)) return
+    pushUndo(active.scene ? 'Remove smart scene' : 'Delete layer')
     const i = d.layers.indexOf(active)
     d.layers.splice(i, 1)
-    d.activeId = d.layers[Math.max(0, i - 1)].id
+    if (active.scene) {
+      d.layers.unshift({ ...newLayer('Background', d.width, d.height, '#ffffff'), id: uid() })
+      setStage(null)
+      setStatus('Removed the smart scene; a white background is under the drawn layers again. Ctrl+Z brings it back')
+    }
+    d.activeId = d.layers[Math.max(0, Math.min(d.layers.length - 1, i - 1))].id
     changed()
   }
+  const SCENE_FIXED = 'The smart scene is always at the bottom; set a layer\u2019s depth to put it behind or in front of things in the scene'
   const moveLayer = (dir: 1 | -1) => {
     const d = docRef.current
     if (!d || !active) return
     const i = d.layers.indexOf(active), j = i + dir
     if (j < 0 || j >= d.layers.length) return
+    if (active.scene || d.layers[j].scene) return setStatus(SCENE_FIXED)
     pushUndo('Reorder layers')
     ;[d.layers[i], d.layers[j]] = [d.layers[j], d.layers[i]]
     changed()
@@ -373,6 +398,7 @@ export default function Editor() {
     const t = order.findIndex((l) => l.id === targetId)
     if (t < 0) return
     const at = above ? t + 1 : t // d.layers is bottom first
+    if (d.layers[from].scene || (order[0]?.scene && at === 0)) return setStatus(SCENE_FIXED)
     if (at === from) return
     pushUndo('Reorder layers')
     order.splice(at, 0, d.layers[from])
@@ -568,13 +594,13 @@ export default function Editor() {
       disabled: !vcamBg(d) || !!adjust, run: () => { const b = vcamBg(docRef.current); if (b) setVcam({ docId: docRef.current!.id, layerId: b.id }) } }] })
   }
   /** The 3D background the virtual camera starts from: the frame's visible one (the top one if several show). */
-  const vcamBg = (d: FrameDoc | null | undefined) => d?.kind === 'frames' ? [...d.layers].reverse().find((l) => l.visible && l.smart?.kind === '3d') ?? null : null
+  const vcamBg = (d: FrameDoc | null | undefined) => (d?.kind === 'frames' ? sceneOf(d) : null)
   /** The virtual camera's shot into a frame: the background's new render and camera, each layer warped to where its
    *  card landed (hidden when it went behind the camera), with its new depth. Layers are matched by their index. */
   const applyVcam = (d: FrameDoc, r: VcamResult) => {
     const b = d.layers[r.bg.index]
     if (!b) throw new Error('the frame changed')
-    Object.assign(b, { canvas: r.bg.canvas, smart: r.bg.smart, name: short(r.bg.name, 40), matrix: [...IDENTITY], dirty: true, bounds: null })
+    Object.assign(b, { canvas: r.bg.canvas, zbuf: r.bg.zbuf, smart: r.bg.smart, ...(b.scene ? { note: r.bg.name } : { name: short(r.bg.name, 40) }), matrix: [...IDENTITY], dirty: true, bounds: null })
     for (const x of r.layers) {
       const l = d.layers[x.index]
       if (!l) continue
@@ -621,11 +647,7 @@ export default function Editor() {
       const d = await loadDoc(p.slug, ids[i])
       if (d.width === s.width && d.height === s.height) continue
       refit(d, s.width, s.height)
-      const body: FrameJson = {
-        id: d.id, name: d.name, width: d.width, height: d.height, activeLayer: d.activeId,
-        layers: d.layers.map((l) => ({ id: l.id, name: l.name, visible: l.visible, opacity: l.opacity, matrix: l.matrix,
-          note: l.note, smart: l.smart, depth: l.depth, image: l.dirty ? l.canvas.toDataURL('image/png') : undefined })),
-      }
+      const body: FrameJson = { id: d.id, name: d.name, width: d.width, height: d.height, activeLayer: d.activeId, layers: d.layers.map(layerJson) }
       d.layers.forEach((l) => (l.dirty = false))
       const thumb = composite(d, { background: '#ffffff', scale: Math.min(1, 320 / d.width) }).toDataURL('image/jpeg', 0.85)
       await api.saveFrame(p.slug, body, thumb, 'frames')
@@ -812,7 +834,7 @@ export default function Editor() {
     const a = assetsRef.current.find((x) => x.id === id)
     if (!d || !a) return
     if (d.kind === 'assets') return setStatus('An asset is open: open a frame to add the asset to it as a layer')
-    if (a.model) return openWindow({ asset: a }) // a 3D asset: find the shot in its window first
+    if (a.model) return openScene(a) // a 3D asset: find the view in the scene editor first
     const canvas = await assetImage(id)
     if (docRef.current !== d) return // another frame opened meanwhile
     const s = Math.min(1, (0.9 * d.width) / canvas.width, (0.9 * d.height) / canvas.height)
@@ -820,7 +842,8 @@ export default function Editor() {
     pushUndo('Add asset')
     const l: Layer = { id: uid(), name: a.name, visible: true, opacity: 1, matrix: [s, 0, 0, s, c.x - (s * canvas.width) / 2, c.y - (s * canvas.height) / 2],
       canvas, dirty: true, note: `asset: ${a.name}` }
-    if (ref === null) { d.layers.unshift(l); d.activeId = l.id } // under everything
+    if (ref === null && !sceneOf(d)) { d.layers.unshift(l); d.activeId = l.id } // under everything
+    else if (ref === null) insertAbove(l, sceneOf(d))
     else insertAbove(l, ref ?? d.layers.find((x) => x.id === d.activeId) ?? null)
     changed(l)
     setTool('move')
@@ -859,7 +882,7 @@ export default function Editor() {
     if (!p) return
     const open = docRef.current
     setMenu({ x: e.clientX, y: e.clientY, title: a.name, items: [
-      { label: a.model ? 'Open to find a shot…' : 'Open to place it…', icon: a.model ? <Box size={14} /> : <ImageIcon size={14} />, run: () => openWindow({ asset: a }) },
+      { label: a.model ? 'Open to find a view…' : 'Open to place it…', icon: a.model ? <Box size={14} /> : <ImageIcon size={14} />, run: () => (a.model ? openScene(a) : openWindow({ asset: a })) },
       ...(a.model ? [] : [{ label: open?.kind === 'frames' ? `Add to “${short(open.name, 18)}” as it is` : 'Add to a frame as it is (open a frame first)',
         icon: <Plus size={14} />, run: () => addAssetLayer(a.id), disabled: open?.kind !== 'frames' },
       { label: 'New frame from this asset', icon: <FilePlus2 size={14} />, run: () => frameFromAsset(a.id) }]),
@@ -886,62 +909,131 @@ export default function Editor() {
 
   // --- the asset window and smart layers -------------------------------------------------------------------------------
   const openWindow = (o: WindowOpen) => { setWin(o); setWinFocus(true) }
-  /** A click on a smart layer opens its asset in the window again, as the layer was made. */
+  /** A click on a smart layer opens its asset again, as the layer was made: a placed picture in the asset window, the
+   *  smart scene in the scene editor (live). */
   const openSmart = (l: Layer) => {
     const a = assetsRef.current.find((x) => x.id === l.smart!.asset)
     if (!a) return setStatus(`The asset "${short(l.name, 24)}" was made from is gone`)
+    if (l.scene) { closeWin(); setPicking(false); return setStage({ kind: 'frame', docId: docRef.current!.id }) }
     if (win?.layerId === l.id) return
     openWindow({ asset: a, smart: l.smart, layerId: l.id })
   }
-  /** Make this 3D background the one that shows: the frame's other 3D backgrounds are hidden. */
-  const useBackground = (l: Layer) => {
-    const d = docRef.current
-    if (!d) return
-    pushUndo('Switch background')
-    for (const x of d.layers) if (x.smart?.kind === '3d') x.visible = x === l
-    changed(l, false)
-    setStatus(`"${short(l.name, 30)}" is the background now`)
-  }
-  /** The asset window's Add: into the open frame (a new frame when none is open). A 3D shot is a background: at the
-   *  bottom, just above the 3D backgrounds already there (or above the layer it was opened from), which are hidden; a
-   *  plain white Background layer stays under it. A picture goes above the active layer (or the layer it came from,
-   *  which is hidden). */
+  /** A 3D asset on its own in the scene editor (a frame from its view, or the view as the open frame's scene). */
+  const openScene = (a: Asset) => { closeWin(); setPicking(false); setStage({ kind: 'asset', assetId: a.id }) }
+  /** The asset window's Add (a placed picture): above the active layer (or the layer it came from, which is hidden);
+   *  into a new frame when none is open. */
   const addSmart = async (canvas: HTMLCanvasElement, smart: SmartMeta, name: string) => {
     const p = projectRef.current
     if (!p) return
     let d = docRef.current
     if (!d || d.kind !== 'frames') {
       try {
-        await flushSave()
-        const f = await api.addFrame(p.slug, { name: short(name, 40) })
-        const fresh = await api.project(p.slug)
-        setProject(fresh)
-        projectRef.current = fresh
-        setNav({ where: 'frames', id: f.id })
-        await openFrame(f.id, p.slug)
+        d = await newFrameDoc(name)
       } catch (e) { return setStatus(`Could not make a frame: ${(e as Error).message}`) }
-      d = docRef.current
-      if (!d || d.kind !== 'frames') return
+      if (!d) return
     }
     const from = win?.layerId ? d.layers.find((x) => x.id === win.layerId) ?? null : null
-    pushUndo(smart.kind === '3d' ? 'Add 3D background' : 'Add picture')
-    const l: Layer = { id: uid(), name: short(name, 40), visible: true, opacity: 1, matrix: [...IDENTITY], canvas, dirty: true,
-      note: smart.kind === '3d' ? '3D background' : 'placed picture', smart }
-    if (smart.kind === '3d') {
-      const bgs = d.layers.filter((x) => x.smart?.kind === '3d')
-      bgs.forEach((x) => { x.visible = false })
-      const at = from ? d.layers.indexOf(from) + 1 : bgs.length ? d.layers.indexOf(bgs[bgs.length - 1]) + 1 : plainWhite(d.layers[0]) ? 1 : 0
-      d.layers.splice(at, 0, l)
-      d.activeId = l.id
-    } else {
-      if (from) from.visible = false
-      insertAbove(l, from ?? d.layers.find((x) => x.id === d!.activeId) ?? null)
-    }
+    pushUndo('Add picture')
+    const l: Layer = { id: uid(), name: short(name, 40), visible: true, opacity: 1, matrix: [...IDENTITY], canvas, dirty: true, note: 'placed picture', smart }
+    if (from) from.visible = false
+    insertAbove(l, from ?? d.layers.find((x) => x.id === d!.activeId) ?? null)
     changed(l)
     setWin((w) => w && { ...w, smart, layerId: l.id }) // the window now belongs to the new layer
-    setStatus(smart.kind === '3d'
-      ? `Added the shot as the background of "${short(d.name, 24)}"${from ? '; the old one is hidden' : ''}. Click it in Layers to move the camera again`
-      : `Added "${short(name, 30)}" to "${short(d.name, 24)}". Click it in Layers to place it again`)
+    setStatus(`Added "${short(name, 30)}" to "${short(d.name, 24)}". Click it in Layers to place it again`)
+  }
+  /** A new frame (after the open one), opened; its document. */
+  const newFrameDoc = async (name: string) => {
+    const p = projectRef.current!
+    await flushSave()
+    const f = await api.addFrame(p.slug, { name: short(name, 40), after: docRef.current?.kind === 'frames' ? docRef.current.id : undefined })
+    const fresh = await api.project(p.slug)
+    setProject(fresh)
+    projectRef.current = fresh
+    setNav({ where: 'frames', id: f.id })
+    await openFrame(f.id, p.slug)
+    const d = docRef.current as FrameDoc | null
+    return d?.id === f.id ? d : null
+  }
+  /** A view of a 3D asset as the frame's smart scene: in place of the scene it had, or of its plain white background. */
+  const putScene = (d: FrameDoc, s: Shot, label: string) => {
+    pushUndo(label)
+    let sc = sceneOf(d)
+    if (!sc) {
+      sc = { id: uid(), name: 'Smart scene', visible: true, opacity: 1, matrix: [...IDENTITY], canvas: s.canvas, dirty: true, scene: true }
+      while (d.layers.length && plainWhite(d.layers[0])) d.layers.shift()
+      d.layers.unshift(sc)
+    }
+    d.activeId = sc.id
+    Object.assign(sc, { canvas: s.canvas, zbuf: s.zbuf, smart: s.smart, note: s.name, matrix: [...IDENTITY], dirty: true, bounds: null })
+    changed(sc)
+  }
+  /** The scene editor, live: the frame's scene changed (the camera, an object, the look). */
+  const sceneCommit = (docId: string, s: Shot) => {
+    const d = docRef.current
+    if (!d || d.id !== docId) return
+    putScene(d, s, 'Scene')
+  }
+  const sceneNewFrame = async (s: Shot) => {
+    try {
+      const d = await newFrameDoc(assetsRef.current.find((a) => a.id === s.smart.asset)?.name || 'Scene')
+      if (!d) return
+      putScene(d, s, 'Smart scene')
+      setStage({ kind: 'frame', docId: d.id })
+      setStatus(`New frame "${short(d.name, 24)}" with this view as its smart scene. Changes now go straight into it`)
+    } catch (e) { setStatus(`Could not make a frame: ${(e as Error).message}`) }
+  }
+  const sceneUseInFrame = (s: Shot) => {
+    const d = docRef.current
+    if (!d || d.kind !== 'frames') return
+    putScene(d, s, 'Smart scene')
+    setStage({ kind: 'frame', docId: d.id })
+    setStatus(`This view is now the smart scene of "${short(d.name, 24)}". Changes go straight into it; Ctrl+Z undoes them`)
+  }
+  /** A frame's scene without its distances (made before they were kept): rendered again, once, for them. */
+  const depthJobs = useRef(new Set<string>())
+  const fillDepth = async (d: FrameDoc) => {
+    const sc = sceneOf(d)
+    if (!sc || sc.zbuf || sc.smart?.kind !== '3d' || depthJobs.current.has(d.id)) return
+    const id = sc.smart.asset
+    const a = assetsRef.current.find((x) => x.id === id) ?? (await api.assets(projectRef.current!.slug)).find((x) => x.id === id)
+    if (!a?.model) return
+    depthJobs.current.add(d.id)
+    try {
+      const r = await renderShot(a, sc.smart as Smart3D, sc.canvas.width, sc.canvas.height)
+      if (!d.layers.includes(sc)) return
+      const sm = sc.smart as Smart3D
+      Object.assign(sc, { canvas: r.canvas, zbuf: r.zbuf, matrix: [...IDENTITY], dirty: true, bounds: null, // (the picture again too: whole)
+        note: `${a.name} · ${Math.round(sm.lens * (sm.moves?.zoom ?? 1))} mm` })
+      if (docRef.current === d) { bump(); scheduleSave() }
+      else saveOther(d)
+    } catch (e) { setStatus(`Could not work out the scene's distances: ${(e as Error).message}`) } finally { depthJobs.current.delete(d.id) }
+  }
+  const saveOther = async (d: FrameDoc) => {
+    const p = projectRef.current
+    if (!p) return
+    const body: FrameJson = { id: d.id, name: d.name, width: d.width, height: d.height, activeLayer: d.activeId, layers: d.layers.map(layerJson) }
+    d.layers.forEach((l) => (l.dirty = false))
+    await api.saveFrame(p.slug, body, undefined, d.kind).catch(() => d.layers.forEach((l) => (l.dirty = true)))
+  }
+  /** Pick a depth from the scene: the next click in the frame. */
+  const pickDepthAt = (at: Pt) => {
+    setPicking(false)
+    const d = docRef.current, l = active
+    if (!d || !l || l.scene) return
+    const z = sceneDepthAt(d, at)
+    if (z === null) return setStatus('Nothing of the scene there to measure (or it is the floor): try a wall, a pillar, furniture')
+    pushUndo('Layer depth')
+    l.depth = Math.round(z * 0.98 * 100) / 100 // (just in front of what was clicked)
+    changed(l, false)
+    setStatus(`"${short(l.name, 24)}" now stands at ${fmtDist(l.depth)}, just in front of what you clicked`)
+  }
+  const setUnitsPref = async (u: 'm' | 'ft') => {
+    const p = projectRef.current
+    if (!p) return
+    const info = await api.setUnits(p.slug, u)
+    setUnits(info.units)
+    setProject((x) => x && { ...x, units: info.units })
+    setStatus(`Distances now show in ${info.units === 'ft' ? 'feet' : 'metres'}`)
   }
   /** The 3D window's edits as a new 3D asset (the original stays as it was). */
   const saveModel = async (name: string, glb: ArrayBuffer) => {
@@ -975,6 +1067,7 @@ export default function Editor() {
       { label: 'Show project folder', icon: <FolderOpen size={14} />, run: () => api.reveal(p.slug) },
       { label: 'Export timeline…', icon: <Film size={14} />, run: () => setExporting(true) },
       { label: `Frame shape (${ratioText(p.frameWidth, p.frameHeight)})…`, icon: <RectangleHorizontal size={14} />, run: () => setShaping(true) },
+      { label: p.units === 'ft' ? 'Units: feet (switch to metres)' : 'Units: metres (switch to feet)', run: () => setUnitsPref(p.units === 'ft' ? 'm' : 'ft') },
       { label: 'About Storyboard Assistant', icon: <Info size={14} />, run: () => setAbout(true) },
       { label: 'Close project', icon: <LogOut size={14} />, run: closeProject },
     ] })
@@ -998,7 +1091,8 @@ export default function Editor() {
     setNav({ where: 'assets', id })
     const a = assetsRef.current.find((x) => x.id === id)
     if (!a) return
-    openWindow({ asset: a })
+    if (a.model) openScene(a)
+    else openWindow({ asset: a })
   }
   const step = (dir: 'left' | 'right' | 'up' | 'down') => {
     if (!nav) return
@@ -1047,6 +1141,7 @@ export default function Editor() {
     if (mod && e.shiftKey && k === 'n') { e.preventDefault(); return addLayer() }
     if (mod && k === '0') { e.preventDefault(); return setFitSignal((n) => n + 1) }
     if (mod) return
+    if (k === 'escape' && picking) return setPicking(false)
     if (k.startsWith('arrow') && nav) { e.preventDefault(); return step(k.slice(5) as 'left' | 'right' | 'up' | 'down') }
     if (k === 'v') setTool('move')
     else if (k === 'b') setTool('brush')
@@ -1067,6 +1162,21 @@ export default function Editor() {
   }, [])
 
   const curBrush = brushTools.get(isPaintTool(tool) ? tool : 'brush')
+  const sceneStage = (() => {
+    if (!stage) return null
+    if (stage.kind === 'frame') {
+      const sc = doc?.id === stage.docId ? sceneOf(doc) : null
+      const a = sc?.smart?.kind === '3d' ? assets.find((x) => x.id === sc.smart!.asset) : null
+      return sc && a?.model ? { key: `f:${doc!.id}:${a.id}`, asset: a, live: { doc: doc!, version }, start: sc.smart as Smart3D } : null
+    }
+    const a = assets.find((x) => x.id === stage.assetId)
+    return a?.model ? { key: `a:${a.id}`, asset: a, live: null, start: null } : null
+  })()
+  const hasScene = !!sceneOf(doc)
+  // a drawn layer became the active one (picked, added, pasted): the drawing tools come back
+  useEffect(() => {
+    if (stage?.kind === 'frame' && active && !active.scene) setStage(null)
+  }, [doc?.activeId]) // eslint-disable-line react-hooks/exhaustive-deps
   const layersTopFirst = doc ? [...doc.layers].reverse() : []
   const clipButtons = (
     <div className="ed-clip">
@@ -1084,7 +1194,7 @@ export default function Editor() {
   if (!project) return ready ? <ProjectPicker error={pickerError} onOpen={(info) => openProject(info.slug)} /> : <div className="pp" />
 
   return (
-    <div className={`ed paste-${pasteTo} ${clip ? 'has-clip' : ''}`} onPointerDownCapture={(e) => {
+    <div className={`ed paste-${pasteTo} ${clip ? 'has-clip' : ''} ${sceneStage ? 'scene-on' : ''}`} onPointerDownCapture={(e) => {
       const t = e.target as HTMLElement
       if (t.closest('.aw')) return
       setWinFocus(false)
@@ -1111,67 +1221,76 @@ export default function Editor() {
       </header>
       {busy && <BusyCard label={busy} stage="" />}
 
-      <aside className="ed-tools">
-        <div className="ed-toolgrid">
-          <ToolButton on={tool === 'move'} onClick={() => setTool('move')} label="Picker: move, scale, rotate, skew (V)"><MousePointer2 size={18} /></ToolButton>
-          <ToolButton on={tool === 'brush'} onClick={() => setTool('brush')} label="Pen / brush (B)"><BrushIcon size={18} /></ToolButton>
-          <ToolButton on={tool === 'eraser'} onClick={() => setTool('eraser')} label="Eraser (E)"><Eraser size={18} /></ToolButton>
-          <ToolButton on={tool === 'dodge'} onClick={() => setTool('dodge')} label="Dodge: lighten (O)"><SunDim size={18} /></ToolButton>
-          <ToolButton on={tool === 'burn'} onClick={() => setTool('burn')} label="Burn: darken (O)"><Flame size={18} /></ToolButton>
-          <ToolButton on={tool === 'lasso'} onClick={() => setTool('lasso')} label="Lasso (L)"><Lasso size={18} /></ToolButton>
-        </div>
-        <div className="ed-options">
-          {isPaintTool(tool) && <BrushOptions tool={tool} tools={brushTools} color={fg} selection={!!selection} onStatus={setStatus} />}
-          {tool === 'move' && (
-            <>
-              <h4>Picker</h4>
-              <p className="ed-hint">Drag inside the box to move. Corner handles scale (Shift: free, Alt: from centre). Ctrl+side handle skews. Drag just outside a corner to rotate (Shift: 15°). Click other artwork to pick its layer.</p>
-              <button className="ed-btn" onClick={resetTransform} disabled={!active}><RotateCcw size={14} /> Reset transform</button>
-              {clipButtons}
-            </>
-          )}
-          {tool === 'lasso' && (
-            <>
-              <h4>Lasso</h4>
-              <p className="ed-hint">Draw around an area. Copy and cut, the brush and the adjustments then work inside it.</p>
-              <button className="ed-btn" onClick={selectAll} disabled={!doc}>Select all (Ctrl+A)</button>
-              <button className="ed-btn" onClick={() => setSelection(null)} disabled={!selection}>Deselect (Ctrl+D)</button>
-              <button className="ed-btn" onClick={() => clearSelection()} disabled={!selection || !active}>Clear inside (Del)</button>
-              {clipButtons}
-            </>
-          )}
-        </div>
-        <div className="ed-swatches">
-          <label className="sw fg" style={{ background: fg }} title="Foreground colour">
-            <input type="color" value={fg} onChange={(e) => setFg(e.target.value)} />
-          </label>
-          <label className="sw bg" style={{ background: bg }} title="Background colour">
-            <input type="color" value={bg} onChange={(e) => setBg(e.target.value)} />
-          </label>
-          <button className="sw-swap" onClick={() => { setFg(bg); setBg(fg) }} title="Swap colours (X)"><ArrowLeftRight size={12} /></button>
-          <button className="sw-reset" onClick={() => { setFg('#1a1a1a'); setBg('#ffffff') }} title="Default colours (D)" />
-        </div>
-      </aside>
+      {sceneStage ? (
+        <SceneEditor key={sceneStage.key} asset={sceneStage.asset} live={sceneStage.live} start={sceneStage.start}
+          frame={{ width: project.frameWidth, height: project.frameHeight }}
+          openFrame={!sceneStage.live && doc?.kind === 'frames' ? short(doc.name, 22) : null}
+          onCommit={(s) => sceneCommit(sceneStage.live!.doc.id, s)} onNewFrame={sceneNewFrame} onUseInFrame={sceneUseInFrame}
+          onSaveModel={saveModel} onStatus={setStatus} onClose={() => setStage(null)} />
+      ) : <>
+        <aside className="ed-tools">
+          <div className="ed-toolgrid">
+            <ToolButton on={tool === 'move'} onClick={() => setTool('move')} label="Picker: move, scale, rotate, skew (V)"><MousePointer2 size={18} /></ToolButton>
+            <ToolButton on={tool === 'brush'} onClick={() => setTool('brush')} label="Pen / brush (B)"><BrushIcon size={18} /></ToolButton>
+            <ToolButton on={tool === 'eraser'} onClick={() => setTool('eraser')} label="Eraser (E)"><Eraser size={18} /></ToolButton>
+            <ToolButton on={tool === 'dodge'} onClick={() => setTool('dodge')} label="Dodge: lighten (O)"><SunDim size={18} /></ToolButton>
+            <ToolButton on={tool === 'burn'} onClick={() => setTool('burn')} label="Burn: darken (O)"><Flame size={18} /></ToolButton>
+            <ToolButton on={tool === 'lasso'} onClick={() => setTool('lasso')} label="Lasso (L)"><Lasso size={18} /></ToolButton>
+          </div>
+          <div className="ed-options">
+            {isPaintTool(tool) && <BrushOptions tool={tool} tools={brushTools} color={fg} selection={!!selection} onStatus={setStatus} />}
+            {tool === 'move' && (
+              <>
+                <h4>Picker</h4>
+                <p className="ed-hint">Drag inside the box to move. Corner handles scale (Shift: free, Alt: from centre). Ctrl+side handle skews. Drag just outside a corner to rotate (Shift: 15°). Click other artwork to pick its layer.</p>
+                <button className="ed-btn" onClick={resetTransform} disabled={!active}><RotateCcw size={14} /> Reset transform</button>
+                {clipButtons}
+              </>
+            )}
+            {tool === 'lasso' && (
+              <>
+                <h4>Lasso</h4>
+                <p className="ed-hint">Draw around an area. Copy and cut, the brush and the adjustments then work inside it.</p>
+                <button className="ed-btn" onClick={selectAll} disabled={!doc}>Select all (Ctrl+A)</button>
+                <button className="ed-btn" onClick={() => setSelection(null)} disabled={!selection}>Deselect (Ctrl+D)</button>
+                <button className="ed-btn" onClick={() => clearSelection()} disabled={!selection || !active}>Clear inside (Del)</button>
+                {clipButtons}
+              </>
+            )}
+          </div>
+          <div className="ed-swatches">
+            <label className="sw fg" style={{ background: fg }} title="Foreground colour">
+              <input type="color" value={fg} onChange={(e) => setFg(e.target.value)} />
+            </label>
+            <label className="sw bg" style={{ background: bg }} title="Background colour">
+              <input type="color" value={bg} onChange={(e) => setBg(e.target.value)} />
+            </label>
+            <button className="sw-swap" onClick={() => { setFg(bg); setBg(fg) }} title="Swap colours (X)"><ArrowLeftRight size={12} /></button>
+            <button className="sw-reset" onClick={() => { setFg('#1a1a1a'); setBg('#ffffff') }} title="Default colours (D)" />
+          </div>
+        </aside>
 
-      <main className="ed-main">
-        <Workspace
-          doc={doc}
-          version={version}
-          tool={tool}
-          brush={curBrush}
-          color={fg}
-          selection={selection}
-          fitSignal={fitSignal}
-          onSelection={setSelection}
-          onBeforeChange={pushUndo}
-          onChanged={(id, kind) => changed(docRef.current?.layers.find((l) => l.id === id), kind === 'pixels')}
-          onActivate={setActive}
-          onPickColor={setFg}
-          onStatus={setStatus}
-          onDropAsset={addAssetLayer}
-          preview={null}
-        />
-      </main>
+        <main className="ed-main">
+          <Workspace
+            doc={doc}
+            version={version}
+            tool={tool}
+            brush={curBrush}
+            color={fg}
+            selection={selection}
+            fitSignal={fitSignal}
+            onSelection={setSelection}
+            onBeforeChange={pushUndo}
+            onChanged={(id, kind) => changed(docRef.current?.layers.find((l) => l.id === id), kind === 'pixels')}
+            onActivate={setActive}
+            onPickColor={setFg}
+            onStatus={setStatus}
+            onDropAsset={addAssetLayer}
+            preview={null}
+            onPickPoint={picking ? pickDepthAt : null}
+          />
+        </main>
+      </>}
 
       {doc?.kind === 'frames' && (() => {
         const info = project.frames.find((f) => f.id === doc.id)
@@ -1206,8 +1325,8 @@ export default function Editor() {
             {layersTopFirst.map((l) => (
               <LayerRow key={l.id} layer={l} active={l.id === doc?.activeId} version={version}
                 dropMark={layerDrop?.id === l.id ? (layerDrop.above ? 'above' : 'below') : null}
-                onSelect={() => { setActive(l.id); if (l.smart) openSmart(l) }} onToggle={() => toggleVisible(l)}
-                onUseBackground={l.smart?.kind === '3d' ? () => useBackground(l) : undefined}
+                onSelect={() => { setActive(l.id); setPicking(false); if (l.smart) openSmart(l); if (!l.scene) setStage(null) }} onToggle={() => toggleVisible(l)}
+                live={l.scene && sceneStage?.live?.doc === doc}
                 onRename={(name) => { pushUndo('Rename layer'); l.name = name; changed(l, false) }}
                 onDragOverRow={(above) => setLayerDrop((m) => (m?.id === l.id && m.above === above ? m : { id: l.id, above }))}
                 onDrop={(dragId) => { setLayerDrop(null); dropLayer(dragId, l.id, layerDrop?.id === l.id ? layerDrop.above : true) }}
@@ -1226,10 +1345,17 @@ export default function Editor() {
               </li>
             )}
           </ul>
-          {active && (
+          {active && !active.scene && (
             <div className="ed-opacity">
               <Slider label="Opacity" value={Math.round(active.opacity * 100)} min={0} max={100} unit="%"
                 onChange={(v) => { active.opacity = v / 100; changed(active, false) }} />
+              {hasScene && <DepthBox key={active.id} value={active.depth} picking={picking} onPick={() => setPicking((x) => !x)}
+                onStart={() => pushUndo('Layer depth')} onChange={(m) => { active.depth = m; changed(active, false) }} />}
+            </div>
+          )}
+          {active?.scene && (
+            <div className="ed-opacity ed-scene-note">
+              <p className="ed-hint">The smart scene: the frame's 3D view, whole. Each drawn layer has a depth; the scene covers it wherever the scene is nearer. Its controls are on the left.</p>
             </div>
           )}
         </section>
@@ -1416,9 +1542,9 @@ function Slider({ label, value, min, max, unit, onChange }: { label: string; val
   )
 }
 
-function LayerRow({ layer, active, dropMark, onSelect, onToggle, onUseBackground, onRename, onDragOverRow, onDrop, onAsset, onDragEnd }: {
+function LayerRow({ layer, active, live, dropMark, onSelect, onToggle, onRename, onDragOverRow, onDrop, onAsset, onDragEnd }: {
   layer: Layer; active: boolean; version: number; dropMark: 'above' | 'below' | null; onSelect: () => void; onToggle: () => void
-  onUseBackground?: () => void // a 3D background: make it the one that shows
+  live?: boolean // the smart scene, open in the scene editor
   onRename: (n: string) => void; onDragOverRow: (above: boolean) => void; onDrop: (dragId: string) => void
   onAsset: (assetId: string, above: boolean) => void; onDragEnd: () => void
 }) {
@@ -1432,7 +1558,8 @@ function LayerRow({ layer, active, dropMark, onSelect, onToggle, onUseBackground
     x.drawImage(layer.canvas, (c.width - layer.canvas.width * s) / 2, (c.height - layer.canvas.height * s) / 2, layer.canvas.width * s, layer.canvas.height * s)
   })
   return (
-    <li className={`ed-layer ${active ? 'on' : ''} ${layer.visible ? '' : 'hidden'} ${dropMark ? `drop-${dropMark}` : ''}`} onClick={onSelect} draggable
+    <li className={`ed-layer ${active ? 'on' : ''} ${layer.visible ? '' : 'hidden'} ${dropMark ? `drop-${dropMark}` : ''} ${layer.scene ? 'scene' : ''} ${live ? 'live' : ''}`}
+      onClick={onSelect} draggable={!layer.scene}
       onDragStart={(e) => { e.dataTransfer.setData('text/layer-id', layer.id); e.dataTransfer.effectAllowed = 'move' }}
       onDragOver={(e) => {
         const asset = e.dataTransfer.types.includes('text/asset-id')
@@ -1450,7 +1577,8 @@ function LayerRow({ layer, active, dropMark, onSelect, onToggle, onUseBackground
         if (id) onDrop(id)
       }}
       onDragEnd={onDragEnd}
-      title={layer.note ? `Made by: ${layer.note}` : undefined}>
+      title={layer.scene ? `Smart scene${layer.note ? `: ${layer.note}` : ''}. Click to edit it (camera, objects, look) in the main view`
+        : layer.note ? `Made by: ${layer.note}` : undefined}>
       <button className="ed-eye" onClick={(e) => { e.stopPropagation(); onToggle() }} title={layer.visible ? 'Hide' : 'Show'}>
         {layer.visible ? <Eye size={14} /> : <EyeOff size={14} />}
       </button>
@@ -1459,15 +1587,11 @@ function LayerRow({ layer, active, dropMark, onSelect, onToggle, onUseBackground
         ? <input autoFocus defaultValue={layer.name} onClick={(e) => e.stopPropagation()}
             onBlur={(e) => { setEditing(false); if (e.target.value.trim()) onRename(e.target.value.trim()) }}
             onKeyDown={(e) => { if (e.key === 'Enter' || e.key === 'Escape') (e.target as HTMLInputElement).blur() }} />
+        : layer.scene ? <span className="ed-scene-name">Smart scene{layer.note ? <em> · {layer.note}</em> : null}</span>
         : <span onDoubleClick={() => setEditing(true)}>{layer.name}</span>}
-      {layer.smart && <span className={`ed-layer-smart k${layer.smart.kind}`} title={layer.smart.kind === '3d'
-        ? '3D background: click to move its camera again' : 'Placed picture: click to place it again'}>{layer.smart.kind === '3d' ? '3D' : '2D'}</span>}
-      {onUseBackground && (
-        <button className="ed-eye" onClick={(e) => { e.stopPropagation(); onUseBackground() }}
-          title={layer.visible ? 'The background that shows' : 'Use this as the background (hides the other 3D backgrounds)'}>
-          {layer.visible ? <CircleDot size={13} /> : <Circle size={13} />}
-        </button>
-      )}
+      {!layer.scene && layer.depth !== undefined && <span className="ed-layer-depth" title="Its depth: the smart scene covers it where the scene is nearer">{fmtDist(layer.depth, 1)}</span>}
+      {layer.smart && <span className={`ed-layer-smart k${layer.smart.kind}`} title={layer.scene
+        ? 'Smart scene: click to edit it' : 'Placed picture: click to place it again'}>{layer.smart.kind === '3d' ? '3D' : '2D'}</span>}
     </li>
   )
 }
@@ -1714,6 +1838,95 @@ function flashPanel(to: PasteTo) {
 }
 
 /** A layer that is plain white paper all over (a new frame's Background): a 3D background goes above it. */
+/** A layer as the project keeps it: its pixels only when they changed (the scene's distances with its picture). */
+function layerJson(l: Layer): LayerJson {
+  return { id: l.id, name: l.name, visible: l.visible, opacity: l.opacity, matrix: l.matrix, note: l.note, smart: l.smart, depth: l.depth,
+    image: l.dirty ? l.canvas.toDataURL('image/png') : undefined,
+    ...(l.scene ? { scene: true, zimage: l.dirty && l.zbuf ? encodeZ(l.zbuf, l.canvas.width, l.canvas.height) : undefined } : {}) }
+}
+
+/** An older frame's 3D backgrounds become its smart scene: the one that showed (else the top one), at the bottom,
+ *  whole; the hidden ones and a plain white background under it go. Its distances are worked out when it opens. */
+function toScene(layers: Layer[]) {
+  if (layers.some((l) => l.scene)) return
+  const bgs = layers.filter((l) => l.smart?.kind === '3d')
+  if (!bgs.length) return
+  const keep = [...bgs].reverse().find((l) => l.visible) ?? bgs[bgs.length - 1]
+  const below = layers.slice(0, layers.indexOf(keep))
+  const rest = layers.filter((l) => l.smart?.kind !== '3d' && !(below.includes(l) && plainWhite(l)))
+  Object.assign(keep, { scene: true, note: keep.name, name: 'Smart scene', visible: true, dirty: true, zbuf: undefined })
+  layers.splice(0, layers.length, keep, ...rest)
+}
+
+const defaults = new WeakMap<Float32Array, number>()
+/** A new drawn layer's depth: about where people stand (DEFAULT_DEPTH), nearer in a small set (in front of its far
+ *  walls). */
+function defaultDepth(sc: Layer) {
+  const z = sc.zbuf
+  if (!z) return DEFAULT_DEPTH
+  let d = defaults.get(z)
+  if (d === undefined) {
+    const seen: number[] = []
+    for (let i = 0; i < z.length; i += 61) if (Number.isFinite(z[i])) seen.push(z[i])
+    seen.sort((a, b) => a - b)
+    const far = seen.length ? seen[Math.floor(seen.length * 0.9)] : Infinity
+    d = Math.max(0.3, Math.round(Math.min(DEFAULT_DEPTH, far * 0.6) * 10) / 10)
+    defaults.set(z, d)
+  }
+  return d
+}
+
+/** A drawn layer's depth (shown in the project's units): type it, or drag across the box to move the layer nearer
+ *  (left) or farther (right); the crosshair takes it from the scene (the next click in the frame). Empty: in front of
+ *  everything. */
+function DepthBox({ value, picking, onPick, onStart, onChange }: {
+  value: number | undefined; picking: boolean; onPick: () => void; onStart: () => void; onChange: (m: number | undefined) => void
+}) {
+  const [text, setText] = useState<string | null>(null) // (while typing)
+  const shown = value === undefined ? '' : toUnits(value).toFixed(2)
+  const commit = () => {
+    const t = text
+    setText(null)
+    if (t === null || t === shown) return
+    if (!t.trim()) { if (value !== undefined) { onStart(); onChange(undefined) } return }
+    const n = parseFloat(t)
+    if (!(n > 0)) return
+    const m = Math.round(fromUnits(n) * 100) / 100
+    if (m !== value) { onStart(); onChange(m) }
+  }
+  const scrub = (e: React.PointerEvent<HTMLInputElement>) => {
+    if (e.button !== 0 || document.activeElement === e.currentTarget) return
+    const el = e.currentTarget, x0 = e.clientX, v0 = value ?? DEFAULT_DEPTH
+    let on = false
+    const move = (ev: PointerEvent) => {
+      const dx = ev.clientX - x0
+      if (!on) {
+        if (Math.abs(dx) < 4) return
+        on = true
+        onStart()
+        el.blur()
+        setText(null)
+      }
+      onChange(Math.round(Math.min(999, Math.max(0.1, v0 * Math.exp(dx * 0.006))) * 100) / 100)
+    }
+    const up = () => { window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up) }
+    window.addEventListener('pointermove', move)
+    window.addEventListener('pointerup', up)
+  }
+  return (
+    <div className="ed-depth" title="How far the layer stands from the camera: the smart scene covers it wherever the scene is nearer. Type a distance, or drag across the box (left: nearer, right: farther). Empty: in front of everything">
+      <span>Depth</span>
+      <input type="text" inputMode="decimal" value={text ?? shown} placeholder="front" onPointerDown={scrub}
+        onFocus={() => setText(shown)} onChange={(e) => setText(e.target.value)} onBlur={commit}
+        onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur(); else if (e.key === 'Escape') { setText(shown); e.currentTarget.blur() } }} />
+      <em>{unitLabel()}</em>
+      <button className={`ed-icon ${picking ? 'on' : ''}`} onClick={onPick}
+        title={picking ? 'Click in the frame on something of the scene (Esc: cancel)' : 'Take the depth from the scene: click a wall, a pillar, furniture… in the frame; the layer goes just in front of it'}>
+        <Crosshair size={14} /></button>
+    </div>
+  )
+}
+
 function plainWhite(l: Layer | undefined) {
   if (!l || l.smart || !l.visible) return false
   const c = newCanvas(48, 48)
