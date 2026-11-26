@@ -815,3 +815,16 @@ input.ed-dur { width: 52px; background: var(--ed-panel-2); border-color: var(--e
 .aw-tones-steps i { flex: 1; border-radius: 2px; border: 1px solid var(--ed-line); }
 /* the Board style tab's groups: Edges, Fills, Grid */
 .aw-group { margin: 8px 0 0; font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; color: var(--ed-dim); border-top: 1px solid var(--ed-line); padding-top: 6px; }
+
+/* Windows and dialogs over the editor (asset window, virtual camera, dialogs): a lighter shell than the app, a light
+   rim and a dark outer ring, a lifted title bar, so they read as on top instead of blending into the dark editor */
+:root { --ed-win: #383a40; --ed-win-head: #45484f; --ed-win-rim: #6b6f79; }
+.aw, .ed-modal-body, .ed-dialog, .ed-gen {
+  background: var(--ed-win); border: 1px solid var(--ed-win-rim);
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.75), 0 24px 70px rgba(0, 0, 0, 0.75);
+}
+.aw-head { background: var(--ed-win-head); border-bottom-color: var(--ed-win-rim); }
+.aw-foot { background: var(--ed-win-head); border-top-color: var(--ed-win-rim); }
+.aw-side { border-right-color: var(--ed-win-rim); }
+.vc-back { background: rgba(6, 7, 9, 0.62); }
+.ed-modal { background: rgba(6, 7, 9, 0.62); }
