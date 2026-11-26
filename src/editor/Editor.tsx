@@ -242,7 +242,7 @@ export default function Editor() {
   /** Feature a frame (or an asset: kind "assets") in the main view; every tool works on either. */
   const openFrame = async (id: string, slug = projectRef.current?.slug, kind: DocKind = 'frames') => {
     if (!slug) return
-    if (docRef.current?.id === id) return
+    if (docRef.current?.id === id) return setStage(null) // (back from the scene editor to the frame)
     opening.current = id
     if (saveTimer.current !== undefined) saveRef.current() // saves the frame being left; no need to wait
     try {
@@ -255,7 +255,7 @@ export default function Editor() {
       redoStack.current = h.redo
       setSelection(null)
       setPicking(false)
-      setStage((s) => (s?.kind === 'frame' ? null : s))
+      setStage(null) // (a frame opened: its drawing tools)
       setStatus(`${d.name}: ${d.width}×${d.height}, ${d.layers.length} layer${d.layers.length === 1 ? '' : 's'}`)
       bump()
       if (d.layers.some((l) => l.dirty)) scheduleSave()
@@ -1175,7 +1175,7 @@ export default function Editor() {
   const hasScene = !!sceneOf(doc)
   // a drawn layer became the active one (picked, added, pasted): the drawing tools come back
   useEffect(() => {
-    if (stage?.kind === 'frame' && active && !active.scene) setStage(null)
+    if (stage && active && !active.scene) setStage(null)
   }, [doc?.activeId]) // eslint-disable-line react-hooks/exhaustive-deps
   const layersTopFirst = doc ? [...doc.layers].reverse() : []
   const clipButtons = (
