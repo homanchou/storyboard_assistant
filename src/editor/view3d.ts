@@ -245,13 +245,13 @@ void main() {
   gl_FragColor = vec4(c.rgb, c.a * opacity);
   #include <colorspace_fragment>
 }`
-// the scene's depth for the cards, the floor left out (the feet stand on it, never under it)
+// the scene's depth for the cards, the floor left out (as in the frame's distances: the floor never covers a layer)
 const FLOORLESS_FRAG = `uniform float floorTop; varying vec3 vW; varying float vZ;
 void main() { if (vW.y <= floorTop) discard; gl_FragColor = vec4(0.0); }`
 
-/** A layer over the live view: pinned to the camera (a frame-size picture at a depth), or its card in the world. */
+/** A layer over the live view: a frame-size picture at a depth, or its card in the world (seen from a moved camera). */
 export type LiveLayer = { canvas: HTMLCanvasElement; depth?: number; opacity: number }
-  | { stand: { corners: V3[]; src: HTMLCanvasElement }; opacity: number }
+  | { card: { corners: V3[]; src: HTMLCanvasElement }; opacity: number }
 
 function makeTarget(w: number, h: number) {
   // (linear and half float: bright lights and glowing materials keep their range for the tone mapping in the style pass)
@@ -665,8 +665,8 @@ export class View3D {
     this.layers = []
     this.frameH = frameH
     for (const l of list) {
-      if ('stand' in l) {
-        const { corners, src } = l.stand
+      if ('card' in l) {
+        const { corners, src } = l.card
         const tex = new THREE.CanvasTexture(src)
         tex.colorSpace = THREE.SRGBColorSpace
         tex.flipY = false // (picture uv: 0 at the top)
@@ -729,8 +729,6 @@ export class View3D {
       r.render(m, this.quadCam)
     }
   }
-  /** The floor's height (m): layers that stand in the scene stand on it. */
-  get floorY() { return this.groundY }
 
   captureShot(w: number, h: number): { canvas: HTMLCanvasElement; zbuf: Float32Array } {
     const canvas = this.capture(w, h)

@@ -15,7 +15,7 @@ import { api, readFileAsDataUrl, type Asset, type DocKind, type FrameInfo, type 
 import ShotNotes from './ShotNotes'
 import { FrameShapeDialog, ratioText, refit, type Shape } from './FrameShape'
 import AssetWindow, { type WindowOpen } from './AssetWindow'
-import { plant as plantLayer, poseOf, render as renderStand, repaint, slide as slideStand, type Stand } from './stand'
+import { bake, poseOf } from './cards'
 import SceneEditor, { renderShot, type Shot } from './SceneEditor'
 import { fmtDist, fromUnits, setUnits, toUnits, unitLabel } from './units'
 import { gltfToGlb, modelTile } from './view3d'
@@ -152,22 +152,13 @@ export default function Editor() {
             canvas = newCanvas(img.naturalWidth, img.naturalHeight)
             ctx2d(canvas).drawImage(img, 0, 0)
           } else canvas = newCanvas(f.width, f.height)
-          let stand: Stand | undefined
-          if (l.stand && l.srcurl) {
-            const img = await loadImage(l.srcurl).catch(() => null)
-            if (img) {
-              const src = newCanvas(img.naturalWidth, img.naturalHeight)
-              ctx2d(src).drawImage(img, 0, 0)
-              stand = { eye: l.stand.eye, corners: l.stand.corners, src }
-            }
-          }
           let zbuf: Float32Array | undefined
           if (l.scene === true && l.zurl) {
             const z = await decodeZ(l.zurl).catch(() => null)
             if (z && z.w === canvas.width && z.h === canvas.height) zbuf = z.zbuf
           }
           return { id: l.id, name: l.name, visible: l.visible, opacity: l.opacity, matrix: l.matrix ?? [...IDENTITY], canvas, dirty: false,
-            note: l.note, smart: l.smart, depth: l.depth, ...(stand ? { stand } : {}), ...(l.pinned ? { pinned: true } : {}), ...(l.scene === true ? { scene: true, zbuf } : {}) } as Layer
+            note: l.note, smart: l.smart, depth: l.depth, ...(l.scene === true ? { scene: true, zbuf } : {}) } as Layer
         }))
         if (kind === 'frames') toScene(layers)
         if (!layers.length) layers.push({ ...newLayer('Background', f.width, f.height, '#ffffff'), id: 'bg' })
@@ -337,7 +328,6 @@ export default function Editor() {
   const active = doc?.layers.find((l) => l.id === doc.activeId) ?? null
   const changed = (layer?: Layer, pixels = true) => {
     if (layer) { if (pixels) layer.dirty = true; layer.bounds = null }
-    if (layer?.stand && pixels) restand(layer)
     bump()
     scheduleSave()
   }
@@ -928,65 +918,12 @@ export default function Editor() {
       d.layers.unshift(sc)
     }
     d.activeId = sc.id
-    const was = sc.smart
     Object.assign(sc, { canvas: s.canvas, zbuf: s.zbuf, smart: s.smart, note: s.name, matrix: [...IDENTITY], dirty: true, bounds: null })
-    const now = s.smart
-    if (was?.kind === '3d' && now?.kind === '3d' && was.asset === now.asset) {
-      // the camera moved: each layer not yet in the world goes there as it was seen from where the camera was
-      if (JSON.stringify(was.cam) !== JSON.stringify(now.cam)) {
-        const before = poseOf(was), frame = { width: d.width, height: d.height }
-        for (const l of d.layers) {
-          if (l.scene || l.pinned || l.stand) continue
-          const st = plantLayer(l, before, frame, l.depth ?? DEFAULT_DEPTH)
-          if (st) { l.stand = st; l.depth = l.depth ?? DEFAULT_DEPTH }
-        }
-      }
-    } else for (const l of d.layers) delete l.stand // (another scene: the layers stay as they are in the frame)
-    for (const l of d.layers) if (l.stand) seeStand(d, l)
     changed(sc)
   }
-  /** The view of the frame's scene, for layers in it (null: the scene is not 3D). */
-  const viewOf = (d: FrameDoc) => {
-    const sm = sceneOf(d)?.smart
-    return sm?.kind === '3d' ? { pose: poseOf(sm), frame: { width: d.width, height: d.height } } : null
-  }
-  /** A layer in the scene drawn into the frame as the scene's camera sees it now. */
-  const seeStand = (d: FrameDoc, l: Layer) => {
-    const v = viewOf(d)
-    if (!v || !l.stand) return
-    const r = renderStand(l.stand, v.pose, v.frame)
-    Object.assign(l, { canvas: r.canvas ?? newCanvas(d.width, d.height), matrix: [...IDENTITY], depth: Math.round(r.depth * 100) / 100, dirty: true, bounds: null })
-  }
-  /** A layer in the scene drawn on or moved: what it shows now goes back onto its card. */
-  const restand = (l: Layer) => {
-    const d = docRef.current, v = d && viewOf(d)
-    if (!v || !l.stand) return
-    const s = repaint(l.stand, l, v.pose, v.frame)
-    l.stand = s ?? { ...l.stand, src: newCanvas(1, 1) }
-  }
-  /** The active layer in the scene (the default: it stays where it is in the world as the camera moves), or pinned
-   *  to the camera (it stays where it is in the frame). */
-  const setInScene = (on: boolean) => {
-    const d = docRef.current, l = active
-    if (!d || !l || l.scene || !l.pinned === on) return
-    pushUndo(on ? 'Layer in the scene' : 'Pin layer to camera')
-    if (on) delete l.pinned
-    else { l.pinned = true; delete l.stand }
-    l.dirty = true
-    changed(l, false)
-    setStatus(on ? `"${short(l.name, 24)}" is in the scene: as the camera moves it stays where it is, like a picture hung there`
-      : `"${short(l.name, 24)}" is pinned to the camera: it stays where it is in the frame as the camera moves`)
-  }
-  /** A layer's new depth: one in the scene moves toward or away from where it was drawn from (that view sees it the
-   *  same, the others nearer or farther). */
+  /** A layer's new depth. */
   const setDepth = (l: Layer, m: number | undefined) => {
-    const d = docRef.current, v = d && viewOf(d)
-    if (l.stand && v && m !== undefined) {
-      const s = slideStand(l.stand, v.pose, v.frame, m)
-      if (!s) return setStatus('Seen side-on from here: change its depth from another view')
-      l.stand = s
-      seeStand(d!, l)
-    } else l.depth = m
+    l.depth = m
     changed(l, false)
   }
   /** The scene editor, live: the frame's scene changed (the camera, an object, the look). */
@@ -995,13 +932,31 @@ export default function Editor() {
     if (!d || d.id !== docId) return
     putScene(d, s, 'Scene')
   }
-  const sceneNewFrame = async (s: Shot) => {
+  /** A new frame (after the open one) with this view as its smart scene. From a frame's scene moved (`from`), the
+   *  frame's drawn layers come too, each redrawn as the new camera sees it: flat again, with its new depth (cards.ts).
+   *  `from` is left as it was. */
+  const sceneNewFrame = async (s: Shot, from?: FrameDoc) => {
     try {
+      const was = from && sceneOf(from)?.smart, now = s.smart
+      const frame = from && { width: from.width, height: from.height }
+      const carry = from && frame && was?.kind === '3d' && now.kind === '3d' && was.asset === now.asset
+        ? from.layers.filter((l) => !l.scene).map((l) => ({ l, b: bake(l, poseOf(was), poseOf(now), frame, l.depth ?? DEFAULT_DEPTH) })) : []
       const d = await newFrameDoc(assetsRef.current.find((a) => a.id === s.smart.asset)?.name || 'Scene')
       if (!d) return
       putScene(d, s, 'Smart scene')
+      let n = 0
+      for (const { l, b } of carry) {
+        if (!b) continue
+        const nl: Layer = { id: uid(), name: l.name, visible: l.visible, opacity: l.opacity, matrix: b.matrix, canvas: b.canvas, dirty: true,
+          note: l.note, depth: Math.round(b.depth * 100) / 100 }
+        d.layers.push(nl)
+        d.activeId = nl.id
+        n++
+      }
+      if (n) changed()
       setStage({ kind: 'frame', docId: d.id })
-      setStatus(`New frame "${short(d.name, 24)}" with this view as its smart scene. Changes now go straight into it`)
+      setStatus(n ? `New frame "${short(d.name, 24)}" from this view: its ${n} drawn layer${n > 1 ? 's' : ''} redrawn as this camera sees ${n > 1 ? 'them' : 'it'}, flat, with new depths ("${short(from!.name, 20)}" is as it was)`
+        : `New frame "${short(d.name, 24)}" with this view as its smart scene. Changes now go straight into it`)
     } catch (e) { setStatus(`Could not make a frame: ${(e as Error).message}`) }
   }
   const sceneUseInFrame = (s: Shot) => {
@@ -1245,7 +1200,7 @@ export default function Editor() {
         <SceneEditor key={sceneStage.key} asset={sceneStage.asset} live={sceneStage.live} start={sceneStage.start}
           frame={{ width: project.frameWidth, height: project.frameHeight }}
           openFrame={!sceneStage.live && doc?.kind === 'frames' ? short(doc.name, 22) : null}
-          onCommit={(s) => sceneCommit(sceneStage.live!.doc.id, s)} onNewFrame={sceneNewFrame} onUseInFrame={sceneUseInFrame}
+          onCommit={(s) => sceneCommit(sceneStage.live!.doc.id, s)} onNewFrame={(s) => sceneNewFrame(s, sceneStage.live?.doc)} onUseInFrame={sceneUseInFrame}
           onSaveModel={saveModel} onStatus={setStatus} onClose={() => setStage(null)} />
       ) : <>
         <aside className="ed-tools">
@@ -1303,7 +1258,6 @@ export default function Editor() {
             onBeforeChange={pushUndo}
             onChanged={(id, kind) => {
               const l = docRef.current?.layers.find((x) => x.id === id)
-              if (l?.stand && kind === 'matrix') { l.dirty = true; restand(l) }
               changed(l, kind === 'pixels')
             }}
             onActivate={setActive}
@@ -1375,12 +1329,6 @@ export default function Editor() {
                 onChange={(v) => { active.opacity = v / 100; changed(active, false) }} />
               {hasScene && <DepthBox key={active.id} value={active.depth} picking={picking} onPick={() => setPicking((x) => !x)}
                 onStart={() => pushUndo('Layer depth')} onChange={(m) => setDepth(active, m)} />}
-              {hasScene && <div className="ed-seg ed-stand" role="radiogroup" aria-label="How the layer sits in the scene">
-                <button role="radio" aria-checked={!active.pinned} className={!active.pinned ? 'on' : ''} onClick={() => setInScene(true)}
-                  title="As the smart scene's camera moves, the layer stays where it is in the world: a picture on an invisible card, at its depth, square to the view it was drawn in">In the scene</button>
-                <button role="radio" aria-checked={!!active.pinned} className={active.pinned ? 'on' : ''} onClick={() => setInScene(false)}
-                  title="The layer stays where it is in the frame as the camera moves (still hidden where the scene is nearer than its depth)">Pinned to camera</button>
-              </div>}
             </div>
           )}
           {active?.scene && (
@@ -1868,8 +1816,7 @@ function layerJson(l: Layer): LayerJson {
   return { id: l.id, name: l.name, visible: l.visible, opacity: l.opacity, matrix: l.matrix, note: l.note, smart: l.smart, depth: l.depth,
     image: l.dirty ? l.canvas.toDataURL('image/png') : undefined,
     ...(l.scene ? { scene: true, zimage: l.dirty && l.zbuf ? encodeZ(l.zbuf, l.canvas.width, l.canvas.height) : undefined } : {}),
-    ...(l.pinned ? { pinned: true } : {}),
-    ...(l.stand ? { stand: { eye: l.stand.eye, corners: l.stand.corners }, srcimage: l.dirty ? l.stand.src.toDataURL('image/png') : undefined } : {}) }
+  }
 }
 
 /** An older frame's 3D backgrounds become its smart scene: the one that showed (else the top one), at the bottom,

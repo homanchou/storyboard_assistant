@@ -13,8 +13,8 @@ import { Box, Brush, ChevronDown, ChevronRight, Eye, EyeOff, FilePlus2, Info, La
 import { CameraControls, NO_MOVE, type CamMoves } from './camMoves'
 import { View3D, normStyle, toneSteps, DEFAULT_STYLE, type GizmoMode, type NavStyle, type SceneNode } from './view3d'
 import { borderIn, store, useSize, clamp } from './AssetWindow'
-import { sceneOf, DEFAULT_DEPTH, type FrameDoc } from './doc'
-import { plant, poseOf } from './stand'
+import { alphaBox, sceneOf, DEFAULT_DEPTH, type FrameDoc } from './doc'
+import { plant, poseOf } from './cards'
 import type { Asset, Smart3D, StyleJson, V3 } from './api'
 
 const NAV = 'storyboard.nav3d'
@@ -102,8 +102,7 @@ export default function SceneEditor(props: Props) {
     const { moves, lens, style } = cur.current
     const p = x.pose()
     return { kind: '3d', asset: asset.id, rig: x.rigJson(), moves, lens, edits: x.edits(), lights: x.lightState(), style,
-      cam: { pos: p.position.toArray() as V3, quat: p.quaternion.toArray() as [number, number, number, number], vfov: p.vfov, aspect: x.aspect },
-      floor: Math.round(x.floorY * 1000) / 1000 }
+      cam: { pos: p.position.toArray() as V3, quat: p.quaternion.toArray() as [number, number, number, number], vfov: p.vfov, aspect: x.aspect } }
   }
   const shot = (): Shot | null => {
     const x = v.current, m = meta()
@@ -112,8 +111,15 @@ export default function SceneEditor(props: Props) {
     return { canvas, zbuf, smart: m, name: `${asset.name} · ${Math.round(m.lens * m.moves.zoom)} mm` }
   }
 
-  // live: a moment after the last change (and not while a button is held), the frame gets the new view
+  // live: a moment after the last change (and not while a button is held), the frame gets the new view. A frame with
+  // drawings keeps its camera: a move is held (shown live, drawings and all) until it becomes a new frame or is
+  // cancelled, so the drawings are never redrawn in place.
   const committed = useRef(start ? JSON.stringify(start) : '')
+  const [pending, setPending] = useState(false)
+  const pendingRef = useRef(false)
+  pendingRef.current = pending
+  const camKey = (m: Smart3D) => [...m.cam.pos, ...m.cam.quat, m.cam.vfov].map((n) => Math.round(n * 1e5)).join()
+  const drawn = (d: FrameDoc) => d.layers.some((l) => !l.scene && alphaBox(l.canvas))
   const timer = useRef(0)
   const held = useRef(false)
   const schedule = () => {
@@ -127,9 +133,26 @@ export default function SceneEditor(props: Props) {
     if (!m || cur.current.state !== 'ready') return
     const json = JSON.stringify(m)
     if (json === committed.current) return
+    const { live: lv, start: base } = cur.current.props
+    if (lv && base && camKey(m) !== camKey(base) && drawn(lv.doc)) return setPending(true)
+    setPending(false)
     committed.current = json
     const s = shot()
     if (s) cur.current.props.onCommit(s)
+  }
+  /** The view back to the frame's scene as it is (a held camera move, and what changed with it, dropped). */
+  const revert = () => {
+    const x = v.current, st = cur.current.props.start
+    if (!x || !st) return
+    committed.current = JSON.stringify(st)
+    x.resetEdits()
+    x.applyEdits(st.edits ?? {}, st.lights)
+    x.setRig(st.rig)
+    setMoves({ ...NO_MOVE, ...st.moves })
+    setLens(st.lens)
+    setStyle(normStyle(st.style))
+    setPending(false)
+    tick((n) => n + 1)
   }
   useEffect(() => () => window.clearTimeout(timer.current), [])
 
@@ -161,7 +184,10 @@ export default function SceneEditor(props: Props) {
         if (live && !sceneOf(live.doc)?.zbuf) { committed.current = ''; commit() }
       } catch (e) { if (!stop) { setError(`Could not open the model: ${(e as Error).message}`); setState('error') } }
     })()
-    return () => { stop = true; view3.dispose(); canvas.remove(); v.current = null }
+    return () => {
+      if (pendingRef.current) cur.current.props.onStatus('The camera move was not kept: the frame keeps its view (New frame from this view keeps a move)')
+      stop = true; view3.dispose(); canvas.remove(); v.current = null
+    }
   }, []) // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => { v.current?.setSize(size.w, size.h) }, [size.w, size.h])
@@ -177,16 +203,8 @@ export default function SceneEditor(props: Props) {
   useEffect(() => {
     const x = v.current
     if (!live || !start || !x || state !== 'ready') return
-    const json = JSON.stringify(start)
-    if (json === committed.current) return
-    committed.current = json
-    x.resetEdits()
-    x.applyEdits(start.edits ?? {}, start.lights)
-    x.setRig(start.rig)
-    setMoves({ ...NO_MOVE, ...start.moves })
-    setLens(start.lens)
-    setStyle(normStyle(start.style))
-    tick((n) => n + 1)
+    if (JSON.stringify(start) === committed.current) return
+    revert()
   }, [start, state]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // the frame's drawn layers over the view, each cut (on the GPU, as the camera moves) where the scene is nearer
@@ -197,9 +215,9 @@ export default function SceneEditor(props: Props) {
     const d = live?.doc
     const sm = d && sceneOf(d)?.smart, pose = sm?.kind === '3d' ? poseOf(sm) : null
     x.setLayers(!d || !showLayers ? [] : d.layers.filter((l) => l.visible && !l.scene).map((l) => {
-      // in the scene: its card in the world (a layer not there yet goes there as the frame's camera sees it)
-      const st = l.stand ?? (!l.pinned && pose ? plant(l, pose, d, l.depth ?? DEFAULT_DEPTH) : null)
-      if (st) return { stand: st, opacity: l.opacity }
+      // a picture on a card in the world, at its depth as the frame's camera sees it: a moved camera sees it in perspective
+      const st = pose ? plant(l, pose, d, l.depth ?? DEFAULT_DEPTH) : null
+      if (st) return { card: st, opacity: l.opacity }
       const c = document.createElement('canvas')
       c.width = d.width
       c.height = d.height
@@ -362,7 +380,7 @@ export default function SceneEditor(props: Props) {
         <div className="sc-foot">
           {live ? <>
             <label className="m3-check"><input type="checkbox" checked={showLayers} onChange={(e) => setShowLayers(e.target.checked)} /> Show the drawn layers</label>
-            <p className="ed-hint">Changes go straight into the frame (Ctrl+Z undoes them). Pick a drawn layer to draw again.</p>
+            <p className="ed-hint">Changes go straight into the frame (Ctrl+Z undoes them). Once the frame has drawings, moving the camera makes a new frame from that view (or is cancelled): the frame keeps its view. Pick a drawn layer to draw again.</p>
           </> : <>
             <button className="ed-btn primary" onClick={() => take(props.onNewFrame)} disabled={state !== 'ready'}><FilePlus2 size={14} /> New frame from this view</button>
             {props.openFrame && <button className="ed-btn" onClick={() => take(props.onUseInFrame)} disabled={state !== 'ready'}
@@ -376,6 +394,12 @@ export default function SceneEditor(props: Props) {
             onContextMenu={(e) => e.preventDefault()} onAuxClick={(e) => e.preventDefault()} onMouseDown={(e) => { if (e.button === 1) e.preventDefault() }} />
           <div className="aw-border" style={{ left: b.x, top: b.y, width: b.w, height: b.h }} />
           {live && <span className="sc-badge">Live: {live.doc.name}</span>}
+          {live && pending && <div className="sc-pending" role="alert">
+            <span title={`“${live.doc.name}” keeps its view and drawings`}>Camera moved: the frame keeps its view</span>
+            <button className="ed-btn primary" onClick={() => { const s = shot(); if (!s) return; committed.current = JSON.stringify(s.smart); setPending(false); props.onNewFrame(s) }}
+              title="A new frame after this one with this view; its drawn layers redrawn as this camera sees them, flat, with new depths"><FilePlus2 size={14} /> New frame from this view</button>
+            <button className="ed-btn" onClick={revert} title="Back to the frame's view">Cancel</button>
+          </div>}
           {state !== 'ready' && <p className="aw-msg">{state === 'error' ? <span className="ex-error">{error}</span> : <><Loader2 size={18} className="ed-spin" /> Opening {asset.name}…</>}</p>}
         </div>
       </main>
