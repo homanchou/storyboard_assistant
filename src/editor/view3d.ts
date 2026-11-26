@@ -19,7 +19,6 @@ import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
 import { GLTFExporter } from 'three/examples/jsm/exporters/GLTFExporter.js'
 import { TransformControls } from 'three/examples/jsm/controls/TransformControls.js'
 import { NO_MOVE, type CamMoves } from './camMoves'
-import { inverse3, squareToQuad } from './warp'
 import type { CamRig, NodeEdit, SceneEdits, StyleJson, V3 } from './api'
 
 export type NavStyle = 'maya' | 'blender'
@@ -251,7 +250,9 @@ void main() { if (vW.y <= floorTop) discard; gl_FragColor = vec4(0.0); }`
 
 /** A layer over the live view: a frame-size picture at a depth, or its card in the world (seen from a moved camera). */
 export type LiveLayer = { canvas: HTMLCanvasElement; depth?: number; opacity: number }
-  | { card: { corners: V3[]; src: HTMLCanvasElement }; opacity: number }
+  | { card: { corners: V3[]; src: HTMLCanvasElement }; opacity: number; front?: boolean } // (front: no depth, in front of everything)
+/** A camera in the world: position, rotation, vertical fov (degrees). */
+export type ShotPose = { position: THREE.Vector3; quaternion: THREE.Quaternion; vfov: number }
 
 function makeTarget(w: number, h: number) {
   // (linear and half float: bright lights and glowing materials keep their range for the tone mapping in the style pass)
@@ -303,6 +304,13 @@ export class View3D {
   style: StyleJson = { ...DEFAULT_STYLE }
   selected: THREE.Object3D | null = null
   onChange: () => void = () => {} // the camera, selection or an object changed (for the panel)
+  // the player (Preview.tsx): the shot's camera, set directly. Through it (throughShot), or from the view's own camera
+  // (free: its rig, moved with the mouse) with the shot's camera drawn as a model with its frustum
+  shotPose: ShotPose | null = null
+  throughShot = true
+  fill = false // the shot fills the whole canvas (no margin of context around it)
+  private shotRig: THREE.Group | null = null
+  private blended = new Map<string, string>() // (blendEdits: what each touched node was last set to)
   private size = { w: 1, h: 1 }
   private queued = 0
   private dragging = false // the gizmo is being dragged
@@ -448,7 +456,7 @@ export class View3D {
   rigJson(): CamRig { return rigOf(this.rig) }
   setRig(r: CamRig) { this.rig = { yaw: r.yaw, pitch: r.pitch, dist: r.dist, target: new THREE.Vector3(...r.target) }; this.draw() }
   /** The shot's camera in the world: position, rotation, vertical fov at the frame's shape. */
-  pose() { return cameraPose(this.rigJson(), this.moves, this.lens, this.aspect) }
+  pose(): ShotPose { return this.shotPose && this.throughShot ? this.shotPose : cameraPose(this.rigJson(), this.moves, this.lens, this.aspect) }
 
   setSize(w: number, h: number) {
     this.size = { w: Math.max(1, w), h: Math.max(1, h) }
@@ -465,6 +473,7 @@ export class View3D {
   /** The shot inside the view (css px): the frame's shape, as big as fits with a margin around it. */
   border() {
     const { w, h } = this.size
+    if (this.fill) return { x: 0, y: 0, w, h }
     const m = Math.max(16, Math.min(w, h) * 0.06)
     const bw = Math.min(w - 2 * m, (h - 2 * m) * this.aspect), bh = bw / this.aspect
     return { x: (w - bw) / 2, y: (h - bh) / 2, w: bw, h: bh }
@@ -625,6 +634,7 @@ export class View3D {
     const r = this.renderer
     r.autoClear = false
     if (this.layers.length) this.drawLayers()
+    this.placeShotRig()
     r.render(this.overlay, this.camera)
     r.autoClear = true
   }
@@ -675,11 +685,12 @@ export class View3D {
         g.setAttribute('position', new THREE.Float32BufferAttribute(corners.flat(), 3))
         g.setAttribute('uv', new THREE.Float32BufferAttribute([0, 0, 1, 0, 1, 1, 0, 1], 2))
         g.setIndex([0, 3, 1, 1, 3, 2])
-        const mat = new THREE.ShaderMaterial({ vertexShader: CARD_VERT, fragmentShader: CARD_FRAG, transparent: true, depthTest: true,
+        const mat = new THREE.ShaderMaterial({ vertexShader: CARD_VERT, fragmentShader: CARD_FRAG, transparent: true, depthTest: !l.front,
           depthWrite: false, side: THREE.DoubleSide, uniforms: { tLayer: { value: tex }, opacity: { value: l.opacity } } })
         const m = new THREE.Mesh(g, mat)
         m.frustumCulled = false
         m.userData.stands = true
+        m.userData.opacity = l.opacity
         this.layers.push(m)
         continue
       }
@@ -718,6 +729,7 @@ export class View3D {
     const pr = r.getPixelRatio()
     const rad = Math.max(1, (b.h * pr / 720) * 1.5 * Math.max(0.5, strength(this.style.edgeWidth, BASELINE.edgeWidth) / 50))
     for (const m of this.layers) {
+      if (!m.visible) continue
       if (m.userData.stands) {
         r.render(m, this.camera)
         continue
@@ -728,6 +740,82 @@ export class View3D {
       m.material.uniforms.rad.value = rad
       r.render(m, this.quadCam)
     }
+  }
+
+  /** How much each layer shows (0..1, by its order in setLayers), times its own opacity: the player's fades. */
+  fadeLayers(alphas: number[]) {
+    this.layers.forEach((m, i) => {
+      const a = alphas[i] ?? 0
+      m.visible = a > 0.002
+      m.material.uniforms.opacity.value = (m.userData.opacity ?? 1) * a
+    })
+    this.draw()
+  }
+
+  /** The scene's objects part way (k: 0..1) from one shot's edits to the next's: moved ones glide, hidden, shown and
+   *  lights switch half way. Nodes neither shot touches stay as the file has them. */
+  blendEdits(a: { edits?: SceneEdits; lights?: Record<string, boolean> }, b: { edits?: SceneEdits; lights?: Record<string, boolean> }, k: number) {
+    const ea = a.edits ?? {}, eb = b.edits ?? {}
+    const paths = new Set([...Object.keys(ea), ...Object.keys(eb), ...[...this.blended.keys()].filter((x) => x[0] !== '\u0000')])
+    const p = new THREE.Vector3(), q = new THREE.Quaternion(), s = new THREE.Vector3()
+    for (const path of paths) {
+      const o = this.byPath(path)
+      const orig = o?.userData.orig
+      if (!o || !orig || (o as THREE.Light).isLight) continue
+      const x = ea[path] ?? {}, y = eb[path] ?? {}
+      const key = JSON.stringify([x, y, Math.round(k * 1000)])
+      if (this.blended.get(path) === key) continue
+      this.blended.set(path, key)
+      o.position.fromArray(x.pos ?? orig.pos).lerp(p.fromArray(y.pos ?? orig.pos), k)
+      o.quaternion.fromArray(x.quat ?? orig.quat).slerp(q.fromArray(y.quat ?? orig.quat), k)
+      o.scale.fromArray(x.scale ?? orig.scale).lerp(s.fromArray(y.scale ?? orig.scale), k)
+      const hidden = (k < 0.5 ? x.hidden : y.hidden) ?? !orig.visible
+      o.visible = !hidden
+      const op = (x.opacity ?? 1) + ((y.opacity ?? 1) - (x.opacity ?? 1)) * k
+      if ((o.userData.opacity ?? 1) !== op) this.setOpacity(o, op)
+    }
+    const lights = (k < 0.5 ? a.lights : b.lights) ?? {}, lk = JSON.stringify(lights)
+    if (this.blended.get('\u0000lights') !== lk) {
+      this.blended.set('\u0000lights', lk)
+      for (const [key, on] of Object.entries(lights)) this.setLight(key, on)
+    }
+    this.draw()
+  }
+
+  /** The shot's camera as a model (a body, a lens and its frustum out to the frame), drawn in a free view. */
+  private placeShotRig() {
+    const show = !!this.shotPose && !this.throughShot
+    if (!show) { if (this.shotRig) this.shotRig.visible = false; return }
+    const size = this.bounds.getSize(new THREE.Vector3()).length() || 10
+    if (!this.shotRig) {
+      const g = new THREE.Group()
+      const ink = new THREE.MeshBasicMaterial({ color: 0x2b2f36 })
+      const body = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.22, 0.3), ink)
+      body.position.z = 0.17
+      const lens = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.07, 0.1, 20), ink)
+      lens.rotation.x = Math.PI / 2
+      lens.position.z = -0.03
+      const reels = [0.13, 0.33].map((z) => { const m = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.09, 0.05, 24), ink); m.rotation.z = Math.PI / 2; m.position.set(0, 0.2, z); return m })
+      const frustum = new THREE.LineSegments(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({ color: 0x3da5ff }))
+      frustum.geometry.setAttribute('position', new THREE.Float32BufferAttribute(new Array(16 * 3).fill(0), 3))
+      frustum.name = 'frustum'
+      g.add(body, lens, ...reels, frustum)
+      this.shotRig = g
+      this.overlay.add(g)
+    }
+    const g = this.shotRig, sp = this.shotPose!
+    g.visible = true
+    g.position.copy(sp.position)
+    g.quaternion.copy(sp.quaternion)
+    const k = Math.min(2, Math.max(0.4, size / 25)) // (the model's size: readable in a room or a city)
+    for (const c of g.children) if (c.name !== 'frustum') c.scale.setScalar(k)
+    const ty = Math.tan(d2r(sp.vfov) / 2), tx = ty * this.aspect, d = Math.min(6, Math.max(1.5, size / 8))
+    const c = [[-tx, ty], [tx, ty], [tx, -ty], [-tx, -ty]].map(([x, y]) => [x * d, y * d, -d])
+    const pts: number[] = []
+    for (let i = 0; i < 4; i++) pts.push(0, 0, 0, ...c[i], ...c[i], ...c[(i + 1) % 4])
+    const f = g.getObjectByName('frustum') as THREE.LineSegments
+    ;(f.geometry.getAttribute('position') as THREE.BufferAttribute).set(pts)
+    f.geometry.getAttribute('position').needsUpdate = true
   }
 
   captureShot(w: number, h: number): { canvas: HTMLCanvasElement; zbuf: Float32Array } {

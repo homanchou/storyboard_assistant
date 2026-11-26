@@ -217,7 +217,7 @@ export default function SceneEditor(props: Props) {
     x.setLayers(!d || !showLayers ? [] : d.layers.filter((l) => l.visible && !l.scene).map((l) => {
       // a picture on a card in the world, at its depth as the frame's camera sees it: a moved camera sees it in perspective
       const st = pose ? plant(l, pose, d, l.depth ?? DEFAULT_DEPTH) : null
-      if (st) return { card: st, opacity: l.opacity }
+      if (st) return { card: st, opacity: l.opacity, front: l.depth === undefined }
       const c = document.createElement('canvas')
       c.width = d.width
       c.height = d.height

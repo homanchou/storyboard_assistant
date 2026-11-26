@@ -9,7 +9,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Box, Brush as BrushIcon, ChevronDown as Caret, Copy, Eraser, Eye, EyeOff, FilePlus2, Film, FolderOpen, ImagePlus, Lasso, LogOut, MousePointer2,
   Info, Plus, RectangleHorizontal, Redo2, RotateCcw, SunMedium, Trash2, Undo2, Wand2, X, ArrowLeftRight, ChevronUp, ChevronDown, Loader2,
-  Image as ImageIcon, Crosshair } from 'lucide-react'
+  Image as ImageIcon, Crosshair, Play } from 'lucide-react'
 import AdjustPanel, { ADJUSTMENTS, type AdjKind, type Preview, type Target } from './Adjust'
 import { api, readFileAsDataUrl, type Asset, type DocKind, type FrameInfo, type FrameJson, type FrameText, type LayerJson, type Project, type Smart3D, type SmartMeta } from './api'
 import ShotNotes from './ShotNotes'
@@ -21,6 +21,8 @@ import { fmtDist, fromUnits, setUnits, toUnits, unitLabel } from './units'
 import { gltfToGlb, modelTile } from './view3d'
 import ProjectPicker from './ProjectPicker'
 import ExportDialog, { fmtTime, runtime } from './ExportDialog'
+import Player, { type PreviewMode } from './Preview'
+import { store } from './AssetWindow'
 import About from './About'
 import { installPenDrag } from './penDrag'
 import Filters from './Filters'
@@ -69,6 +71,8 @@ function sortFrames(frames: FrameInfo[], sort: FrameSort) {
   return out.map((x) => x.f)
 }
 
+const PREVIEW_MODE = 'storyboard.preview' // (the Preview mode used last: the timeline's Play button opens it)
+
 export default function Editor() {
   // --- project ----------------------------------------------------------------------------------------
   const [project, setProject] = useState<Project | null>(null)
@@ -108,6 +112,7 @@ export default function Editor() {
   const assetsRef = useRef(assets)
   assetsRef.current = assets
   const [menu, setMenu] = useState<Menu | null>(null)
+  const [player, setPlayer] = useState<{ mode: PreviewMode; at: number } | null>(null) // Preview: the timeline played
   const closeMenu = useCallback(() => setMenu(null), [])
   const [delAsk, setDelAsk] = useState<Asset | null>(null)
   // a frame dropped on the timeline that is already on it: ask whether to duplicate it
@@ -581,6 +586,22 @@ export default function Editor() {
   }
   // another frame opened (or the project closed): the adjustment ends, unapplied
   useEffect(() => { if (adjust && doc?.id !== adjust.target.docId) cancelAdjust() }, [doc?.id, adjust])
+  /** Play the timeline (Preview.tsx) from shot `at` (else the picked or open one); `mode` else the one used last. */
+  const playTimeline = (mode?: PreviewMode, at?: number) => {
+    const p = projectRef.current
+    if (!p?.timeline.length) return
+    const m = mode ?? ((store.get(PREVIEW_MODE) as PreviewMode) || 'animatic')
+    const i = at ?? (nav?.where === 'timeline' ? nav.index : Math.max(0, p.timeline.indexOf(docRef.current?.id ?? '')))
+    setPlayer({ mode: m, at: i })
+  }
+  const previewMenu = (e: React.MouseEvent) => {
+    const r = (e.currentTarget as HTMLElement).getBoundingClientRect()
+    const none = !projectRef.current?.timeline.length
+    setMenu({ x: r.left, y: r.bottom + 4, title: none ? 'Put frames on the timeline first' : 'Play the timeline', items: [
+      { label: 'Animatic (each frame as drawn, held for its length)', icon: <Film size={14} />, disabled: none, run: () => playTimeline('animatic') },
+      { label: 'Previz (the camera flies through the 3D sets)', icon: <Box size={14} />, disabled: none, run: () => playTimeline('previz') },
+    ] })
+  }
   const imageMenu = (e: React.MouseEvent) => {
     const r = (e.currentTarget as HTMLElement).getBoundingClientRect()
     const d = docRef.current
@@ -1186,6 +1207,10 @@ export default function Editor() {
           title="Image adjustments for the active layer (or the asset): brightness / contrast, filters">
           Image <Caret size={13} />
         </button>
+        <button className="ed-project" onClick={previewMenu} disabled={!project.timeline.length}
+          title="Play the timeline: as an animatic, or as previz through the 3D sets">
+          Preview <Caret size={13} />
+        </button>
         <span className="ed-sep" />
         {doc && <input className="ed-frame-name" key={doc.id} defaultValue={doc.name} onBlur={(e) => renameFrame(e.target.value)}
           onKeyDown={(e) => { if (e.key === 'Enter') (e.target as HTMLInputElement).blur() }} title="Frame name" />}
@@ -1348,7 +1373,7 @@ export default function Editor() {
 
       <Timeline project={project} openId={doc?.id} picked={nav?.where === 'timeline' ? nav.index : null} onPick={pickTimeline} onAsset={addAssetToFrame}
         onChange={(t) => { setTimeline(t); if (nav?.where === 'timeline') setNav(null) }} onAddFrame={addToTimeline}
-        onMenu={(e, id) => frameMenu(e, id, true)} onDuration={setDuration} onExport={() => setExporting(true)} />
+        onMenu={(e, id) => frameMenu(e, id, true)} onDuration={setDuration} onExport={() => setExporting(true)} onPlay={() => playTimeline()} />
 
       {adjust && doc && (
         <div className="am">
@@ -1392,6 +1417,9 @@ export default function Editor() {
       {shaping && <FrameShapeDialog width={project.frameWidth} height={project.frameHeight} frames={project.frames.length}
         onApply={applyShape} onClose={() => setShaping(false)} />}
 
+      {player && <Player project={project} assets={assetsRef.current} startAt={player.at} mode={player.mode}
+        onMode={(m) => store.set(PREVIEW_MODE, m)} onClose={() => setPlayer(null)}
+        getDoc={async (id) => { if (docRef.current?.id === id) await flushSave(); return loadDoc(project.slug, id) }} />}
       {exporting && <ExportDialog project={project} onClose={() => setExporting(false)}
         getDoc={async (id) => { if (docRef.current?.id === id) await flushSave(); return loadDoc(project.slug, id) }} />}
       {delAsk && (
@@ -1681,10 +1709,10 @@ function Duration({ seconds, onChange }: { seconds: number; onChange: (s: number
   )
 }
 
-function Timeline({ project, openId, picked, onPick, onChange, onAddFrame, onMenu, onDuration, onExport, onAsset }: {
+function Timeline({ project, openId, picked, onPick, onChange, onAddFrame, onMenu, onDuration, onExport, onPlay, onAsset }: {
   project: Project | null; openId?: string; picked: number | null; onPick: (i: number) => void; onChange: (t: string[]) => void
   onAddFrame: (frameId: string, at: number) => void; onMenu: (e: React.MouseEvent, id: string) => void
-  onDuration: (id: string, seconds: number) => void; onExport: () => void; onAsset: (frameId: string, assetId: string) => void
+  onDuration: (id: string, seconds: number) => void; onExport: () => void; onPlay: () => void; onAsset: (frameId: string, assetId: string) => void
 }) {
   const [insertAt, setInsertAt] = useState<number | null>(null)
   const strip = useRef<HTMLDivElement>(null)
@@ -1718,6 +1746,9 @@ function Timeline({ project, openId, picked, onPick, onChange, onAddFrame, onMen
       <div className="ed-panel-head">
         <span>Timeline <em>{timeline.length} shot{timeline.length === 1 ? '' : 's'}{project && timeline.length ? ` · ${fmtTime(runtime(project))}` : ''}</em></span>
         <span className="ed-hint">Click to open · ← → scrub · drag frames in from Project frames · drag to reorder · Delete removes · click a length to change it</span>
+        <button className="ed-btn ed-play" onClick={onPlay} disabled={!timeline.length} title="Play the timeline (Preview: animatic or previz, whichever you used last)">
+          <Play size={14} /> Play
+        </button>
         <button className="ed-btn ed-export" onClick={onExport} disabled={!timeline.length} title="Export an animatic movie or image files into the project's outputs folder">
           <Film size={14} /> Export…
         </button>
