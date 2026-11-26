@@ -19,6 +19,7 @@ import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
 import { GLTFExporter } from 'three/examples/jsm/exporters/GLTFExporter.js'
 import { TransformControls } from 'three/examples/jsm/controls/TransformControls.js'
 import { NO_MOVE, type CamMoves } from './camMoves'
+import { inverse3, squareToQuad } from './warp'
 import type { CamRig, NodeEdit, SceneEdits, StyleJson, V3 } from './api'
 
 export type NavStyle = 'maya' | 'blender'
@@ -235,6 +236,27 @@ void main() {
   #include <colorspace_fragment>
 }`
 
+// a layer standing in the scene: a card through the world, hidden by the scene where the scene is nearer (the depth
+// buffer); its picture by the projective map from the card's plane (local m) to the picture as drawn
+const CARD_VERT = `varying vec2 vL; void main() { vL = position.xy; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`
+const CARD_FRAG = `uniform sampler2D tLayer; uniform mat3 toPic; uniform float opacity; varying vec2 vL;
+void main() {
+  vec3 u = toPic * vec3(vL, 1.0);
+  vec2 uv = u.xy / u.z;
+  if (u.z <= 0.0 || uv.x < 0.0 || uv.y < 0.0 || uv.x > 1.0 || uv.y > 1.0) discard;
+  vec4 c = texture2D(tLayer, uv);
+  if (c.a < 0.004) discard;
+  gl_FragColor = vec4(c.rgb, c.a * opacity);
+  #include <colorspace_fragment>
+}`
+// the scene's depth for the cards, the floor left out (the feet stand on it, never under it)
+const FLOORLESS_FRAG = `uniform float floorTop; varying vec3 vW; varying float vZ;
+void main() { if (vW.y <= floorTop) discard; gl_FragColor = vec4(0.0); }`
+
+/** A layer over the live view: pinned to the camera (a frame-size picture at a depth), or standing in the scene. */
+export type LiveLayer = { canvas: HTMLCanvasElement; depth?: number; opacity: number }
+  | { stand: { foot: V3; quad: [number, number][]; src: HTMLCanvasElement }; opacity: number }
+
 function makeTarget(w: number, h: number) {
   // (linear and half float: bright lights and glowing materials keep their range for the tone mapping in the style pass)
   const rt = new THREE.WebGLRenderTarget(w, h, { samples: 0, type: THREE.HalfFloatType })
@@ -249,15 +271,8 @@ export class View3D {
   readonly scene = new THREE.Scene()
   readonly camera = new THREE.PerspectiveCamera(30, 1, 0.01, 1000)
   root: THREE.Group | null = null // the file's scene
-  readonly extras = new THREE.Group() // things placed beside the file's scene: the frame's layers as cards (vcam.ts)
-  private front = new THREE.Scene() // (holds `extras`: drawn after the styled picture, never styled or in a shot)
-  /** Scene view: the viewer has a camera of their own, and the shot's camera is drawn as an object with its frustum. */
-  sceneView = false
-  free: Rig = { yaw: 0.65, pitch: 0.5, dist: 10, target: new THREE.Vector3() }
-  frustumLength = 5 // m: how far the drawn frustum reaches
-  private shotCam = new THREE.PerspectiveCamera(30, 1, 0.05, 5)
-  private shotHelper = new THREE.CameraHelper(this.shotCam)
-  private depthOnly = new THREE.MeshBasicMaterial({ colorWrite: false, side: THREE.DoubleSide })
+  private floorless = new THREE.ShaderMaterial({ vertexShader: ZDIST_VERT, fragmentShader: FLOORLESS_FRAG, side: THREE.DoubleSide,
+    colorWrite: false, uniforms: { floorTop: { value: 0 } } })
   private sky = new THREE.HemisphereLight(0xffffff, 0x8a8478, 1.4)
   private head = new THREE.DirectionalLight(0xffffff, 1.6)
   private groundY = 0 // the floor's height (the grid is drawn on it)
@@ -280,7 +295,7 @@ export class View3D {
   private overlay = new THREE.Scene() // the gizmo and the selection box: drawn over the styled picture, never in a shot
   private quadCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1)
   // the frame's drawn layers over the shot (the scene editor), each cut live where the scene is nearer
-  private layerScene = new THREE.Scene()
+  private layers: THREE.Mesh<THREE.BufferGeometry, THREE.ShaderMaterial>[] = []
   private zRt = new THREE.WebGLRenderTarget(2, 2, { type: THREE.FloatType })
   private zMat = new THREE.ShaderMaterial({ vertexShader: ZDIST_VERT, fragmentShader: ZDIST_FRAG, side: THREE.DoubleSide, uniforms: { floorTop: { value: 0 } } })
   private frameH = 720 // (the frame's height in px, for the outlines' width)
@@ -304,12 +319,8 @@ export class View3D {
     this.head.userData.lightKey = 'studio-head'
     this.head.position.set(-1, 1.5, 0.5)
     this.camera.add(this.head)
-    this.scene.add(this.sky, this.camera, this.shotCam)
-    this.front.add(this.extras)
-    this.shotHelper.setColors(new THREE.Color(0xff8a3d), new THREE.Color(0xff8a3d), new THREE.Color(0xffd23d),
-      new THREE.Color(0xffffff), new THREE.Color(0xff8a3d))
-    this.shotHelper.visible = false
-    this.overlay.add(this.box, this.shotHelper)
+    this.scene.add(this.sky, this.camera)
+    this.overlay.add(this.box)
     this.box.visible = false
     this.gizmo = new TransformControls(this.camera, canvas)
     this.gizmo.setSpace('local')
@@ -347,9 +358,7 @@ export class View3D {
     this.zMat.dispose()
     this.normMat.dispose()
     for (const s of this.segments) s.mat.dispose()
-    disposeTree(this.extras)
-    this.shotHelper.dispose()
-    this.depthOnly.dispose()
+    this.floorless.dispose()
     this.quad.geometry.dispose()
     this.quad.material.dispose()
     this.renderer.dispose()
@@ -503,8 +512,6 @@ export class View3D {
       swapped.push([m, m.material])
       m.material = this.segments[o.userData.segment].mat
     })
-    const keep = this.extras.visible
-    this.extras.visible = false
     r.render(this.scene, cam)
     for (const [m, mat] of swapped) m.material = mat
     // the surfaces' directions (for creases), at the same size
@@ -514,7 +521,6 @@ export class View3D {
     this.scene.overrideMaterial = this.normMat
     r.render(this.scene, cam)
     this.scene.overrideMaterial = null
-    this.extras.visible = keep
   }
 
   /** Each object's fill grey, from how far it is from the camera: the floor and the farthest things (the walls) the
@@ -616,62 +622,15 @@ export class View3D {
   }
 
   render() {
-    const b = this.border()
-    if (this.sceneView) {
-      // the viewer's own camera; the shot's camera is an object in the scene (its frustum drawn), and keeps the head light
-      this.place(this.shotCam, this.aspect)
-      this.shotCam.far = this.frustumLength
-      this.shotCam.updateProjectionMatrix()
-      this.shotCam.add(this.head)
-      this.shotCam.updateMatrixWorld()
-      this.shotHelper.update()
-      const p = cameraPose(rigOf(this.free), NO_MOVE, 24, this.size.w / this.size.h)
-      this.camera.position.copy(p.position)
-      this.camera.quaternion.copy(p.quaternion)
-      this.camera.fov = p.vfov
-      this.camera.aspect = this.size.w / this.size.h
-      const size = this.bounds.getSize(new THREE.Vector3()).length() || 1
-      this.camera.near = Math.max(size / 20000, 0.002, this.free.dist / 500)
-      this.camera.far = Math.max(this.camera.near * 1000, this.free.dist + size * 3)
-      this.camera.updateProjectionMatrix()
-    } else {
-      this.place(this.camera, this.size.w / this.size.h, this.size.h / b.h)
-      this.camera.add(this.head)
-    }
-    this.shotHelper.visible = this.sceneView
+    this.place(this.camera, this.size.w / this.size.h, this.size.h / this.border().h)
+    this.camera.add(this.head)
     this.camera.updateMatrixWorld()
     this.styled(this.rt, this.fillRt, null, this.camera)
     const r = this.renderer
     r.autoClear = false
-    if (this.extras.children.length) {
-      // the cards: in the scene view hidden by what stands in front of them (a depth-only pass of the scene first);
-      // through the camera on top, in the frame's layer order, as the frame shows them
-      for (const m of this.cardMaterials()) m.depthTest = this.sceneView
-      if (this.sceneView) {
-        r.clearDepth()
-        this.scene.overrideMaterial = this.depthOnly
-        r.render(this.scene, this.camera)
-        this.scene.overrideMaterial = null
-      }
-      r.render(this.front, this.camera)
-    }
-    if (this.layerScene.children.length && !this.sceneView) this.drawLayers()
+    if (this.layers.length) this.drawLayers()
     r.render(this.overlay, this.camera)
     r.autoClear = true
-  }
-
-  private cardMaterials() {
-    const out: THREE.Material[] = []
-    this.extras.traverse((o) => { const m = o as THREE.Mesh; if (m.isMesh) out.push(...mats(m)) })
-    return out
-  }
-
-  /** Scene view: start the viewer's camera behind and above the shot's, looking at the shot camera and its subject. */
-  startSceneView() {
-    const r = this.rig
-    this.free = { yaw: r.yaw + 0.6, pitch: Math.min(1.2, r.pitch + 0.35), dist: Math.max(1, r.dist * 2.2), target: r.target.clone() }
-    this.sceneView = true
-    this.draw()
   }
 
   /** The shot at w × h (the frame's size), in its look (grid included), without the gizmo or the selection box. */
@@ -701,47 +660,85 @@ export class View3D {
    *  the floor. Each object's outline (a line drawn a little outside it) counts as that object's distance. */
   /** The frame's drawn layers (frame-size pictures, bottom first) over the shot: each hidden, as the view moves, where
    *  the scene is nearer than its depth (none: in front of everything). frameH: the frame's height in px. */
-  setLayers(list: { canvas: HTMLCanvasElement; depth?: number; opacity: number }[], frameH: number) {
-    for (const m of this.layerScene.children as THREE.Mesh<THREE.PlaneGeometry, THREE.ShaderMaterial>[]) {
+  setLayers(list: LiveLayer[], frameH: number) {
+    for (const m of this.layers) {
       m.material.uniforms.tLayer.value.dispose()
       m.material.dispose()
       m.geometry.dispose()
     }
-    this.layerScene.clear()
+    this.layers = []
     this.frameH = frameH
-    list.forEach((l, i) => {
+    for (const l of list) {
+      if ('stand' in l) {
+        const { quad, src } = l.stand
+        const tex = new THREE.CanvasTexture(src)
+        tex.colorSpace = THREE.SRGBColorSpace
+        tex.flipY = false // (picture uv as warp.ts: 0 at the top)
+        tex.anisotropy = 4
+        const H = inverse3(squareToQuad(quad.map(([x, y]) => ({ x, y })))) // card m -> picture uv
+        const toPic = new THREE.Matrix3().set(H[0], H[1], H[2], H[3], H[4], H[5], H[6], H[7], H[8])
+        const g = new THREE.BufferGeometry()
+        g.setAttribute('position', new THREE.Float32BufferAttribute(quad.flatMap(([x, y]) => [x, y, 0]), 3))
+        g.setIndex([0, 3, 1, 1, 3, 2])
+        const mat = new THREE.ShaderMaterial({ vertexShader: CARD_VERT, fragmentShader: CARD_FRAG, transparent: true, depthTest: true,
+          depthWrite: false, side: THREE.DoubleSide, uniforms: { tLayer: { value: tex }, toPic: { value: toPic }, opacity: { value: l.opacity } } })
+        const m = new THREE.Mesh(g, mat)
+        m.position.set(...l.stand.foot)
+        m.frustumCulled = false
+        m.userData.stands = true
+        this.layers.push(m)
+        continue
+      }
       const tex = new THREE.CanvasTexture(l.canvas)
       tex.colorSpace = THREE.SRGBColorSpace
       const mat = new THREE.ShaderMaterial({ vertexShader: LAYER_VERT, fragmentShader: LAYER_FRAG, transparent: true, depthTest: false, depthWrite: false,
         uniforms: { tLayer: { value: tex }, tZ: { value: this.zRt.texture }, texel: { value: new THREE.Vector2() }, rad: { value: 1 },
           inv: { value: l.depth && l.depth > 0 ? 1 / l.depth : 1e9 }, opacity: { value: l.opacity } } })
-      const m = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), mat)
-      m.renderOrder = i
-      this.layerScene.add(m)
-    })
+      this.layers.push(new THREE.Mesh(new THREE.PlaneGeometry(2, 2), mat))
+    }
     this.draw()
   }
+  /** The layers over the view, bottom first: the pinned ones by the scene's distances (this frame's), the standing
+   *  ones by its depth (the floor left out), each turned to face the camera. */
   private drawLayers() {
     const r = this.renderer, b = this.border(), { w, h } = this.size
-    // the scene's distances from this camera, this frame
-    this.zMat.uniforms.floorTop.value = this.groundHi + Math.max(0.05, this.gridStep * 0.05)
-    r.setRenderTarget(this.zRt)
-    r.setClearColor(0x000000, 0)
-    r.clear()
-    this.scene.overrideMaterial = this.zMat
-    r.render(this.scene, this.camera)
-    this.scene.overrideMaterial = null
-    r.setRenderTarget(null)
+    const floorTop = this.groundHi + Math.max(0.05, this.gridStep * 0.05)
+    const pinned = this.layers.some((m) => !m.userData.stands), stands = this.layers.some((m) => m.userData.stands)
+    if (pinned) { // the scene's distances from this camera, this frame
+      this.zMat.uniforms.floorTop.value = floorTop
+      r.setRenderTarget(this.zRt)
+      r.setClearColor(0x000000, 0)
+      r.clear()
+      this.scene.overrideMaterial = this.zMat
+      r.render(this.scene, this.camera)
+      this.scene.overrideMaterial = null
+      r.setRenderTarget(null)
+    }
+    if (stands) { // the scene's depth, for the cards
+      r.clearDepth()
+      this.floorless.uniforms.floorTop.value = floorTop
+      this.scene.overrideMaterial = this.floorless
+      r.render(this.scene, this.camera)
+      this.scene.overrideMaterial = null
+    }
     const pr = r.getPixelRatio()
     const rad = Math.max(1, (b.h * pr / 720) * 1.5 * Math.max(0.5, strength(this.style.edgeWidth, BASELINE.edgeWidth) / 50))
-    for (const m of this.layerScene.children as THREE.Mesh<THREE.PlaneGeometry, THREE.ShaderMaterial>[]) {
+    const eye = this.camera.getWorldPosition(new THREE.Vector3())
+    for (const m of this.layers) {
+      if (m.userData.stands) {
+        m.rotation.set(0, Math.atan2(eye.x - m.position.x, eye.z - m.position.z), 0) // (faces the camera, upright)
+        r.render(m, this.camera)
+        continue
+      }
       m.position.set(((b.x + b.w / 2) / w) * 2 - 1, 1 - ((b.y + b.h / 2) / h) * 2, 0)
       m.scale.set(b.w / w, b.h / h, 1)
       m.material.uniforms.texel.value.set(1 / this.zRt.width, 1 / this.zRt.height)
       m.material.uniforms.rad.value = rad
+      r.render(m, this.quadCam)
     }
-    r.render(this.layerScene, this.quadCam)
   }
+  /** The floor's height (m): layers that stand in the scene stand on it. */
+  get floorY() { return this.groundY }
 
   captureShot(w: number, h: number): { canvas: HTMLCanvasElement; zbuf: Float32Array } {
     const canvas = this.capture(w, h)
@@ -778,7 +775,7 @@ export class View3D {
   // --- the mouse -------------------------------------------------------------------------------------------------------
   /** Dolly by a log step (out > 0); moving in past the pivot carries it forward, so the camera can go through a room. */
   dolly(step: number) {
-    const r = this.navRig()
+    const r = this.rig
     const d = r.dist * Math.exp(step)
     const min = Math.max(0.05, this.bounds.getSize(new THREE.Vector3()).length() / 400)
     if (d < min) {
@@ -804,11 +801,8 @@ export class View3D {
   /** The gizmo is under the pointer (its own drag comes first). */
   overGizmo() { return !!this.selected && this.gizmo.axis !== null }
 
-  /** The rig the mouse drives: the shot's, or in the scene view the viewer's own. */
-  private navRig() { return this.sceneView ? this.free : this.rig }
-
   drag(mode: 'tumble' | 'pan' | 'dolly', dx: number, dy: number) {
-    const r = this.navRig()
+    const r = this.rig
     if (mode === 'tumble') {
       r.yaw -= dx * 0.008
       r.pitch = THREE.MathUtils.clamp(r.pitch + dy * 0.008, -1.55, 1.55)

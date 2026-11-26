@@ -101,7 +101,8 @@ export default function SceneEditor(props: Props) {
     const { moves, lens, style } = cur.current
     const p = x.pose()
     return { kind: '3d', asset: asset.id, rig: x.rigJson(), moves, lens, edits: x.edits(), lights: x.lightState(), style,
-      cam: { pos: p.position.toArray() as V3, quat: p.quaternion.toArray() as [number, number, number, number], vfov: p.vfov, aspect: x.aspect } }
+      cam: { pos: p.position.toArray() as V3, quat: p.quaternion.toArray() as [number, number, number, number], vfov: p.vfov, aspect: x.aspect },
+      floor: Math.round(x.floorY * 1000) / 1000 }
   }
   const shot = (): Shot | null => {
     const x = v.current, m = meta()
@@ -194,6 +195,7 @@ export default function SceneEditor(props: Props) {
     if (!x) return
     const d = live?.doc
     x.setLayers(!d || !showLayers ? [] : d.layers.filter((l) => l.visible && !l.scene).map((l) => {
+      if (l.stand) return { stand: l.stand, opacity: l.opacity } // (stands in the scene: drawn there, facing the camera)
       const c = document.createElement('canvas')
       c.width = d.width
       c.height = d.height

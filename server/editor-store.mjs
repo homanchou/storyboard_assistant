@@ -377,7 +377,8 @@ export class EditorStore {
     const f = p.doc(kind, fid)
     if (!f) throw new Error(`No such ${kind === 'assets' ? 'asset' : 'frame'}`)
     return { ...f, kind, layers: f.layers.map((l) => ({ ...l, url: l.file ? this.fileUrl(p.id, `${kind}/${f.id}/${l.file}`, f.updated) : null,
-      zurl: l.zfile ? this.fileUrl(p.id, `${kind}/${f.id}/${l.zfile}`, f.updated) : null })) }
+      zurl: l.zfile ? this.fileUrl(p.id, `${kind}/${f.id}/${l.zfile}`, f.updated) : null,
+      srcurl: l.srcfile ? this.fileUrl(p.id, `${kind}/${f.id}/${l.srcfile}`, f.updated) : null })) }
   }
 
   /** layers: [{ id, name, visible, opacity, matrix, image? (data URL, only for changed layers) }] */
@@ -391,6 +392,7 @@ export class EditorStore {
     fs.mkdirSync(folder, { recursive: true })
     const oldFiles = new Map(old.layers.map((l) => [l.id, l.file]))
     const oldZ = new Map(old.layers.map((l) => [l.id, l.zfile]))
+    const oldSrc = new Map(old.layers.map((l) => [l.id, l.srcfile]))
     const layers = doc.layers.map((l) => {
       const layer = { id: safeName(l.id), name: String(l.name || 'Layer'), visible: l.visible !== false,
         opacity: Number(l.opacity ?? 1), matrix: (l.matrix || [1, 0, 0, 1, 0, 0]).map(Number), file: oldFiles.get(l.id) || null }
@@ -408,14 +410,23 @@ export class EditorStore {
           fs.writeFileSync(path.join(folder, layer.zfile), decodeDataUrl(l.zimage).buf)
         } else if (oldZ.get(l.id)) layer.zfile = oldZ.get(l.id)
       }
+      const stand = cleanStand(l.stand)
+      if (stand) { // a layer standing in the scene: where, and its picture as drawn (srcimage)
+        layer.stand = stand
+        if (l.srcimage) {
+          layer.srcfile = `${layer.id}.src.png`
+          fs.writeFileSync(path.join(folder, layer.srcfile), decodeDataUrl(l.srcimage).buf)
+        } else if (oldSrc.get(l.id)) layer.srcfile = oldSrc.get(l.id)
+        if (!layer.srcfile) delete layer.stand
+      }
       if (l.note) layer.note = String(l.note)
       const smart = cleanSmart(l.smart)
       if (smart) layer.smart = smart
       if (Number(l.depth) > 0 && Number.isFinite(Number(l.depth))) layer.depth = Number(l.depth)
       return layer
     })
-    const keep = new Set([...layers.map((l) => l.file), ...layers.map((l) => l.zfile)])
-    for (const file of [...oldFiles.values(), ...oldZ.values()]) if (file && !keep.has(file)) fs.rmSync(path.join(folder, file), { force: true })
+    const keep = new Set(layers.flatMap((l) => [l.file, l.zfile, l.srcfile]))
+    for (const file of [...oldFiles.values(), ...oldZ.values(), ...oldSrc.values()]) if (file && !keep.has(file)) fs.rmSync(path.join(folder, file), { force: true })
     if (thumb) fs.writeFileSync(path.join(folder, 'thumb.jpg'), decodeDataUrl(thumb).buf)
     p.writeDoc(kind, { id: fid, name: String(doc.name || old.name), width: Number(doc.width), height: Number(doc.height),
       layers, activeLayer: doc.activeLayer || layers.at(-1)?.id, created: old.created, updated: Date.now() })
@@ -660,6 +671,13 @@ function run(cmd, args, cwd) {
 
 /** A smart layer's source (see SmartMeta in src/editor/api.ts): the asset it was made from and how (a 3D camera and
  *  the scene's edits, or a picture's four corners), kept as given if it names its asset and is not huge. */
+function cleanStand(s) {
+  const num = (x) => Number.isFinite(Number(x))
+  if (!s || !Array.isArray(s.foot) || s.foot.length !== 3 || !s.foot.every(num) || !Array.isArray(s.quad) || s.quad.length !== 4
+    || !s.quad.every((q) => Array.isArray(q) && q.length === 2 && q.every(num))) return null
+  return { foot: s.foot.map(Number), quad: s.quad.map((q) => q.map(Number)) }
+}
+
 function cleanSmart(smart) {
   if (!smart || typeof smart !== 'object' || typeof smart.asset !== 'string' || !['2d', '3d'].includes(smart.kind)) return null
   const json = JSON.stringify(smart)

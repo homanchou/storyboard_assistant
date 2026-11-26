@@ -7,7 +7,7 @@ import type { Corners } from './api'
 type P = { x: number; y: number }
 
 /** The 3x3 homography (row-major, h[8] = 1) taking the unit square's corners (0,0) (1,0) (1,1) (0,1) to `q`. */
-function squareToQuad(q: P[]) {
+export function squareToQuad(q: P[]) {
   const [p0, p1, p2, p3] = q
   const dx1 = p1.x - p2.x, dx2 = p3.x - p2.x, dx3 = p0.x - p1.x + p2.x - p3.x
   const dy1 = p1.y - p2.y, dy2 = p3.y - p2.y, dy3 = p0.y - p1.y + p2.y - p3.y
@@ -19,7 +19,7 @@ function squareToQuad(q: P[]) {
   }
   return [p1.x - p0.x + g * p1.x, p3.x - p0.x + h * p3.x, p0.x, p1.y - p0.y + g * p1.y, p3.y - p0.y + h * p3.y, p0.y, g, h, 1]
 }
-function inverse3(m: number[]) {
+export function inverse3(m: number[]) {
   const [a, b, c, d, e, f, g, h, i] = m
   const A = e * i - f * h, B = -(d * i - f * g), C = d * h - e * g
   const det = a * A + b * B + c * C

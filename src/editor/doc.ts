@@ -2,6 +2,7 @@
  * The open frame: layers with their own pixels (a canvas) and a 2D transform (frame px = matrix * layer px),
  * like a Photoshop layer after free transform, but the transform stays editable.
  */
+import { depthPlane, poseOf, type Plane, type Stand } from './stand'
 import type { SmartMeta } from './api'
 export type Mat = [number, number, number, number, number, number]
 export type Pt = { x: number; y: number }
@@ -17,7 +18,8 @@ export type Layer = {
   note?: string // what made it
   smart?: SmartMeta // made from an asset in the asset window: a click reopens it there (a 3D camera, a picture's corners)
   depth?: number // metres from the frame's camera: the smart scene covers the layer where it is nearer (none: in front
-  // of everything); the virtual camera stands it there as a card (VirtualCamera.tsx)
+  // of everything)
+  stand?: Stand // stands in the scene as a card on the floor, facing the camera; else pinned to the camera (stand.ts)
   scene?: boolean // the frame's smart scene: its 3D shot, whole, always at the bottom (scene.ts)
   zbuf?: Float32Array // the scene's distance at each frame pixel (m along the view; Infinity: the floor, the sky)
   bounds?: Box | null // cached content bounds, in layer px
@@ -118,19 +120,33 @@ export const sceneOf = (d: FrameDoc | null | undefined) => d?.layers.find((l) =>
 /** A new drawn layer's depth in a frame with a scene (m): about where people stand in a room. */
 export const DEFAULT_DEPTH = 5
 
-const masks = new WeakMap<Float32Array, { depth: number; canvas: HTMLCanvasElement }[]>()
-/** Where the scene (zbuf w × h) is nearer than `depth`: opaque there, clear elsewhere. A few are kept per scene. */
-export function occluder(zbuf: Float32Array, w: number, h: number, depth: number) {
+const masks = new WeakMap<Float32Array, { key: string; canvas: HTMLCanvasElement }[]>()
+/** Where the scene (zbuf w × h) is nearer than `depth`: opaque there, clear elsewhere. A few are kept per scene.
+ *  The depth is one distance (a layer pinned to the camera), or a plane's (a layer standing upright in the scene,
+ *  nearer at the top when seen from above): k / (a x + b y + c) at pixel x, y. */
+export function occluder(zbuf: Float32Array, w: number, h: number, depth: number | Plane) {
   let list = masks.get(zbuf)
   if (!list) masks.set(zbuf, (list = []))
-  const hit = list.find((m) => m.depth === depth)
+  const key = typeof depth === 'number' ? String(depth) : `${depth.k},${depth.a},${depth.b},${depth.c}`
+  const hit = list.find((m) => m.key === key)
   if (hit) return hit.canvas
   const c = newCanvas(w, h)
   const img = new ImageData(w, h)
   const px = new Uint32Array(img.data.buffer)
-  for (let i = 0; i < px.length; i++) if (zbuf[i] < depth) px[i] = 0xff000000
+  if (typeof depth === 'number') {
+    for (let i = 0; i < px.length; i++) if (zbuf[i] < depth) px[i] = 0xff000000
+  } else {
+    const { k, a, b, c: c0 } = depth
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const den = a * (x + 0.5) + b * (y + 0.5) + c0
+        const z = k / den // (<= 0 or not finite: the ray never meets the plane there)
+        if (z > 0 && zbuf[y * w + x] < z) px[y * w + x] = 0xff000000
+      }
+    }
+  }
   ctx2d(c).putImageData(img, 0, 0)
-  list.unshift({ depth, canvas: c })
+  list.unshift({ key, canvas: c })
   if (list.length > 6) list.pop()
   return c
 }
@@ -159,7 +175,9 @@ export function drawLayer(x: CanvasRenderingContext2D, doc: FrameDoc, l: Layer, 
   t.drawImage(shown.canvas, 0, 0)
   t.setTransform(...sc!.matrix)
   t.globalCompositeOperation = 'destination-out'
-  t.drawImage(occluder(sc!.zbuf!, sc!.canvas.width, sc!.canvas.height, l.depth!), 0, 0)
+  const sm = sc!.smart
+  const depth = l.stand && sm?.kind === '3d' ? depthPlane(l.stand, poseOf(sm), doc) : l.depth!
+  t.drawImage(occluder(sc!.zbuf!, sc!.canvas.width, sc!.canvas.height, depth), 0, 0)
   t.globalCompositeOperation = 'source-over'
   t.setTransform(1, 0, 0, 1, 0, 0)
   x.save()

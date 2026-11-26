@@ -18,7 +18,9 @@ export type StyleJson = { board: boolean; edges: number; edgeTone: number; edgeW
 export type Smart3D = { kind: '3d'; asset: string; rig: CamRig; moves: CamMovesJson; lens: number; edits: SceneEdits
   lights: Record<string, boolean>; style: StyleJson
   /** the shot's camera in the scene's world (metres): for placing the frame's characters around it later */
-  cam: { pos: V3; quat: [number, number, number, number]; vfov: number; aspect: number } }
+  cam: { pos: V3; quat: [number, number, number, number]; vfov: number; aspect: number }
+  floor?: number // the floor's height (m): layers that stand in the scene stand on it (stand.ts)
+}
 export type Corners = [{ x: number; y: number }, { x: number; y: number }, { x: number; y: number }, { x: number; y: number }]
 export type Smart2D = { kind: '2d'; asset: string; corners: Corners } // tl, tr, br, bl in frame px
 export type SmartMeta = Smart3D | Smart2D
@@ -55,6 +57,9 @@ export type LayerJson = {
   scene?: boolean // the frame's smart scene (one, at the bottom): its 3D shot, whole
   zimage?: string // (sent) the scene's distances, a PNG of centimetres (scene.ts)
   zurl?: string | null // (received) where they are
+  stand?: { foot: V3; quad: [number, number][] } // a layer standing in the scene (stand.ts)
+  srcimage?: string // (sent) its picture as drawn
+  srcurl?: string | null // (received) where that is
 }
 export type FrameJson = { id: string; name: string; width: number; height: number; layers: LayerJson[]; activeLayer: string | null; updated?: number }
 
