@@ -18,6 +18,8 @@ import { Stroke, type Brush } from './brushes'
 export type Tool = 'move' | 'brush' | 'eraser' | 'dodge' | 'burn' | 'lasso'
 export type { Brush }
 /** The tools that paint with a brush tip. */
+const SCENE_NO_DRAW = 'The smart scene is not drawn on or moved here: pick a drawn layer (or add one). Click the smart scene to move its camera'
+
 export const isPaintTool = (t: Tool): t is 'brush' | 'eraser' | 'dodge' | 'burn' => t === 'brush' || t === 'eraser' || t === 'dodge' || t === 'burn'
 const STROKE_MODE = { brush: 'paint', eraser: 'erase', dodge: 'dodge', burn: 'burn' } as const
 const STROKE_LABEL = { brush: 'Brush', eraser: 'Eraser', dodge: 'Dodge', burn: 'Burn' } as const
@@ -201,6 +203,7 @@ export default function Workspace(props: Props) {
       }
       const l = active()
       if (!l) return p.current.onStatus('Add a layer to draw on')
+      if (l.scene) return p.current.onStatus(SCENE_NO_DRAW)
       if (!l.visible) return p.current.onStatus(`"${l.name}" is hidden: show it to draw on it`)
       p.current.onBeforeChange(STROKE_LABEL[tool])
       const stroke = new Stroke(l, p.current.brush, STROKE_MODE[tool], p.current.color, p.current.selection)
@@ -220,13 +223,14 @@ export default function Workspace(props: Props) {
     // picker
     let hit = hitTest(s)
     if (hit.kind === 'none') { // auto-select the layer under the cursor
-      const picked = [...doc.layers].reverse().find((l) => l.visible && alphaAt(l, f) > 10)
+      const picked = [...doc.layers].reverse().find((l) => l.visible && !l.scene && alphaAt(l, f) > 10) // (never the smart scene)
       if (!picked) return
       if (picked.id !== doc.activeId) p.current.onActivate(picked.id)
       doc.activeId = picked.id
       hit = { kind: 'move' }
     }
     const l = active()!
+    if (l.scene) return p.current.onStatus(SCENE_NO_DRAW)
     p.current.onBeforeChange('Transform')
     if (hit.kind === 'move') drag.current = { kind: 'move', layer: l, start: f, m0: [...l.matrix] }
     else if (hit.kind === 'handle') drag.current = { kind: 'scale', layer: l, h: hit.h, m0: [...l.matrix] }

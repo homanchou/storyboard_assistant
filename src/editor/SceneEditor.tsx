@@ -8,7 +8,7 @@
  *   move / turn / scale, opacity; the board look.
  */
 import { useEffect, useRef, useState } from 'react'
-import { Box, Brush, ChevronDown, ChevronRight, Eye, EyeOff, FilePlus2, Info, Layers, Lightbulb, LightbulbOff, ListTree,
+import { Box, Brush, Check, ChevronDown, ChevronRight, Eye, EyeOff, FilePlus2, Info, Layers, Lightbulb, LightbulbOff, ListTree,
   Loader2, Move3d, RotateCcw, Rotate3d, Save, Scaling, Video, X } from 'lucide-react'
 import { CameraControls, NO_MOVE, type CamMoves } from './camMoves'
 import { View3D, normStyle, toneSteps, DEFAULT_STYLE, type GizmoMode, type NavStyle, type SceneNode } from './view3d'
@@ -35,6 +35,7 @@ type Props = {
   openFrame: string | null // (not live) the open frame's name: the view can become its scene
   onCommit: (s: Shot) => void
   onNewFrame: (s: Shot) => void
+  onUpdateFrame: (s: Shot) => void // (live) a held camera move kept in the frame itself
   onUseInFrame: (s: Shot) => void
   onSaveModel: (name: string, glb: ArrayBuffer) => Promise<void>
   onStatus: (s: string) => void
@@ -398,6 +399,8 @@ export default function SceneEditor(props: Props) {
             <span title={`“${live.doc.name}” keeps its view and drawings`}>Camera moved: the frame keeps its view</span>
             <button className="ed-btn primary" onClick={() => { const s = shot(); if (!s) return; committed.current = JSON.stringify(s.smart); setPending(false); props.onNewFrame(s) }}
               title="A new frame after this one with this view; its drawn layers redrawn as this camera sees them, flat, with new depths"><FilePlus2 size={14} /> New frame from this view</button>
+            <button className="ed-btn" onClick={() => { const s = shot(); if (!s) return; committed.current = JSON.stringify(s.smart); setPending(false); props.onUpdateFrame(s) }}
+              title={`Keep this view in “${live.doc.name}” itself: its drawn layers redrawn as this camera sees them (Ctrl+Z undoes it)`}><Check size={14} /> Update this frame</button>
             <button className="ed-btn" onClick={revert} title="Back to the frame's view">Cancel</button>
           </div>}
           {state !== 'ready' && <p className="aw-msg">{state === 'error' ? <span className="ex-error">{error}</span> : <><Loader2 size={18} className="ed-spin" /> Opening {asset.name}…</>}</p>}

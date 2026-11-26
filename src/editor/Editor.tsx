@@ -930,8 +930,8 @@ export default function Editor() {
     return d?.id === f.id ? d : null
   }
   /** A view of a 3D asset as the frame's smart scene: in place of the scene it had, or of its plain white background. */
-  const putScene = (d: FrameDoc, s: Shot, label: string) => {
-    pushUndo(label)
+  const putScene = (d: FrameDoc, s: Shot, label: string | null) => {
+    if (label) pushUndo(label)
     let sc = sceneOf(d)
     if (!sc) {
       sc = { id: uid(), name: 'Smart scene', visible: true, opacity: 1, matrix: [...IDENTITY], canvas: s.canvas, dirty: true, scene: true }
@@ -979,6 +979,26 @@ export default function Editor() {
       setStatus(n ? `New frame "${short(d.name, 24)}" from this view: its ${n} drawn layer${n > 1 ? 's' : ''} redrawn as this camera sees ${n > 1 ? 'them' : 'it'}, flat, with new depths ("${short(from!.name, 20)}" is as it was)`
         : `New frame "${short(d.name, 24)}" with this view as its smart scene. Changes now go straight into it`)
     } catch (e) { setStatus(`Could not make a frame: ${(e as Error).message}`) }
+  }
+  /** The frame's camera moved, kept in the frame itself (an undo step): its drawn layers redrawn as the new camera
+   *  sees them, flat, with new depths, as for a new frame (a layer the new camera cannot see at all is left empty). */
+  const sceneUpdateFrame = (s: Shot) => {
+    const d = docRef.current
+    const was = d && sceneOf(d)?.smart, now = s.smart
+    if (!d || was?.kind !== '3d' || now.kind !== '3d' || was.asset !== now.asset) return
+    pushUndo('Camera move')
+    const frame = { width: d.width, height: d.height }
+    let lost = 0
+    for (const l of d.layers) {
+      if (l.scene) continue
+      const b = bake(l, poseOf(was), poseOf(now), frame, l.depth ?? DEFAULT_DEPTH)
+      if (b) Object.assign(l, { canvas: b.canvas, matrix: b.matrix, depth: Math.round(b.depth * 100) / 100 })
+      else { Object.assign(l, { canvas: newCanvas(d.width, d.height), matrix: [...IDENTITY] }); lost++ }
+      l.dirty = true
+      l.bounds = null
+    }
+    putScene(d, s, null)
+    setStatus(`"${short(d.name, 24)}" now has this view; its drawn layers redrawn for it${lost ? ` (${lost} out of sight, left empty)` : ''}. Ctrl+Z undoes it`)
   }
   const sceneUseInFrame = (s: Shot) => {
     const d = docRef.current
@@ -1173,6 +1193,13 @@ export default function Editor() {
   useEffect(() => {
     if (stage && active && !active.scene) setStage(null)
   }, [doc?.activeId]) // eslint-disable-line react-hooks/exhaustive-deps
+  // ...and the other way: no scene editor (closed, the frame opened or reloaded), so not the smart scene as the active layer
+  useEffect(() => {
+    const d = docRef.current
+    if (stage || !d || !active?.scene) return
+    const top = [...d.layers].reverse().find((l) => !l.scene)
+    if (top) { d.activeId = top.id; bump() }
+  }, [stage, doc?.id, doc?.activeId, version]) // eslint-disable-line react-hooks/exhaustive-deps
   const layersTopFirst = doc ? [...doc.layers].reverse() : []
   const clipButtons = (
     <div className="ed-clip">
@@ -1225,7 +1252,7 @@ export default function Editor() {
         <SceneEditor key={sceneStage.key} asset={sceneStage.asset} live={sceneStage.live} start={sceneStage.start}
           frame={{ width: project.frameWidth, height: project.frameHeight }}
           openFrame={!sceneStage.live && doc?.kind === 'frames' ? short(doc.name, 22) : null}
-          onCommit={(s) => sceneCommit(sceneStage.live!.doc.id, s)} onNewFrame={(s) => sceneNewFrame(s, sceneStage.live?.doc)} onUseInFrame={sceneUseInFrame}
+          onCommit={(s) => sceneCommit(sceneStage.live!.doc.id, s)} onNewFrame={(s) => sceneNewFrame(s, sceneStage.live?.doc)} onUpdateFrame={sceneUpdateFrame} onUseInFrame={sceneUseInFrame}
           onSaveModel={saveModel} onStatus={setStatus} onClose={() => setStage(null)} />
       ) : <>
         <aside className="ed-tools">
