@@ -26,9 +26,10 @@ export type GizmoMode = 'translate' | 'rotate' | 'scale'
 // The sliders' middle (50) is the usual board look: faint light edges, low-contrast fills, a faint grid. Below it the
 // effect fades to nothing, above it goes up to full strength.
 // The fills' greys default to a light spread, since the mid greys are kept for the characters drawn over it.
-export const DEFAULT_STYLE: StyleJson = { board: true, edges: 50, grid: 50, fills: 50, exposure: 0, gridThrough: false,
-  toneLo: 78, toneHi: 92, bleed: 50 }
-const BASELINE = { edges: 10, grid: 18, fills: 88, bleed: 40 }
+export const DEFAULT_STYLE: StyleJson = { board: true, edges: 50, edgeTone: 50, edgeWidth: 50, edgeVary: 50, detail: 50,
+  grid: 50, fills: 50, gradient: 50, exposure: 0, gridThrough: false, toneLo: 78, toneHi: 92, bleed: 50 }
+// what each slider's middle stands for (0..100 of its full effect); edgeTone 78: the ink a little darker than the fill
+const BASELINE = { edges: 50, edgeTone: 78, edgeWidth: 50, edgeVary: 50, detail: 50, grid: 18, fills: 88, gradient: 50, bleed: 40 }
 const TONE_STEP = 6 // (greys this far apart, in %, read as different tones on a board)
 const GRADIENT_SIZE = 0.5 // m: objects bigger than this across get a gradient, smaller ones a flat fill
 /** The greys a fill may use, nearest the camera (darkest) first: as many as the spread can tell apart. */
@@ -41,9 +42,8 @@ const strength = (slider: number, base: number) =>
 /** A layer's stored look, with defaults (and the first version's names: sketch, lines). */
 export function normStyle(s?: Partial<StyleJson> & { sketch?: boolean; lines?: number }): StyleJson {
   const d = DEFAULT_STYLE
-  return { board: s?.board ?? s?.sketch ?? d.board, edges: s?.edges ?? s?.lines ?? d.edges, grid: s?.grid ?? d.grid,
-    fills: s?.fills ?? d.fills, exposure: s?.exposure ?? d.exposure, gridThrough: s?.gridThrough ?? d.gridThrough,
-    toneLo: s?.toneLo ?? d.toneLo, toneHi: s?.toneHi ?? d.toneHi, bleed: s?.bleed ?? d.bleed }
+  return { ...d, ...Object.fromEntries(Object.entries(s ?? {}).filter(([k, v]) => k in d && typeof v === typeof d[k as keyof StyleJson])),
+    board: s?.board ?? s?.sketch ?? d.board, edges: s?.edges ?? s?.lines ?? d.edges }
 }
 export const STUDIO_LIGHTS = [
   { key: 'studio-sky', name: 'Studio: sky light' },
@@ -86,7 +86,15 @@ uniform sampler2D tColor; uniform sampler2D tDepth; uniform sampler2D tFill; uni
 uniform float board; uniform float edges; uniform float fills; uniform float grid; uniform float gridStep; uniform float groundY;
 uniform float focus; uniform vec3 paper; uniform mat4 projInv; uniform mat4 camWorld; uniform float exposure;
 uniform float groundLo; uniform float groundHi; uniform float gridThrough; uniform float bleed;
+uniform sampler2D tNorm; uniform float edgeTone; uniform float edgeWidth; uniform float edgeVary; uniform float detail;
 varying vec2 vUv;
+// the surface's direction (view space; none on the paper), and averaged over a small patch
+vec3 nrm(vec2 uv) { vec4 n = texture2D(tNorm, uv); return n.a > 0.5 ? normalize(n.xyz * 2.0 - 1.0) : vec3(0.0); }
+vec3 nrmAvg(vec2 uv, vec2 s) {
+  vec3 n = nrm(uv) + nrm(uv + vec2(s.x, 0.0)) * 0.5 + nrm(uv - vec2(s.x, 0.0)) * 0.5 + nrm(uv + vec2(0.0, s.y)) * 0.5 + nrm(uv - vec2(0.0, s.y)) * 0.5;
+  return length(n) > 1e-4 ? normalize(n) : vec3(0.0);
+}
+float small(vec2 uv) { vec4 f = texture2D(tFill, uv); return f.a > 0.5 ? f.b : 0.0; }
 float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
 float vnoise(vec2 p) {
   vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
@@ -132,20 +140,40 @@ void main() {
   float px = max(1.0, 1.0 / (texel.y * 720.0));
   vec2 pix = vUv / texel / px; // (this pixel, in those units)
   float far01 = clamp((log(viewZ(d)) - log(focus)) / 2.5, 0.0, 1.0);
-  // line thickness: swells and thins along the strokes (slow noise), a little heavier near, lighter far. The edge tests
-  // below sample this far apart, so a line is about twice this wide.
-  float w = px * (0.45 + 1.3 * vnoise(pix / 38.0)) * mix(1.25, 0.75, far01);
+  // line thickness: edgeWidth, swelling and thinning along the strokes by edgeVary (slow noise), a little heavier near
+  // and lighter far. The edge tests below sample this far apart, so a line is about twice this wide.
+  float w = px * edgeWidth * max(0.15, 1.0 + edgeVary * (2.0 * vnoise(pix / 38.0) - 1.0)) * mix(1.25, 0.75, far01);
   vec2 t = texel * w;
-  float tl = lum(vUv + vec2(-t.x, t.y)), tc = lum(vUv + vec2(0.0, t.y)), tr = lum(vUv + vec2(t.x, t.y));
-  float ml = lum(vUv + vec2(-t.x, 0.0)), mr = lum(vUv + vec2(t.x, 0.0));
-  float bl = lum(vUv - t), bc = lum(vUv - vec2(0.0, t.y)), br = lum(vUv + vec2(t.x, -t.y));
-  float gx = (tr + 2.0 * mr + br) - (tl + 2.0 * ml + bl), gy = (tl + 2.0 * tc + tr) - (bl + 2.0 * bc + br);
-  float e = length(vec2(gx, gy));
+  // detail decides which lines are drawn: 0 only objects' outlines where the form breaks; then bigger depth breaks;
+  // creases (where a surface folds sharply: a table's edge, not a rounded thing's facets); 1 everything down to the
+  // lines painted in the picture (textures, facets' shading)
+  float e = 0.0;
+  float lumW = smoothstep(0.7, 0.95, detail);
+  if (lumW > 0.0) {
+    float tl = lum(vUv + vec2(-t.x, t.y)), tc = lum(vUv + vec2(0.0, t.y)), tr = lum(vUv + vec2(t.x, t.y));
+    float ml = lum(vUv + vec2(-t.x, 0.0)), mr = lum(vUv + vec2(t.x, 0.0));
+    float bl = lum(vUv - t), bc = lum(vUv - vec2(0.0, t.y)), br = lum(vUv + vec2(t.x, -t.y));
+    float gx = (tr + 2.0 * mr + br) - (tl + 2.0 * ml + bl), gy = (tl + 2.0 * tc + tr) - (bl + 2.0 * bc + br);
+    e = smoothstep(0.25, 0.9, length(vec2(gx, gy))) * 0.8 * lumW;
+  }
   float dl = ldep(vUv + vec2(-t.x, 0.0)), dr = ldep(vUv + vec2(t.x, 0.0)), du = ldep(vUv + vec2(0.0, t.y)), dd = ldep(vUv - vec2(0.0, t.y));
   float de = max(abs(dr - dl), abs(du - dd));
+  float dth = mix(0.3, 0.02, detail);
+  float dEdge = smoothstep(dth, dth * 4.0, de);
+  // creases: the surface's direction on either side, each side averaged over a patch that is wider at low detail, so
+  // small bumps (rivets, a pebble's facets) even out and only big folds remain
+  vec2 s = t * mix(3.0, 1.0, detail);
+  float cr = max(1.0 - dot(nrmAvg(vUv - vec2(s.x, 0.0), s), nrmAvg(vUv + vec2(s.x, 0.0), s)),
+                 1.0 - dot(nrmAvg(vUv - vec2(0.0, s.y), s), nrmAvg(vUv + vec2(0.0, s.y), s)));
+  float c0 = 1.0 - cos(radians(mix(70.0, 25.0, detail)));
+  float crease = smoothstep(c0, c0 + 0.12, cr) * smoothstep(0.25, 0.5, detail);
+  // between objects: always where the form breaks there too; where two pieces just touch flat (wall stones in a row),
+  // only at high detail
   float ie = step(0.002, max(abs(fid(vUv + vec2(t.x, 0.0)) - fid(vUv - vec2(t.x, 0.0))), abs(fid(vUv + vec2(0.0, t.y)) - fid(vUv - vec2(0.0, t.y)))));
-  float k = edges / 100.0;
-  float ink = clamp((smoothstep(0.25, 0.9, e) * 0.8 + smoothstep(0.02, 0.08, de) + ie) * k, 0.0, 1.0);
+  ie *= max(max(smoothstep(0.004, 0.02, de), smoothstep(0.03, 0.12, cr)), smoothstep(0.6, 0.9, detail));
+  // objects too small on screen for this detail (a pebble, a rivet) get no lines at all
+  float sm = max(max(small(vUv + vec2(t.x, 0.0)), small(vUv - vec2(t.x, 0.0))), max(small(vUv + vec2(0.0, t.y)), small(vUv - vec2(0.0, t.y))));
+  float ink = clamp(e + dEdge + crease + ie, 0.0, 1.0) * (1.0 - max(sm, small(vUv))) * edges;
   // the fills, laid like marker: the shapes slip a little off the lines (one way, with a wobble) and the darker of two
   // neighbours spreads a little over the lighter one and over the paper
   float r = bleed / 100.0 * 6.0 * px;
@@ -159,8 +187,9 @@ void main() {
   float g = bg > 0.5 ? 1.0 : mix(lum(vUv), 1.0, 0.25); // a drawing's light tones, not a photo's
   g = mix(g, 1.0, (1.0 - bg) * far01 * 0.55 * (1.0 - fills / 100.0)); // depth: far things fade towards the paper
   g = mix(g, f.r, fills / 100.0 * f.a); // flat fills per object
-  vec3 col = vec3(g);
-  gl_FragColor = vec4(col * (1.0 - 0.85 * ink) * (1.0 - 0.6 * gr), 1.0);
+  // the ink: its own grey (edgeTone: 0 black .. 1 the fill's own grey), laid over the fill as much as ink says
+  vec3 col = vec3(mix(g, g * edgeTone, ink));
+  gl_FragColor = vec4(col * (1.0 - 0.6 * gr), 1.0);
 }`
 
 // the fill pass: each object (a top-level node of the file) in one tone; g: its id. Gradient: the tone a little lighter
@@ -168,7 +197,7 @@ void main() {
 const MAX_FILL_LIGHTS = 8
 const FILL_VERT = `varying vec3 vW; varying vec3 vN;
 void main() { vec4 w = modelMatrix * vec4(position, 1.0); vW = w.xyz; vN = normalize(mat3(modelMatrix) * normal); gl_Position = projectionMatrix * viewMatrix * w; }`
-const FILL_FRAG = `uniform float tone; uniform float id; uniform float grad;
+const FILL_FRAG = `uniform float tone; uniform float id; uniform float grad; uniform float gradK; uniform float small;
 uniform vec3 lp[${MAX_FILL_LIGHTS}]; uniform float li[${MAX_FILL_LIGHTS}]; uniform int ln; uniform float sky; uniform vec3 headDir; uniform float head;
 varying vec3 vW; varying vec3 vN;
 void main() {
@@ -180,7 +209,7 @@ void main() {
     e += li[i] * max(dot(n, L * inversesqrt(d2)), 0.0) / d2;
   }
   float s = 1.0 - exp(-e * 0.6); // 0 unlit .. 1 fully lit
-  gl_FragColor = vec4(clamp(tone + grad * (s - 0.55) * 0.16, 0.0, 1.0), id, 0.0, 1.0);
+  gl_FragColor = vec4(clamp(tone + grad * gradK * (s - 0.55) * 0.32, 0.0, 1.0), id, small, 1.0); // (b: too small for lines)
 }`
 
 function makeTarget(w: number, h: number) {
@@ -214,7 +243,9 @@ export class View3D {
   // the scene's lights for gradient fills (shared by every object's fill material)
   private fillLights = { lp: { value: Array.from({ length: MAX_FILL_LIGHTS }, () => new THREE.Vector3()) },
     li: { value: new Array<number>(MAX_FILL_LIGHTS).fill(0) }, ln: { value: 0 }, sky: { value: 0 },
-    headDir: { value: new THREE.Vector3(0, 1, 0) }, head: { value: 0 } }
+    headDir: { value: new THREE.Vector3(0, 1, 0) }, head: { value: 0 }, gradK: { value: 0.5 } }
+  private normRt = new THREE.WebGLRenderTarget(2, 2) // the surfaces' directions, for creases
+  private normMat = new THREE.MeshNormalMaterial({ side: THREE.DoubleSide })
   private gridStep = 1 // m between grid lines
   private segments: { id: number; node: THREE.Object3D; tone: number; mat: THREE.ShaderMaterial }[] = [] // objects for fills
   private fillRt: THREE.WebGLRenderTarget
@@ -268,7 +299,8 @@ export class View3D {
         near: { value: 0.1 }, far: { value: 100 }, board: { value: 1 }, edges: { value: 60 }, fills: { value: 0 }, grid: { value: 0 },
         gridStep: { value: 1 }, groundY: { value: 0 }, groundLo: { value: 0 }, groundHi: { value: 0 }, gridThrough: { value: 0 }, bleed: { value: 0 },
         focus: { value: 5 }, paper: { value: new THREE.Color(0xffffff) },
-        projInv: { value: new THREE.Matrix4() }, camWorld: { value: new THREE.Matrix4() }, exposure: { value: 1 } },
+        projInv: { value: new THREE.Matrix4() }, camWorld: { value: new THREE.Matrix4() }, exposure: { value: 1 },
+        tNorm: { value: null }, edgeTone: { value: 0.78 }, edgeWidth: { value: 1 }, edgeVary: { value: 0.6 }, detail: { value: 0.5 } },
     }))
     this.quadScene.add(this.quad)
   }
@@ -281,6 +313,8 @@ export class View3D {
     if (this.root) disposeTree(this.root)
     this.rt.dispose()
     this.fillRt.dispose()
+    this.normRt.dispose()
+    this.normMat.dispose()
     for (const s of this.segments) s.mat.dispose()
     disposeTree(this.extras)
     this.shotHelper.dispose()
@@ -356,7 +390,7 @@ export class View3D {
     this.segments = top.children.map((node, i) => {
       const tone = DEFAULT_STYLE.toneHi / 100
       const mat = new THREE.ShaderMaterial({ vertexShader: FILL_VERT, fragmentShader: FILL_FRAG, side: THREE.DoubleSide,
-        uniforms: { tone: { value: tone }, grad: { value: 0 }, id: { value: ((i % 250) + 1) / 255 }, ...this.fillLights } })
+        uniforms: { tone: { value: tone }, grad: { value: 0 }, small: { value: 0 }, id: { value: ((i % 250) + 1) / 255 }, ...this.fillLights } })
       node.traverse((o) => { o.userData.segment = i })
       return { id: i, node, tone, mat }
     })
@@ -428,6 +462,7 @@ export class View3D {
     r.clear()
     if (!this.root || !this.style.board) return
     this.gatherFillLights(cam)
+    this.fillLights.gradK.value = strength(this.style.gradient, BASELINE.gradient) / 100
     this.setTones(cam)
     const swapped: [THREE.Mesh, THREE.Material | THREE.Material[]][] = []
     this.root.traverse((o) => {
@@ -439,17 +474,29 @@ export class View3D {
     const keep = this.extras.visible
     this.extras.visible = false
     r.render(this.scene, cam)
-    this.extras.visible = keep
     for (const [m, mat] of swapped) m.material = mat
+    // the surfaces' directions (for creases), at the same size
+    if (this.normRt.width !== target.width || this.normRt.height !== target.height) this.normRt.setSize(target.width, target.height)
+    r.setRenderTarget(this.normRt)
+    r.clear()
+    this.scene.overrideMaterial = this.normMat
+    r.render(this.scene, cam)
+    this.scene.overrideMaterial = null
+    this.extras.visible = keep
   }
 
   /** Each object's fill grey, from how far it is from the camera: the floor and the farthest things (the walls) the
    *  lightest, things nearer the camera a step or more darker, within the style's tone range. The steps split the
    *  range of distances of what is in the shot (from its middle, so a stray far or near piece doesn't stretch them).
-   *  Objects bigger than GRADIENT_SIZE across are graded by the lights; smaller ones stay flat. */
+   *  Objects bigger than GRADIENT_SIZE across are graded by the lights; smaller ones stay flat. Objects smaller on
+   *  screen than the detail allows get no lines, and if they lie on the floor (pebbles) the floor's grey. */
   private setTones(cam: THREE.PerspectiveCamera) {
     const greys = toneSteps(Math.min(this.style.toneLo, this.style.toneHi), Math.max(this.style.toneLo, this.style.toneHi))
     const at = cam.getWorldPosition(new THREE.Vector3()), size = new THREE.Vector3()
+    const detail = strength(this.style.detail, BASELINE.detail) / 100
+    const minPx = 60 * Math.pow(1 - detail, 1.5) // (px of a 720-high frame)
+    const pxPerM = 720 / (2 * Math.tan(d2r(cam.fov) / 2)) // (at 1 m away)
+    const lying = this.groundHi + Math.max(0.15, this.gridStep * 0.15)
     cam.updateMatrixWorld()
     const frustum = new THREE.Frustum().setFromProjectionMatrix(new THREE.Matrix4().multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse))
     const box = new THREE.Box3(), c = new THREE.Vector3(), seen: { s: (typeof this.segments)[number]; d: number }[] = []
@@ -458,8 +505,11 @@ export class View3D {
       box.setFromObject(s.node)
       box.getSize(size)
       s.mat.uniforms.grad.value = !box.isEmpty() && Math.max(size.x, size.y, size.z) > GRADIENT_SIZE ? 1 : 0
-      if (box.isEmpty() || box.max.y <= floorTop) { this.setTone(s, greys[greys.length - 1]); continue } // the floor
-      const d = Math.log(Math.max(1e-3, box.getCenter(c).distanceTo(at)))
+      const across = size.length(), dist = box.isEmpty() ? 1 : Math.max(across / 2, box.getCenter(c).distanceTo(at))
+      const small = !box.isEmpty() && (across / dist) * pxPerM < minPx
+      s.mat.uniforms.small.value = small ? 1 : 0
+      if (box.isEmpty() || box.max.y <= floorTop || (small && box.max.y <= lying)) { this.setTone(s, greys[greys.length - 1]); continue } // the floor
+      const d = Math.log(Math.max(1e-3, dist))
       if (frustum.intersectsBox(box)) seen.push({ s, d })
       else this.setTone(s, greys[greys.length - 1])
     }
@@ -509,7 +559,12 @@ export class View3D {
     u.near.value = cam.near
     u.far.value = cam.far
     u.board.value = s.board ? 1 : 0
-    u.edges.value = strength(s.edges, BASELINE.edges)
+    u.tNorm.value = this.normRt.texture
+    u.edges.value = strength(s.edges, BASELINE.edges) / 100
+    u.edgeTone.value = strength(s.edgeTone, BASELINE.edgeTone) / 100
+    u.edgeWidth.value = Math.max(0.25, strength(s.edgeWidth, BASELINE.edgeWidth) / 50)
+    u.edgeVary.value = (strength(s.edgeVary, BASELINE.edgeVary) / 100) * 1.2
+    u.detail.value = strength(s.detail, BASELINE.detail) / 100
     u.fills.value = strength(s.fills, BASELINE.fills)
     u.grid.value = strength(s.grid, BASELINE.grid)
     u.gridThrough.value = s.gridThrough ? 1 : 0

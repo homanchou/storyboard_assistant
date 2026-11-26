@@ -8,11 +8,13 @@ export type CamMovesJson = { pan: number; tilt: number; roll: number; dolly: num
 /** One object changed in the 3D window, by its path in the file's scene (child indices from the root). */
 export type NodeEdit = { hidden?: boolean; pos?: V3; quat?: [number, number, number, number]; scale?: V3; opacity?: number }
 export type SceneEdits = Record<string, NodeEdit>
-/** A 3D background's look. board: board style (else as the file is); edges, grid, fills, bleed: 0..100; toneLo..toneHi:
- *  the greys the fills may use (0 black .. 100 white; as many steps as can be told apart); exposure: stops (EV),
- *  brighter above 0. */
-export type StyleJson = { board: boolean; edges: number; grid: number; fills: number; exposure: number; gridThrough: boolean;
-  toneLo: number; toneHi: number; bleed: number }
+/** A 3D background's look. board: board style (else as the file is). Sliders 0..100, 50 the usual board look: edges
+ *  (how much the lines show), edgeTone (their grey: 0 black .. 100 the fill's), edgeWidth, edgeVary (thickness
+ *  swelling along a line), detail (which lines: outlines only .. everything), fills, gradient (big objects lighter
+ *  toward the lights), bleed, grid. toneLo..toneHi: the greys the fills may use (0 black .. 100 white; as many steps as
+ *  can be told apart); exposure: stops (EV), brighter above 0. */
+export type StyleJson = { board: boolean; edges: number; edgeTone: number; edgeWidth: number; edgeVary: number; detail: number;
+  grid: number; fills: number; gradient: number; exposure: number; gridThrough: boolean; toneLo: number; toneHi: number; bleed: number }
 export type Smart3D = { kind: '3d'; asset: string; rig: CamRig; moves: CamMovesJson; lens: number; edits: SceneEdits
   lights: Record<string, boolean>; style: StyleJson
   /** the shot's camera in the scene's world (metres): for placing the frame's characters around it later */

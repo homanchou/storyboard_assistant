@@ -813,3 +813,5 @@ input.ed-dur { width: 52px; background: var(--ed-panel-2); border-color: var(--e
 .aw-tones-track input::-moz-range-thumb { pointer-events: auto; width: 8px; height: 20px; border-radius: 2px; background: var(--ed-accent); border: 1px solid #fff; cursor: ew-resize; }
 .aw-tones-steps { display: flex; gap: 2px; height: 10px; }
 .aw-tones-steps i { flex: 1; border-radius: 2px; border: 1px solid var(--ed-line); }
+/* the Board style tab's groups: Edges, Fills, Grid */
+.aw-group { margin: 8px 0 0; font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; color: var(--ed-dim); border-top: 1px solid var(--ed-line); padding-top: 6px; }

@@ -429,14 +429,22 @@ function Body3D(props: Props) {
           {tab === 'style' && <>
             <label className="m3-check"><input type="checkbox" checked={style.board} onChange={(e) => setStyle({ ...style, board: e.target.checked })} /> Board style (grey tones, drawn edges)</label>
             {style.board && <>
-              <Range label="Edges" value={style.edges} reset={50} onChange={(n) => setStyle({ ...style, edges: n })} />
-              <Range label="Fills" value={style.fills} reset={50} onChange={(n) => setStyle({ ...style, fills: n })} />
+              <h4 className="aw-group">Edges</h4>
+              <Range label="Strength" value={style.edges} reset={50} onChange={(n) => setStyle({ ...style, edges: n })} />
+              <Range label="Tone (dark … like the fill)" value={style.edgeTone} reset={50} onChange={(n) => setStyle({ ...style, edgeTone: n })} />
+              <Range label="Thickness" value={style.edgeWidth} reset={50} onChange={(n) => setStyle({ ...style, edgeWidth: n })} />
+              <Range label="Variation" value={style.edgeVary} reset={50} onChange={(n) => setStyle({ ...style, edgeVary: n })} />
+              <Range label="Detail (outlines … everything)" value={style.detail} reset={50} onChange={(n) => setStyle({ ...style, detail: n })} />
+              <h4 className="aw-group">Fills</h4>
+              <Range label="Strength" value={style.fills} reset={50} onChange={(n) => setStyle({ ...style, fills: n })} />
               <ToneRange lo={style.toneLo} hi={style.toneHi} onChange={(toneLo, toneHi) => setStyle({ ...style, toneLo, toneHi })} />
+              <Range label="Gradient" value={style.gradient} reset={50} onChange={(n) => setStyle({ ...style, gradient: n })} />
               <Range label="Bleed" value={style.bleed} reset={50} onChange={(n) => setStyle({ ...style, bleed: n })} />
+              <h4 className="aw-group">Grid</h4>
             </>}
-            <Range label="Grid" value={style.grid} reset={50} onChange={(n) => setStyle({ ...style, grid: n })} />
+            <Range label={style.board ? 'Strength' : 'Grid'} value={style.grid} reset={50} onChange={(n) => setStyle({ ...style, grid: n })} />
             <label className="m3-check"><input type="checkbox" checked={style.gridThrough} disabled={!style.grid} onChange={(e) => setStyle({ ...style, gridThrough: e.target.checked })} /> Grid shows through walls</label>
-            <p className="ed-hint">The middle of each slider is the usual board look; double-click a slider to go back to it. Fills paint each object in one grey by its distance from the camera: the floor and far walls lightest, nearer things darker. Tones sets the darkest and lightest grey the fills may use (keep it light: mid greys are for the characters); there are as many greys as that spread can tell apart. Objects over half a metre across are a little lighter toward the lights; smaller ones are flat. Bleed lets the fills slip past the lines like marker. The grid lies on the floor; through walls, it is faintly drawn over what stands on it too. All of it goes in the shot.</p>
+            <p className="ed-hint">The middle of each slider is the usual board look; double-click a slider to go back to it. Edges: Strength is how much they show, Tone their grey, Detail which lines are drawn (low: only outlines and big folds; small things on screen lose their lines; high: every crease and texture line). Fills paint each object in one grey by its distance from the camera, within the Tones range (keep it light: mid greys are for the characters), as many greys as that spread can tell apart. Gradient: objects over half a metre across a little lighter toward the lights. Bleed lets the fills slip past the lines like marker. All of it goes in the shot.</p>
           </>}
         </div>
       </aside>
