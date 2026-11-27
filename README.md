@@ -13,6 +13,8 @@ Open `http://127.0.0.1:4317`. Vite serves the React UI and a local Node service 
 
 Optional: **Insert tween … with AI guide** (timeline) draws a rough middle frame with a local RIFE model ([Practical-RIFE](https://github.com/hzwer/Practical-RIFE), MIT), not part of the app. Put Practical-RIFE's `model/` folder and a release's `train_log/` (`IFNet_HDv3.py`, `flownet.pkl`; 4.26 heavy was tested) in `~/ai/rife` (or set `RIFE_DIR`), with a Python that has PyTorch and Pillow at `~/miniconda3/envs/rife/bin/python` (or set `RIFE_PYTHON`). Without it, tweens are made without the guide.
 
+Optional: **Insert tween … AI redraw** draws a new middle frame with OpenAI's image model (`POST /v1/images/edits`, both frames as input images; a cloud service, about 15–20 s and a few cents per tween). Put an OpenAI API key in `~/.storyboard-assistant/openai-key` (outside the repo) or set `OPENAI_API_KEY` for the app's service; `OPENAI_IMAGE_MODEL` (default `gpt-image-2.6-sunburst`) and `OPENAI_IMAGE_QUALITY` (default `medium`) choose the model.
+
 Electron is now a packaging adapter rather than the primary development loop. Use `pnpm desktop` only when validating native dialogs, app packaging, or platform behavior.
 
 ## Test it

@@ -7,6 +7,7 @@ import { ProjectStore } from './project-store.mjs'
 import { EditorStore } from './editor-store.mjs'
 import { BrushStore } from './brush-store.mjs'
 import { inbetween } from './inbetween.mjs'
+import { redraw } from './redraw.mjs'
 
 const port = Number(process.env.STORYBOARD_SERVICE_PORT || 4318)
 const appData = process.env.STORYBOARD_APP_DATA || path.join(os.homedir(), '.storyboard-assistant')
@@ -131,6 +132,11 @@ async function editorRoute(request, response, url) {
   if (route === 'POST /api/ed/inbetween') {
     const b = await body(request)
     return json(response, 200, { image: await inbetween(b.a, b.b) })
+  }
+  // Insert tween's AI redraw: a new middle drawing from OpenAI's image model (redraw.mjs; a cloud service, OPENAI_API_KEY)
+  if (route === 'POST /api/ed/redraw') {
+    const b = await body(request)
+    return json(response, 200, { image: await redraw(b.a, b.b, b.size, b.note) })
   }
   if (route === 'GET /api/ed/assets') return json(response, 200, editor.assets(q('slug')))
   if (route === 'POST /api/ed/assets') {

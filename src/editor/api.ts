@@ -121,6 +121,8 @@ export const api = {
   /** A rough middle drawing between two pictures (PNG data URLs, the same size) from a local AI model, if this
    *  computer has one (server/inbetween.mjs). */
   inbetween: (a: string, b: string) => call<{ image: string }>('POST', '/api/ed/inbetween', { a, b }),
+  /** A new middle drawing between PNGs a and b (both `size`, "WxH"), redrawn by OpenAI's image model (server/redraw.mjs). */
+  redraw: (a: string, b: string, size: string, note: string) => call<{ image: string }>('POST', '/api/ed/redraw', { a, b, size, note }),
 }
 
 export const readFileAsDataUrl =(f: Blob) => new Promise<string>((resolve, reject) => {
