@@ -28,9 +28,10 @@ import { installPenDrag } from './penDrag'
 import Filters from './Filters'
 import {
   cloneLayer, composite, ctx2d, IDENTITY, imageData, loadImage, newCanvas, newLayer,
-  polygonPath, uid, alphaBox, cloneCanvas, sceneOf, DEFAULT_DEPTH, encodeZ, decodeZ, sceneDepthAt, type FrameDoc, type Layer, type Pt,
+  polygonPath, uid, alphaBox, cloneCanvas, sceneOf, DEFAULT_DEPTH, encodeZ, decodeZ, sceneDepthAt, toFrameCanvas, type FrameDoc, type Layer, type Pt,
 } from './doc'
 import Workspace, { isPaintTool, type Tool } from './Workspace'
+import { inkOnly, ONION_NEXT, ONION_PREV, sameCamera, tweenShot } from './tween'
 import { BrushOptions, useBrushTools } from './BrushPanel'
 import { Flame, SunDim } from 'lucide-react'
 import './editor.css'
@@ -44,6 +45,7 @@ const HISTORY = 40
 const OPEN_PROJECT = 'storyboard.openProject' // (sessionStorage: this tab's project, so a reload stays in it)
 
 const FRAME_SORT = 'storyboard.frameSort'
+const ONION = 'storyboard.onion' // (localStorage: which onion skins show, and how strongly)
 
 const short = (s: string, n = 28) => (s.length > n ? `${s.slice(0, n - 1)}…` : s)
 /** A layer that is simply the whole picture: shown, opaque, untransformed, the picture's size. */
@@ -754,10 +756,135 @@ export default function Editor() {
   const frameMenu = (e: React.MouseEvent, id: string, onTimeline: boolean) => {
     e.preventDefault()
     const f = projectRef.current?.frames.find((x) => x.id === id)
+    const t = projectRef.current?.timeline ?? [], i = t.indexOf(id)
     setMenu({ x: e.clientX, y: e.clientY, title: f?.name, items: [
       { label: 'Duplicate frame', icon: <Copy size={14} />, run: () => duplicateFrame(id, onTimeline) },
+      ...(onTimeline ? tweenItems(id, i) : []),
       { label: 'Delete frame…', icon: <Trash2 size={14} />, danger: true, run: () => deleteFrame(id) },
     ] })
+  }
+
+  // --- onion skins: the timeline neighbours of the open frame, tinted, over it while drawing ------------------------------
+  const [onion, setOnionState] = useState<{ prev: boolean; next: boolean; opacity: number }>(() => {
+    try { return { prev: false, next: false, opacity: 0.35, ...JSON.parse(localStorage.getItem(ONION) || '{}') } } catch { return { prev: false, next: false, opacity: 0.35 } }
+  })
+  const setOnion = (o: Partial<typeof onion>) => setOnionState((was) => {
+    const now = { ...was, ...o }
+    try { localStorage.setItem(ONION, JSON.stringify(now)) } catch { /* not kept */ }
+    return now
+  })
+  const tl = project?.timeline ?? []
+  const at = doc ? tl.indexOf(doc.id) : -1
+  const prevId = at > 0 ? tl[at - 1] : null, nextId = at >= 0 && at < tl.length - 1 ? tl[at + 1] : null
+  const [skins, setSkins] = useState<{ skins: HTMLCanvasElement[]; opacity: number } | null>(null)
+  const skinCache = useRef(new Map<string, HTMLCanvasElement>()) // (by frame, colour and save time)
+  const onionKey = `${prevId}|${nextId}|${onion.prev}|${onion.next}|${project?.slug}|${stage ? 1 : 0}`
+    + `|${[prevId, nextId].map((id) => project?.frames.find((f) => f.id === id)?.updated ?? 0).join()}`
+  useEffect(() => {
+    const p = projectRef.current
+    const want = [onion.prev && prevId ? { id: prevId, color: ONION_PREV } : null, onion.next && nextId ? { id: nextId, color: ONION_NEXT } : null]
+      .filter((x): x is { id: string; color: string } => !!x)
+    if (!p || stage || !want.length) return setSkins(null)
+    let gone = false
+    Promise.all(want.map(async ({ id, color }) => {
+      const upd = p.frames.find((f) => f.id === id)?.updated ?? 0
+      const key = `${id}|${color}|${upd}`
+      let c = skinCache.current.get(key)
+      if (!c) {
+        c = inkOnly(composite(await loadDoc(p.slug, id), { noScene: true }), color) // (the drawn layers only: the set is the open frame's)
+        skinCache.current.set(key, c)
+      }
+      return c
+    })).then((cs) => { if (!gone) setSkins({ skins: cs, opacity: onion.opacity }) }).catch(() => {})
+    return () => { gone = true }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [onionKey])
+  useEffect(() => setSkins((s) => s && { ...s, opacity: onion.opacity }), [onion.opacity])
+
+  // --- Insert tween: a new frame between two timeline frames, to draw the in-between on -----------------------------------
+  const tweenItems = (id: string, i: number): MenuItem[] => {
+    const t = projectRef.current?.timeline ?? []
+    return [
+      { label: 'Insert tween before', icon: <ArrowLeftRight size={14} />, disabled: i <= 0, run: () => insertTween(t[i - 1], id, false) },
+      { label: 'Insert tween after', icon: <ArrowLeftRight size={14} />, disabled: i < 0 || i >= t.length - 1, run: () => insertTween(id, t[i + 1], false) },
+      { label: 'Insert tween before, with AI guide', icon: <Wand2 size={14} />, disabled: i <= 0, run: () => insertTween(t[i - 1], id, true) },
+      { label: 'Insert tween after, with AI guide', icon: <Wand2 size={14} />, disabled: i < 0 || i >= t.length - 1, run: () => insertTween(id, t[i + 1], true) },
+    ]
+  }
+  const tweenMenu = (e: React.MouseEvent) => {
+    const r = (e.currentTarget as HTMLElement).getBoundingClientRect()
+    const d = docRef.current, t = projectRef.current?.timeline ?? []
+    const i = d ? t.indexOf(d.id) : -1
+    setMenu({ x: r.left, y: r.bottom + 4, title: i < 0 ? 'Open a frame that is on the timeline' : `Tween with "${short(d!.name, 24)}"`,
+      items: i < 0 ? [] : tweenItems(d!.id, i) })
+  }
+  /** A new frame between timeline frames a and b (a before b), opened, with both shown as onion skins. It starts as a
+   *  copy of a: a's smart scene with the camera halfway to b's (the same 3D set), a's drawn layers kept but hidden (show
+   *  the ones that do not move), and an empty "Tween" layer on top to draw on. `ai`: also a rough middle drawing from
+   *  the local AI model (RIFE), see-through under "Tween", to draw over. */
+  const insertTween = async (aId: string, bId: string, ai: boolean) => {
+    const p = projectRef.current
+    if (!p) return
+    setBusy(ai ? 'Making the tween and its AI guide' : 'Making the tween')
+    try {
+      await flushSave()
+      const [A, B] = await Promise.all([loadDoc(p.slug, aId), loadDoc(p.slug, bId)])
+      const guide = ai ? await api.inbetween(
+        composite(A, { noScene: true, background: '#ffffff' }).toDataURL('image/png'),
+        composite(B, { noScene: true, background: '#ffffff' }).toDataURL('image/png'),
+      ).then((r) => r.image, (e: Error) => { setStatus(`No AI guide: ${e.message}`); return null }) : null
+      const copy = await api.duplicateFrame(p.slug, aId)
+      const d = await loadDoc(p.slug, copy.id)
+      d.name = `${short(A.name.replace(/ (copy|tween)( \d+)?$/, ''), 30)} tween`
+      // the camera halfway, when both frames look into the same 3D set from different places
+      const sc = sceneOf(d), sa = sceneOf(A)?.smart, sb = sceneOf(B)?.smart
+      let moved = false
+      if (sc && sa?.kind === '3d' && sb?.kind === '3d' && sa.asset === sb.asset && !sameCamera(sa, sb)) {
+        const asset = assetsRef.current.find((x) => x.id === sa.asset)
+        if (asset?.model) {
+          const mid = tweenShot(sa, sb)
+          const r = await renderShot(asset, mid, sc.canvas.width, sc.canvas.height)
+          const now: Smart3D = { ...mid, cam: r.cam }
+          const frame = { width: d.width, height: d.height }
+          for (const l of d.layers) {
+            if (l.scene) continue
+            const b = bake(l, poseOf(sa), poseOf(now), frame, l.depth ?? DEFAULT_DEPTH)
+            if (b) Object.assign(l, { canvas: b.canvas, matrix: b.matrix, depth: Math.round(b.depth * 100) / 100, dirty: true, bounds: null })
+          }
+          Object.assign(sc, { canvas: r.canvas, zbuf: r.zbuf, smart: now, matrix: [...IDENTITY], dirty: true, bounds: null,
+            note: `${asset.name} · ${Math.round(now.lens * (now.moves?.zoom ?? 1))} mm` })
+          moved = true
+        }
+      }
+      const drawn = d.layers.filter((l) => !l.scene)
+      drawn.forEach((l) => { l.visible = false; l.dirty = true })
+      const depth = sc ? drawn[drawn.length - 1]?.depth ?? DEFAULT_DEPTH : undefined
+      if (guide) {
+        const g: Layer = { ...newLayer('AI guide', d.width, d.height), opacity: 0.5, note: 'RIFE in-between of the two frames', depth }
+        g.canvas = inkOnly(await toFrameCanvas(guide, d.width, d.height), '#000000')
+        d.layers.push(g)
+      }
+      const draw: Layer = { ...newLayer('Tween', d.width, d.height), depth }
+      d.layers.push(draw)
+      d.activeId = draw.id
+      // on the timeline between the two, and opened with both neighbours as onion skins
+      const fresh = await api.project(p.slug)
+      const t = fresh.timeline.filter((x) => x !== copy.id)
+      t.splice(t.indexOf(bId), 0, copy.id)
+      await api.setTimeline(p.slug, t)
+      await api.renameFrame(p.slug, copy.id, d.name)
+      const named = await api.project(p.slug)
+      setProject({ ...named, timeline: t })
+      projectRef.current = { ...named, timeline: t }
+      setOnion({ prev: true, next: true })
+      setNav({ where: 'timeline', index: t.indexOf(copy.id) })
+      await openFrame(copy.id, p.slug)
+      scheduleSave()
+      setStatus(`"${short(d.name, 30)}" is between "${short(A.name, 20)}" and "${short(B.name, 20)}": draw on "Tween"; the onion skins show them`
+        + `${moved ? ', the camera is halfway' : ''}${guide ? ', "AI guide" is a rough middle to draw over' : ''}. Their drawn layers are kept, hidden`)
+    } catch (e) {
+      setStatus(`Could not make the tween: ${(e as Error).message}`)
+    } finally { setBusy('') }
   }
 
   // --- assets ------------------------------------------------------------------------------------------------------------
@@ -1318,6 +1445,7 @@ export default function Editor() {
             onDropAsset={addAssetLayer}
             preview={null}
             onPickPoint={picking ? pickDepthAt : null}
+            onion={skins}
           />
         </main>
       </>}
@@ -1400,7 +1528,8 @@ export default function Editor() {
 
       <Timeline project={project} openId={doc?.id} picked={nav?.where === 'timeline' ? nav.index : null} onPick={pickTimeline} onAsset={addAssetToFrame}
         onChange={(t) => { setTimeline(t); if (nav?.where === 'timeline') setNav(null) }} onAddFrame={addToTimeline}
-        onMenu={(e, id) => frameMenu(e, id, true)} onDuration={setDuration} onExport={() => setExporting(true)} onPlay={() => playTimeline()} />
+        onMenu={(e, id) => frameMenu(e, id, true)} onDuration={setDuration} onExport={() => setExporting(true)} onPlay={() => playTimeline()}
+        onion={onion} onOnion={setOnion} onTween={tweenMenu} />
 
       {adjust && doc && (
         <div className="am">
@@ -1701,14 +1830,15 @@ function FrameThumb({ f, open, picked, shot, onClick, onContextMenu, onDragStart
 }
 
 /** A shot on the timeline; an asset dropped on it is added to that frame as a layer. */
-function Clip({ id, open, picked, onAsset, children, ...rest }: {
-  id: string; open: boolean; picked: boolean; onAsset: (frameId: string, assetId: string) => void; children: React.ReactNode
+function Clip({ id, open, picked, skin, onAsset, children, ...rest }: {
+  id: string; open: boolean; picked: boolean; skin: 'prev' | 'next' | null; onAsset: (frameId: string, assetId: string) => void; children: React.ReactNode
   onDragStart: (e: React.DragEvent) => void; onClick: () => void; onContextMenu: (e: React.MouseEvent) => void
   onKeyDown: (e: React.KeyboardEvent) => void
 }) {
   const drop = useAssetDrop((a) => onAsset(id, a))
   return (
-    <figure className={`ed-clip ${open ? 'open' : ''} ${picked ? 'picked' : ''} ${drop.hot ? 'asset-over' : ''}`} draggable tabIndex={0}
+    <figure className={`ed-clip ${open ? 'open' : ''} ${picked ? 'picked' : ''} ${drop.hot ? 'asset-over' : ''} ${skin ? `onion-${skin}` : ''}`} draggable tabIndex={0}
+      title={skin ? `Onion skin: the frame ${skin === 'prev' ? 'before' : 'after'}, shown ${skin === 'prev' ? 'red' : 'green'} over the open frame` : undefined}
       {...rest} {...drop.props}>
       {children}
     </figure>
@@ -1736,7 +1866,9 @@ function Duration({ seconds, onChange }: { seconds: number; onChange: (s: number
   )
 }
 
-function Timeline({ project, openId, picked, onPick, onChange, onAddFrame, onMenu, onDuration, onExport, onPlay, onAsset }: {
+type OnionState = { prev: boolean; next: boolean; opacity: number }
+function Timeline({ project, openId, picked, onPick, onChange, onAddFrame, onMenu, onDuration, onExport, onPlay, onAsset, onion, onOnion, onTween }: {
+  onion: OnionState; onOnion: (o: Partial<OnionState>) => void; onTween: (e: React.MouseEvent) => void
   project: Project | null; openId?: string; picked: number | null; onPick: (i: number) => void; onChange: (t: string[]) => void
   onAddFrame: (frameId: string, at: number) => void; onMenu: (e: React.MouseEvent, id: string) => void
   onDuration: (id: string, seconds: number) => void; onExport: () => void; onPlay: () => void; onAsset: (frameId: string, assetId: string) => void
@@ -1745,6 +1877,8 @@ function Timeline({ project, openId, picked, onPick, onChange, onAddFrame, onMen
   const strip = useRef<HTMLDivElement>(null)
   const frames = new Map(project?.frames.map((f) => [f.id, f]))
   const timeline = project?.timeline ?? []
+  const at = openId ? timeline.indexOf(openId) : -1
+  const skinOf = (i: number) => (at < 0 ? null : onion.prev && i === at - 1 ? 'prev' : onion.next && i === at + 1 ? 'next' : null)
 
   const indexAt = (clientX: number) => {
     const items = Array.from(strip.current?.querySelectorAll<HTMLElement>('.ed-clip') ?? [])
@@ -1773,6 +1907,17 @@ function Timeline({ project, openId, picked, onPick, onChange, onAddFrame, onMen
       <div className="ed-panel-head">
         <span>Timeline <em>{timeline.length} shot{timeline.length === 1 ? '' : 's'}{project && timeline.length ? ` · ${fmtTime(runtime(project))}` : ''}</em></span>
         <span className="ed-hint">Click to open · ← → scrub · drag frames in from Project frames · drag to reorder · Delete removes · click a length to change it</span>
+        <span className="ed-onion" title="Onion skins: the frames either side of the open one on the timeline, shown see-through over it">
+          <button className={`ed-btn ed-onion-prev ${onion.prev ? 'on' : ''}`} aria-pressed={onion.prev} onClick={() => onOnion({ prev: !onion.prev })}
+            title="Onion skin of the frame before (red)">◀ Onion</button>
+          <button className={`ed-btn ed-onion-next ${onion.next ? 'on' : ''}`} aria-pressed={onion.next} onClick={() => onOnion({ next: !onion.next })}
+            title="Onion skin of the frame after (green)">Onion ▶</button>
+          <input type="range" min={0.1} max={0.8} step={0.05} value={onion.opacity} disabled={!onion.prev && !onion.next}
+            onChange={(e) => onOnion({ opacity: Number(e.target.value) })} title={`Onion skin strength: ${Math.round(onion.opacity * 100)}%`} aria-label="Onion skin strength" />
+        </span>
+        <button className="ed-btn" onClick={onTween} disabled={at < 0} title="A new frame between the open one and its neighbour, to draw the in-between on">
+          <ArrowLeftRight size={14} /> Insert tween
+        </button>
         <button className="ed-btn ed-play" onClick={onPlay} disabled={!timeline.length} title="Play the timeline (Preview: animatic or previz, whichever you used last)">
           <Play size={14} /> Play
         </button>
@@ -1793,7 +1938,7 @@ function Timeline({ project, openId, picked, onPick, onChange, onAddFrame, onMen
           return (
             <div key={`${id}-${i}`} className="ed-clip-wrap">
               {insertAt === i && <div className="ed-insert" />}
-              <Clip id={id} open={id === openId} picked={picked === i} onAsset={onAsset}
+              <Clip id={id} open={id === openId} picked={picked === i} skin={skinOf(i)} onAsset={onAsset}
                 onDragStart={(e) => { e.dataTransfer.setData('text/timeline-index', String(i)); e.dataTransfer.effectAllowed = 'move' }}
                 onClick={() => onPick(i)} onContextMenu={(e) => onMenu(e, id)}
                 onKeyDown={(e) => { if (e.key === 'Delete' || e.key === 'Backspace') { e.stopPropagation(); remove(i) } }}>

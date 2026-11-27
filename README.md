@@ -11,6 +11,8 @@ pnpm dev
 
 Open `http://127.0.0.1:4317`. Vite serves the React UI and a local Node service on port 4318 owns filesystem access. On first run, choose one projects directory; the app creates one self-contained folder per project beneath it.
 
+Optional: **Insert tween … with AI guide** (timeline) draws a rough middle frame with a local RIFE model ([Practical-RIFE](https://github.com/hzwer/Practical-RIFE), MIT), not part of the app. Put Practical-RIFE's `model/` folder and a release's `train_log/` (`IFNet_HDv3.py`, `flownet.pkl`; 4.26 heavy was tested) in `~/ai/rife` (or set `RIFE_DIR`), with a Python that has PyTorch and Pillow at `~/miniconda3/envs/rife/bin/python` (or set `RIFE_PYTHON`). Without it, tweens are made without the guide.
+
 Electron is now a packaging adapter rather than the primary development loop. Use `pnpm desktop` only when validating native dialogs, app packaging, or platform behavior.
 
 ## Test it

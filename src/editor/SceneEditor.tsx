@@ -67,7 +67,9 @@ export async function renderShot(a: Asset, smart: Smart3D, w: number, h: number)
     x.style = normStyle(smart.style)
     x.applyEdits(smart.edits ?? {}, smart.lights)
     x.setRig(smart.rig)
-    return x.captureShot(w, h)
+    const p = x.pose()
+    const cam: Smart3D['cam'] = { pos: p.position.toArray() as V3, quat: p.quaternion.toArray() as [number, number, number, number], vfov: p.vfov, aspect: x.aspect }
+    return { ...x.captureShot(w, h), cam }
   } finally { x.dispose() }
 }
 

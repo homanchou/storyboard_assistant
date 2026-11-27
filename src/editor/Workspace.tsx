@@ -44,6 +44,8 @@ type Props = {
   preview?: { layerId: string; canvas: HTMLCanvasElement; matrix: Mat } | null
   /** picking a depth from the scene: the next click gives its frame point instead of using the tool */
   onPickPoint?: ((at: Pt) => void) | null
+  /** onion skins: timeline neighbours' drawings (frame size, already tinted), shown over the frame at `opacity` */
+  onion?: { skins: HTMLCanvasElement[]; opacity: number } | null
 }
 
 type Handle = { id: string; fx: number; fy: number }
@@ -135,7 +137,7 @@ export default function Workspace(props: Props) {
     return () => ro.disconnect()
   }, [])
   useEffect(fit, [props.doc?.id, props.doc?.width, props.doc?.height, props.fitSignal])
-  useEffect(() => { need.current = true }, [props.version, props.selection, props.tool, props.doc?.activeId, props.brush.size, props.preview])
+  useEffect(() => { need.current = true }, [props.version, props.selection, props.tool, props.doc?.activeId, props.brush.size, props.preview, props.onion])
   const picking = !!props.onPickPoint
   useEffect(() => { setCursor(picking ? 'crosshair' : 'default') }, [picking])
 
@@ -386,6 +388,12 @@ export default function Workspace(props: Props) {
       for (const l of doc.layers) {
         if (!l.visible) continue
         drawLayer(x, doc, l, pv?.layerId === l.id ? pv : l) // (cut where the smart scene stands in front of it)
+      }
+      const onion = p.current.onion
+      if (onion?.skins.length) { // (over everything, see-through: the neighbours' poses to draw between)
+        x.globalAlpha = onion.opacity
+        for (const s of onion.skins) x.drawImage(s, 0, 0, doc.width, doc.height)
+        x.globalAlpha = 1
       }
       x.restore()
       x.setTransform(dpr, 0, 0, dpr, 0, 0)

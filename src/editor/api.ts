@@ -118,6 +118,9 @@ export const api = {
     call<Project>('POST', '/api/ed/frames/rename', { slug, id, name, kind }),
   setFrameText: (slug: string, id: string, text: FrameText) => call<{ ok: boolean }>('PUT', '/api/ed/frame/text', { slug, id, ...text }),
   setTimeline: (slug: string, timeline: string[]) => call<{ timeline: string[] }>('PUT', '/api/ed/timeline', { slug, timeline }),
+  /** A rough middle drawing between two pictures (PNG data URLs, the same size) from a local AI model, if this
+   *  computer has one (server/inbetween.mjs). */
+  inbetween: (a: string, b: string) => call<{ image: string }>('POST', '/api/ed/inbetween', { a, b }),
 }
 
 export const readFileAsDataUrl =(f: Blob) => new Promise<string>((resolve, reject) => {

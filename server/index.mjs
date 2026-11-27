@@ -6,6 +6,7 @@ import { spawn } from 'node:child_process'
 import { ProjectStore } from './project-store.mjs'
 import { EditorStore } from './editor-store.mjs'
 import { BrushStore } from './brush-store.mjs'
+import { inbetween } from './inbetween.mjs'
 
 const port = Number(process.env.STORYBOARD_SERVICE_PORT || 4318)
 const appData = process.env.STORYBOARD_APP_DATA || path.join(os.homedir(), '.storyboard-assistant')
@@ -125,6 +126,11 @@ async function editorRoute(request, response, url) {
   if (route === 'POST /api/ed/export/cancel') {
     const b = await body(request)
     return json(response, 200, editor.exportCancel(b.slug, b.job))
+  }
+  // Insert tween's AI guide: a rough middle drawing between two frames (inbetween.mjs; optional, a local model)
+  if (route === 'POST /api/ed/inbetween') {
+    const b = await body(request)
+    return json(response, 200, { image: await inbetween(b.a, b.b) })
   }
   if (route === 'GET /api/ed/assets') return json(response, 200, editor.assets(q('slug')))
   if (route === 'POST /api/ed/assets') {
