@@ -21,6 +21,7 @@ export type Layer = {
   scene?: boolean // the frame's smart scene: its 3D shot, whole, always at the bottom (scene.ts)
   zbuf?: Float32Array // the scene's distance at each frame pixel (m along the view; Infinity: the floor, the sky)
   bounds?: Box | null // cached content bounds, in layer px
+  parent?: string // drawn inside this character layer: it keeps the character's depth (character.ts)
 }
 
 export type FrameDoc = {
@@ -36,6 +37,16 @@ export type FrameDoc = {
 export type Box = { x: number; y: number; w: number; h: number }
 
 export const IDENTITY: Mat = [1, 0, 0, 1, 0, 0]
+
+/** Character stand-ins (pegs) everywhere: each frame's own choice (a layer's eye), or all shown, or all hidden. */
+export type PegMode = 'frame' | 'on' | 'off'
+const PEGS = 'storyboard.pegs'
+let pegMode: PegMode = (() => { try { const v = localStorage.getItem(PEGS); return v === 'on' || v === 'off' ? v : 'frame' } catch { return 'frame' } })()
+export const pegs = () => pegMode
+export function setPegs(m: PegMode) { pegMode = m; try { localStorage.setItem(PEGS, m) } catch { /* (kept for this session) */ } }
+export const isChar = (l: Layer) => l.smart?.kind === 'char'
+/** Whether a layer shows: its eye, except a character's stand-in when pegs are all on or all off. */
+export const shown = (l: Layer) => (isChar(l) ? pegMode === 'on' || (pegMode === 'frame' && l.visible) : l.visible)
 export const dom = (m: Mat) => new DOMMatrix(m)
 export const toMat = (d: DOMMatrix): Mat => [d.a, d.b, d.c, d.d, d.e, d.f]
 export const apply = (m: Mat, p: Pt): Pt => ({ x: m[0] * p.x + m[2] * p.y + m[4], y: m[1] * p.x + m[3] * p.y + m[5] })
@@ -102,7 +113,7 @@ export function composite(doc: FrameDoc, opts: { only?: Layer; background?: stri
   }
   c.imageSmoothingQuality = 'high'
   for (const l of opts.only ? [opts.only] : doc.layers) {
-    if (!opts.only && !l.visible) continue
+    if (!opts.only && !shown(l)) continue
     if (opts.noScene && l.scene) continue
     c.save()
     c.setTransform(s, 0, 0, s, 0, 0)

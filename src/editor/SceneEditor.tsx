@@ -13,7 +13,7 @@ import { Box, Brush, Check, ChevronDown, ChevronRight, Eye, EyeOff, FilePlus2, I
 import { CameraControls, NO_MOVE, type CamMoves } from './camMoves'
 import { View3D, normStyle, toneSteps, DEFAULT_STYLE, type GizmoMode, type NavStyle, type SceneNode } from './view3d'
 import { borderIn, store, useSize, clamp } from './AssetWindow'
-import { alphaBox, sceneOf, DEFAULT_DEPTH, type FrameDoc } from './doc'
+import { alphaBox, isChar, sceneOf, shown, DEFAULT_DEPTH, type FrameDoc } from './doc'
 import { plant, poseOf } from './cards'
 import type { Asset, Smart3D, StyleJson, V3 } from './api'
 
@@ -69,8 +69,52 @@ export async function renderShot(a: Asset, smart: Smart3D, w: number, h: number)
     x.setRig(smart.rig)
     const p = x.pose()
     const cam: Smart3D['cam'] = { pos: p.position.toArray() as V3, quat: p.quaternion.toArray() as [number, number, number, number], vfov: p.vfov, aspect: x.aspect }
-    return { ...x.captureShot(w, h), cam }
+    return { ...x.captureShot(w, h), cam, ground: x.floorY() }
   } finally { x.dispose() }
+}
+
+/** A 3D asset's first view at the frame's size, as a frame's smart scene: a three-quarter view of all of it, or for the
+ *  project's floor (grid) a level view from about eye height. */
+export async function defaultShot(a: Asset, w: number, h: number): Promise<Shot> {
+  const canvas = document.createElement('canvas')
+  const x = new View3D(canvas)
+  try {
+    x.aspect = w / h
+    x.setSize(64, 64)
+    await x.load((await glbOf(a)).slice(0))
+    x.moves = { ...NO_MOVE }
+    x.lens = 35
+    x.style = normStyle(undefined)
+    x.home()
+    if (a.role === 'grid') x.setRig({ yaw: 0, pitch: 0.06, dist: 8, target: [0, 1.15, 0] })
+    const p = x.pose()
+    const smart: Smart3D = { kind: '3d', asset: a.id, rig: x.rigJson(), moves: { ...NO_MOVE }, lens: x.lens, edits: {}, lights: x.lightState(),
+      style: x.style, cam: { pos: p.position.toArray() as V3, quat: p.quaternion.toArray() as [number, number, number, number], vfov: p.vfov, aspect: x.aspect },
+      ground: x.floorY() }
+    const { canvas: pic, zbuf } = x.captureShot(w, h)
+    return { canvas: pic, zbuf, smart, name: `${a.name} · ${x.lens} mm` }
+  } finally { x.dispose() }
+}
+
+const grounds = new Map<string, Promise<number>>()
+/** The floor's height of a scene made before it was kept with the scene (its asset and object edits). */
+export function groundOf(a: Asset, smart: Smart3D) {
+  const key = `${a.id}|${a.updated}|${JSON.stringify(smart.edits ?? {})}`
+  let job = grounds.get(key)
+  if (!job) {
+    job = (async () => {
+      const x = new View3D(document.createElement('canvas'))
+      try {
+        x.setSize(8, 8)
+        await x.load((await glbOf(a)).slice(0))
+        x.applyEdits(smart.edits ?? {}, smart.lights)
+        return x.floorY()
+      } finally { x.dispose() }
+    })()
+    job.catch(() => grounds.delete(key))
+    grounds.set(key, job)
+  }
+  return job
 }
 
 export default function SceneEditor(props: Props) {
@@ -105,7 +149,8 @@ export default function SceneEditor(props: Props) {
     const { moves, lens, style } = cur.current
     const p = x.pose()
     return { kind: '3d', asset: asset.id, rig: x.rigJson(), moves, lens, edits: x.edits(), lights: x.lightState(), style,
-      cam: { pos: p.position.toArray() as V3, quat: p.quaternion.toArray() as [number, number, number, number], vfov: p.vfov, aspect: x.aspect } }
+      cam: { pos: p.position.toArray() as V3, quat: p.quaternion.toArray() as [number, number, number, number], vfov: p.vfov, aspect: x.aspect },
+      ground: x.floorY() }
   }
   const shot = (): Shot | null => {
     const x = v.current, m = meta()
@@ -122,7 +167,8 @@ export default function SceneEditor(props: Props) {
   const pendingRef = useRef(false)
   pendingRef.current = pending
   const camKey = (m: Smart3D) => [...m.cam.pos, ...m.cam.quat, m.cam.vfov].map((n) => Math.round(n * 1e5)).join()
-  const drawn = (d: FrameDoc) => d.layers.some((l) => !l.scene && alphaBox(l.canvas))
+  // (a character's stand-in is not a drawing: it is drawn again from where it stands after a camera move)
+  const drawn = (d: FrameDoc) => d.layers.some((l) => !l.scene && !isChar(l) && alphaBox(l.canvas))
   const timer = useRef(0)
   const held = useRef(false)
   const schedule = () => {
@@ -217,7 +263,7 @@ export default function SceneEditor(props: Props) {
     if (!x) return
     const d = live?.doc
     const sm = d && sceneOf(d)?.smart, pose = sm?.kind === '3d' ? poseOf(sm) : null
-    x.setLayers(!d || !showLayers ? [] : d.layers.filter((l) => l.visible && !l.scene).map((l) => {
+    x.setLayers(!d || !showLayers ? [] : d.layers.filter((l) => shown(l) && !l.scene).map((l) => {
       // a picture on a card in the world, at its depth as the frame's camera sees it: a moved camera sees it in perspective
       const st = pose ? plant(l, pose, d, l.depth ?? DEFAULT_DEPTH) : null
       if (st) return { card: st, opacity: l.opacity, front: l.depth === undefined }

@@ -84,6 +84,9 @@ export function localPath(input) {
 const isDir = (p) => { try { return fs.statSync(p).isDirectory() } catch { return false } }
 
 const MODEL_FILE = 'model.glb'
+const CHAR_FILE = 'character.json' // a character asset: its height, colour and stand-in shape (character.ts)
+const ROLE_FILE = 'role.txt' // an asset with a job: grid (the project's default floor, every new frame's scene)
+function readJson(file) { try { return JSON.parse(fs.readFileSync(file, 'utf8')) } catch { return null } }
 function parseText(raw) { try { return cleanText(JSON.parse(raw || '{}')) } catch { return {} } }
 /** Only dialogue and action, as strings, and not too long. */
 function cleanText(t) {
@@ -353,6 +356,8 @@ export class EditorStore {
       // a 3D asset: its GLB, beside a picture of it (the tile)
       ...(kind === 'assets' && fs.existsSync(p.path(kind, f.id, MODEL_FILE))
         ? { model: this.fileUrl(p.id, `${kind}/${f.id}/${MODEL_FILE}`, f.updated) } : {}),
+      ...(kind === 'assets' && fs.existsSync(p.path(kind, f.id, CHAR_FILE)) ? { character: readJson(p.path(kind, f.id, CHAR_FILE)) } : {}),
+      ...(kind === 'assets' && fs.existsSync(p.path(kind, f.id, ROLE_FILE)) ? { role: fs.readFileSync(p.path(kind, f.id, ROLE_FILE), 'utf8').trim() } : {}),
       thumb: fs.existsSync(p.path(kind, f.id, 'thumb.jpg'))
         ? this.fileUrl(p.id, `${kind}/${f.id}/thumb.jpg`, f.updated)
         : f.layers?.[0]?.file ? this.fileUrl(p.id, `${kind}/${f.id}/${f.layers[0].file}`, f.updated) : null,
@@ -413,6 +418,7 @@ export class EditorStore {
       const smart = cleanSmart(l.smart)
       if (smart) layer.smart = smart
       if (Number(l.depth) > 0 && Number.isFinite(Number(l.depth))) layer.depth = Number(l.depth)
+      if (typeof l.parent === 'string' && l.parent) layer.parent = safeName(l.parent) // (drawn inside a character layer)
       return layer
     })
     const keep = new Set(layers.flatMap((l) => [l.file, l.zfile])) // (a .src.png of the earlier standing layers goes)
@@ -535,12 +541,34 @@ export class EditorStore {
   assets(id) { return this.docList(this.p(id), 'assets') }
   addAsset(id, { name, image }) { this.addFrame(id, { name: name || 'Asset', image, kind: 'assets' }); return this.assets(id) }
   /** A 3D model as an asset: the GLB (data URL or base64) and a picture of it (PNG data URL) for its tile. */
-  addModelAsset(id, { name, glb, image }) {
+  addModelAsset(id, { name, glb, image, role }) {
     const buf = Buffer.from(String(glb).replace(/^data:[^,]*,/, ''), 'base64')
     if (buf.length < 12 || buf.toString('latin1', 0, 4) !== 'glTF') throw new Error('Not a GLB (binary glTF) file')
     const f = this.addFrame(id, { name: name || '3D model', image, kind: 'assets' })
     fs.writeFileSync(this.p(id).path('assets', f.id, MODEL_FILE), buf)
+    if (role === 'grid') fs.writeFileSync(this.p(id).path('assets', f.id, ROLE_FILE), 'grid')
     return { id: f.id, assets: this.assets(id) }
+  }
+  /** A character: its stand-in (character.json) and a picture of it for its tile. */
+  addCharacter(id, { name, spec, image }) {
+    const f = this.addFrame(id, { name: name || 'Character', image, kind: 'assets' })
+    fs.writeFileSync(this.p(id).path('assets', f.id, CHAR_FILE), JSON.stringify(cleanChar(spec)))
+    return { id: f.id, assets: this.assets(id) }
+  }
+  /** A character changed: its name, stand-in and tile picture. */
+  setCharacter(id, { id: fid, name, spec, image }) {
+    const p = this.p(id)
+    const f = p.doc('assets', fid)
+    if (!f || !fs.existsSync(p.path('assets', f.id, CHAR_FILE))) throw new Error('No such character')
+    fs.writeFileSync(p.path('assets', f.id, CHAR_FILE), JSON.stringify(cleanChar(spec)))
+    if (image) {
+      const file = f.layers[0]?.file || 'bg.png'
+      fs.writeFileSync(p.path('assets', f.id, file), decodeDataUrl(image).buf)
+      fs.rmSync(p.path('assets', f.id, 'thumb.jpg'), { force: true })
+      if (!f.layers.length) f.layers = [{ id: 'bg', name: 'Background', visible: true, opacity: 1, matrix: [1, 0, 0, 1, 0, 0], file }]
+    }
+    p.writeDoc('assets', { ...f, name: String(name || f.name).slice(0, 80), updated: Date.now() })
+    return this.assets(id)
   }
   /** A Blender file (base64) as a GLB (base64), by the Blender installed on this computer, run in the background. */
   async blendToGlb({ data }) {
@@ -662,7 +690,7 @@ function run(cmd, args, cwd) {
 /** A smart layer's source (see SmartMeta in src/editor/api.ts): the asset it was made from and how (a 3D camera and
  *  the scene's edits, or a picture's four corners), kept as given if it names its asset and is not huge. */
 function cleanSmart(smart) {
-  if (!smart || typeof smart !== 'object' || typeof smart.asset !== 'string' || !['2d', '3d'].includes(smart.kind)) return null
+  if (!smart || typeof smart !== 'object' || typeof smart.asset !== 'string' || !['2d', '3d', 'char'].includes(smart.kind)) return null
   const json = JSON.stringify(smart)
   return json.length < 400000 ? JSON.parse(json) : null
 }
@@ -683,4 +711,13 @@ function findBlender() {
     }
   }
   try { return execFileSync('which', ['blender']).toString().trim() || null } catch { return null }
+}
+
+/** A character's stand-in, kept to known fields and sane numbers. */
+function cleanChar(c) {
+  const num = (v, lo, hi, d) => { const n = Number(v); return Number.isFinite(n) ? Math.max(lo, Math.min(hi, n)) : d }
+  const m = c?.marks ?? {}
+  return { height: num(c?.height, 0.3, 4, 1.7), color: /^#[0-9a-f]{6}$/i.test(c?.color) ? c.color : '#c98b6b',
+    heads: num(c?.heads, 3, 10, 7.5), shoulders: num(c?.shoulders, 0.1, 0.5, 0.26), taper: num(c?.taper, 0, 1, 0),
+    marks: { eye: !!m.eye, front: !!m.front, hip: !!m.hip } }
 }

@@ -19,10 +19,19 @@ export type Smart3D = { kind: '3d'; asset: string; rig: CamRig; moves: CamMovesJ
   lights: Record<string, boolean>; style: StyleJson
   /** the shot's camera in the scene's world (metres): for placing the frame's characters around it later */
   cam: { pos: V3; quat: [number, number, number, number]; vfov: number; aspect: number }
+  /** the floor's height in the scene's world (m): where the frame's characters stand */
+  ground?: number
 }
 export type Corners = [{ x: number; y: number }, { x: number; y: number }, { x: number; y: number }, { x: number; y: number }]
 export type Smart2D = { kind: '2d'; asset: string; corners: Corners } // tl, tr, br, bl in frame px
-export type SmartMeta = Smart3D | Smart2D
+/** A character's stand-in (character.ts): its height (m), colour, head size (heads tall), shoulder width (a share of
+ *  the height), how much the peg narrows toward the feet (1 none .. 0 a point), and landmarks drawn on it. */
+export type CharSpec = { height: number; color: string; heads: number; shoulders: number; taper: number; marks: { eye: boolean; front: boolean; hip: boolean } }
+export type Stance = 'stand' | 'sit' | 'kneel' | 'crouch' | 'floor'
+/** A character in a frame: its stand-in (a copy of the asset's, as it was when placed or last updated), how it stands,
+ *  and where its feet are on the floor of the frame's scene (m, the scene's world). */
+export type SmartChar = { kind: 'char'; asset: string; spec: CharSpec; stance: Stance; pos: V3 }
+export type SmartMeta = Smart3D | Smart2D | SmartChar
 
 /** An open project. `slug` is its id; `file` is its .sba project file and `home` the folder it lives in. */
 export type ProjectInfo = { slug: string; id: string; title: string; file: string; home: string
@@ -35,6 +44,8 @@ export type RecentProject = { id: string; title: string; file: string; display: 
 export type FrameText = { dialogue?: string; action?: string }
 export type FrameInfo = { id: string; name: string; width: number; height: number; updated: number; created: number; thumb: string | null; text?: FrameText
   model?: string // a 3D asset: its GLB's address (else the asset is a 2D picture)
+  character?: CharSpec // a character asset: its stand-in
+  role?: 'grid' // the project's default floor (every new frame's smart scene)
 }
 export type Project = ProjectInfo & {
   frames: FrameInfo[]; assets: FrameInfo[]; timeline: string[]
@@ -56,6 +67,7 @@ export type LayerJson = {
   scene?: boolean // the frame's smart scene (one, at the bottom): its 3D shot, whole
   zimage?: string // (sent) the scene's distances, a PNG of centimetres (scene.ts)
   zurl?: string | null // (received) where they are
+  parent?: string // drawn inside this character layer (it takes the character's depth)
 }
 export type FrameJson = { id: string; name: string; width: number; height: number; layers: LayerJson[]; activeLayer: string | null; updated?: number }
 
@@ -104,10 +116,17 @@ export const api = {
   assets: async (slug: string) => asAssets(await call<FrameInfo[]>('GET', `/api/ed/assets?${q({ slug })}`)),
   addAsset: async (slug: string, name: string, image: string) => asAssets(await call<FrameInfo[]>('POST', '/api/ed/assets', { slug, name, image })),
   /** A new 3D asset (GLB as base64, and its tile picture); answers its id and the assets. */
-  addModelAsset: async (slug: string, name: string, glb: string, image: string) => {
-    const r = await call<{ id: string; assets: FrameInfo[] }>('POST', '/api/ed/assets/model', { slug, name, glb, image })
+  addModelAsset: async (slug: string, name: string, glb: string, image: string, role?: 'grid') => {
+    const r = await call<{ id: string; assets: FrameInfo[] }>('POST', '/api/ed/assets/model', { slug, name, glb, image, role })
     return { id: r.id, assets: asAssets(r.assets) }
   },
+  /** A new character (its stand-in and its tile picture); answers its id and the assets. */
+  addCharacter: async (slug: string, name: string, spec: CharSpec, image: string) => {
+    const r = await call<{ id: string; assets: FrameInfo[] }>('POST', '/api/ed/assets/character', { slug, name, spec, image })
+    return { id: r.id, assets: asAssets(r.assets) }
+  },
+  setCharacter: async (slug: string, id: string, name: string, spec: CharSpec, image: string) =>
+    asAssets(await call<FrameInfo[]>('PUT', '/api/ed/assets/character', { slug, id, name, spec, image })),
   /** A .blend file (base64) converted to GLB (base64) by the Blender installed on this computer. */
   blendToGlb: (data: string) => call<{ glb: string }>('POST', '/api/ed/assets/blend', { data }),
   deleteAsset: async (slug: string, id: string) => asAssets(await call<FrameInfo[]>('POST', '/api/ed/assets/delete', { slug, id })),

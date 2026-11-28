@@ -454,6 +454,8 @@ export class View3D {
   }
 
   rigJson(): CamRig { return rigOf(this.rig) }
+  /** The floor's height (m): where characters stand. */
+  floorY() { return this.groundY }
   setRig(r: CamRig) { this.rig = { yaw: r.yaw, pitch: r.pitch, dist: r.dist, target: new THREE.Vector3(...r.target) }; this.draw() }
   /** The shot's camera in the world: position, rotation, vertical fov at the frame's shape. */
   pose(): ShotPose { return this.shotPose && this.throughShot ? this.shotPose : cameraPose(this.rigJson(), this.moves, this.lens, this.aspect) }

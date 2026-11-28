@@ -11,14 +11,13 @@
 import { useEffect, useRef, useState } from 'react'
 import {
   alphaAt, apply, composite, contentBounds, ctx2d, drawLayer, invert, mul, rotateAbout, scaleAbout, skewAbout, translate,
-  type FrameDoc, type Layer, type Mat, type Pt,
-} from './doc'
+  type FrameDoc, type Layer, type Mat, type Pt, shown, isChar } from './doc'
 import { Stroke, type Brush } from './brushes'
 
 export type Tool = 'move' | 'brush' | 'eraser' | 'dodge' | 'burn' | 'lasso'
 export type { Brush }
 /** The tools that paint with a brush tip. */
-const SCENE_NO_DRAW = 'The smart scene is not drawn on or moved here: pick a drawn layer (or add one). Click the smart scene to move its camera'
+const SCENE_NO_DRAW = 'The smart scene is not drawn on here: drawings live inside a character (drag one from Project assets onto the frame). Click the smart scene to move its camera'
 
 export const isPaintTool = (t: Tool): t is 'brush' | 'eraser' | 'dodge' | 'burn' => t === 'brush' || t === 'eraser' || t === 'dodge' || t === 'burn'
 const STROKE_MODE = { brush: 'paint', eraser: 'erase', dodge: 'dodge', burn: 'burn' } as const
@@ -46,6 +45,8 @@ type Props = {
   onPickPoint?: ((at: Pt) => void) | null
   /** onion skins: timeline neighbours' drawings (frame size, already tinted), shown over the frame at `opacity` */
   onion?: { skins: HTMLCanvasElement[]; opacity: number } | null
+  /** painting on a character layer: the layer inside it to draw on (made if need be), or null */
+  onDrawOn?: (character: Layer) => Layer | null
 }
 
 type Handle = { id: string; fx: number; fy: number }
@@ -203,9 +204,14 @@ export default function Workspace(props: Props) {
         p.current.onPickColor(`#${[d[0], d[1], d[2]].map((v) => v.toString(16).padStart(2, '0')).join('')}`)
         return
       }
-      const l = active()
+      let l = active()
       if (!l) return p.current.onStatus('Add a layer to draw on')
       if (l.scene) return p.current.onStatus(SCENE_NO_DRAW)
+      if (isChar(l)) { // (a character's stand-in is never drawn on: its drawing layer is)
+        const t = p.current.onDrawOn?.(l)
+        if (!t) return
+        l = t
+      }
       if (!l.visible) return p.current.onStatus(`"${l.name}" is hidden: show it to draw on it`)
       p.current.onBeforeChange(STROKE_LABEL[tool])
       const stroke = new Stroke(l, p.current.brush, STROKE_MODE[tool], p.current.color, p.current.selection)
@@ -225,7 +231,7 @@ export default function Workspace(props: Props) {
     // picker
     let hit = hitTest(s)
     if (hit.kind === 'none') { // auto-select the layer under the cursor
-      const picked = [...doc.layers].reverse().find((l) => l.visible && !l.scene && alphaAt(l, f) > 10) // (never the smart scene)
+      const picked = [...doc.layers].reverse().find((l) => shown(l) && !l.scene && alphaAt(l, f) > 10) // (never the smart scene)
       if (!picked) return
       if (picked.id !== doc.activeId) p.current.onActivate(picked.id)
       doc.activeId = picked.id
@@ -233,7 +239,8 @@ export default function Workspace(props: Props) {
     }
     const l = active()!
     if (l.scene) return p.current.onStatus(SCENE_NO_DRAW)
-    p.current.onBeforeChange('Transform')
+    if (isChar(l)) hit = { kind: 'move' } // (a character only walks on the floor: its size comes from the camera)
+    p.current.onBeforeChange(isChar(l) ? 'Move character' : 'Transform')
     if (hit.kind === 'move') drag.current = { kind: 'move', layer: l, start: f, m0: [...l.matrix] }
     else if (hit.kind === 'handle') drag.current = { kind: 'scale', layer: l, h: hit.h, m0: [...l.matrix] }
     else {
@@ -386,7 +393,7 @@ export default function Workspace(props: Props) {
       x.imageSmoothingQuality = 'high'
       const pv = p.current.preview
       for (const l of doc.layers) {
-        if (!l.visible) continue
+        if (!shown(l)) continue
         drawLayer(x, doc, l, pv?.layerId === l.id ? pv : l) // (cut where the smart scene stands in front of it)
       }
       const onion = p.current.onion

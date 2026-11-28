@@ -9,14 +9,16 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Box, Brush as BrushIcon, ChevronDown as Caret, Copy, Eraser, Eye, EyeOff, FilePlus2, Film, FolderOpen, ImagePlus, Lasso, LogOut, MousePointer2,
   Info, Plus, RectangleHorizontal, Redo2, RotateCcw, SunMedium, Trash2, Undo2, Wand2, Sparkles, X, ArrowLeftRight, ChevronUp, ChevronDown, Loader2,
-  Image as ImageIcon, Crosshair, Play } from 'lucide-react'
+  Image as ImageIcon, Crosshair, Play, UserPlus, PaintBucket } from 'lucide-react'
 import AdjustPanel, { ADJUSTMENTS, type AdjKind, type Preview, type Target } from './Adjust'
-import { api, readFileAsDataUrl, type Asset, type DocKind, type FrameInfo, type FrameJson, type FrameText, type LayerJson, type Project, type Smart3D, type SmartMeta } from './api'
+import { api, readFileAsDataUrl, type Asset, type DocKind, type FrameInfo, type FrameJson, type FrameText, type LayerJson, type Project, type Smart3D, type SmartMeta, type CharSpec, type SmartChar, type Stance } from './api'
 import ShotNotes from './ShotNotes'
 import { FrameShapeDialog, ratioText, refit, type Shape } from './FrameShape'
 import AssetWindow, { type WindowOpen } from './AssetWindow'
 import { bake, poseOf } from './cards'
-import SceneEditor, { renderShot, type Shot } from './SceneEditor'
+import SceneEditor, { defaultShot, groundOf, renderShot, type Shot } from './SceneEditor'
+import CharacterDialog from './CharacterDialog'
+import { CHAR_COLORS, DEFAULT_CHAR, STANCES, feetAt, floorAhead, floorAt, gridGlb, renderChar, toneFill } from './character'
 import { fmtDist, fromUnits, setUnits, toUnits, unitLabel } from './units'
 import { gltfToGlb, modelTile } from './view3d'
 import ProjectPicker from './ProjectPicker'
@@ -29,6 +31,7 @@ import Filters from './Filters'
 import {
   cloneLayer, composite, ctx2d, IDENTITY, imageData, loadImage, newCanvas, newLayer,
   polygonPath, uid, alphaBox, cloneCanvas, sceneOf, DEFAULT_DEPTH, encodeZ, decodeZ, sceneDepthAt, toFrameCanvas, type FrameDoc, type Layer, type Pt,
+  apply, isChar, mul, pegs, setPegs, translate, type PegMode,
 } from './doc'
 import Workspace, { isPaintTool, type Tool } from './Workspace'
 import { fromRedraw, inkOnly, ONION_NEXT, ONION_PREV, paperClear, redrawSize, sameCamera, toRedraw, tweenShot } from './tween'
@@ -52,6 +55,8 @@ const short = (s: string, n = 28) => (s.length > n ? `${s.slice(0, n - 1)}…` :
 const isPlain = (l: Layer, w: number, h: number) =>
   l.visible && l.opacity === 1 && l.canvas.width === w && l.canvas.height === h && l.matrix.every((v, i) => v === IDENTITY[i])
 
+/** A question before something that cannot simply be taken back (or that changes other frames): its choices. */
+type Ask = { title: string; text: string; buttons: { label: string; run: () => void; primary?: boolean; danger?: boolean }[] }
 type MenuItem = { label: string; icon?: React.ReactNode; run: () => void; danger?: boolean; disabled?: boolean }
 type Menu = { x: number; y: number; title?: string; items: MenuItem[] }
 
@@ -117,6 +122,9 @@ export default function Editor() {
   const [player, setPlayer] = useState<{ mode: PreviewMode; at: number } | null>(null) // Preview: the timeline played
   const closeMenu = useCallback(() => setMenu(null), [])
   const [delAsk, setDelAsk] = useState<Asset | null>(null)
+  const [ask, setAsk] = useState<Ask | null>(null)
+  const [charDlg, setCharDlg] = useState<{ asset: Asset | null; name: string; spec: CharSpec } | null>(null)
+  const [pegMode, setPegMode] = useState<PegMode>(pegs())
   // a frame dropped on the timeline that is already on it: ask whether to duplicate it
   const [dupAsk, setDupAsk] = useState<{ frameId: string; at: number } | null>(null)
   const [sort, setSort] = useState<FrameSort>(() => (localStorage.getItem(FRAME_SORT) as FrameSort) || 'created')
@@ -165,7 +173,7 @@ export default function Editor() {
             if (z && z.w === canvas.width && z.h === canvas.height) zbuf = z.zbuf
           }
           return { id: l.id, name: l.name, visible: l.visible, opacity: l.opacity, matrix: l.matrix ?? [...IDENTITY], canvas, dirty: false,
-            note: l.note, smart: l.smart, depth: l.depth, ...(l.scene === true ? { scene: true, zbuf } : {}) } as Layer
+            note: l.note, smart: l.smart, depth: l.depth, parent: l.parent, ...(l.scene === true ? { scene: true, zbuf } : {}) } as Layer
         }))
         if (kind === 'frames') toScene(layers)
         if (!layers.length) layers.push({ ...newLayer('Background', f.width, f.height, '#ffffff'), id: 'bg' })
@@ -352,14 +360,16 @@ export default function Editor() {
     d.layers.splice(i + 1, 0, layer)
     d.activeId = layer.id
   }
+  /** Drawings live inside a character: a new layer goes into the active one's character. */
   const addLayer = () => {
     const d = docRef.current
     if (!d) return
     if (isAssetOpen()) return setStatus(NO_ASSET_LAYERS)
+    const c = active ? charOf(d, active) : null
+    if (!c) return setStatus('Drawings live inside a character: drag a character from Project assets onto the frame (the person button there makes one), then draw on it')
     pushUndo('New layer')
-    const l = newLayer(`Layer ${d.layers.length}`, d.width, d.height)
-    insertAbove(l, active)
-    changed(l)
+    const l = newDrawing(d, c, `${c.name} layer ${kidsOf(d, c).length + 1}`)
+    setStatus(`New layer "${l.name}" inside ${c.name}: it keeps ${c.name}'s distance from the camera`)
   }
   const duplicateLayer = () => {
     if (!active) return
@@ -372,6 +382,20 @@ export default function Editor() {
   const deleteLayer = () => {
     const d = docRef.current
     if (!d || !active || (d.layers.length < 2 && !active.scene)) return
+    if (isChar(active)) { // a character goes with the drawings inside it (asked first when there are some)
+      const c = active, kids = kidsOf(d, c)
+      const go = () => {
+        pushUndo('Delete character')
+        const i = d.layers.indexOf(c)
+        d.layers = d.layers.filter((l) => l !== c && l.parent !== c.id)
+        d.activeId = d.layers[Math.max(0, Math.min(d.layers.length - 1, i - 1))]?.id ?? null
+        changed()
+        setStatus(`Deleted ${c.name}${kids.length ? ` and the ${kids.length} layer${kids.length > 1 ? 's' : ''} inside it` : ''}. Ctrl+Z brings it back`)
+      }
+      if (!kids.some((k) => alphaBox(k.canvas))) return go()
+      return setAsk({ title: `Delete ${c.name} from this frame?`, text: `The drawings inside ${c.name} (${kids.length} layer${kids.length > 1 ? 's' : ''}) go with it. Ctrl+Z brings them back.`,
+        buttons: [{ label: 'Delete character and drawings', danger: true, run: go }, { label: 'Cancel', run: () => {} }] })
+    }
     pushUndo(active.scene ? 'Remove smart scene' : 'Delete layer')
     const i = d.layers.indexOf(active)
     d.layers.splice(i, 1)
@@ -387,11 +411,22 @@ export default function Editor() {
   const moveLayer = (dir: 1 | -1) => {
     const d = docRef.current
     if (!d || !active) return
-    const i = d.layers.indexOf(active), j = i + dir
-    if (j < 0 || j >= d.layers.length) return
-    if (active.scene || d.layers[j].scene) return setStatus(SCENE_FIXED)
+    if (active.parent) { // inside a character: among its other layers only
+      const i = d.layers.indexOf(active), j = i + dir
+      if (d.layers[j]?.parent !== active.parent) return setStatus('A drawing stays inside its character: move the character to move them all')
+      pushUndo('Reorder layers')
+      ;[d.layers[i], d.layers[j]] = [d.layers[j], d.layers[i]]
+      return changed()
+    }
+    // a character moves with the layers inside it, past the next layer (or character with its layers)
+    const units: Layer[][] = []
+    for (const l of d.layers) { if (l.parent && units.length && units[units.length - 1][0].id === l.parent) units[units.length - 1].push(l); else units.push([l]) }
+    const i = units.findIndex((u) => u[0] === active), j = i + dir
+    if (j < 0 || j >= units.length) return
+    if (active.scene || units[j][0].scene) return setStatus(SCENE_FIXED)
     pushUndo('Reorder layers')
-    ;[d.layers[i], d.layers[j]] = [d.layers[j], d.layers[i]]
+    ;[units[i], units[j]] = [units[j], units[i]]
+    d.layers = units.flat()
     changed()
   }
   /** Drop a dragged layer just above or below another (as the list shows them: top of the stack first). */
@@ -409,6 +444,7 @@ export default function Editor() {
     pushUndo('Reorder layers')
     order.splice(at, 0, d.layers[from])
     d.layers = order
+    groupKids(d)
     changed()
   }
   const [layerDrop, setLayerDrop] = useState<{ id: string; above: boolean } | null>(null)
@@ -658,6 +694,13 @@ export default function Editor() {
     const f = await api.addFrame(p.slug, { after: d?.kind === 'frames' ? d.id : undefined }) // (the project's frame size)
     setProject(await api.project(p.slug))
     await openFrame(f.id)
+    // every new frame stands on the project's floor (its smart scene) until a 3D set is dropped on it
+    const nd = docRef.current
+    if (nd?.id !== f.id) return
+    try {
+      const s = await defaultShot(await ensureGrid(), nd.width, nd.height)
+      if (docRef.current === nd && !sceneOf(nd)) putScene(nd, s, null)
+    } catch (e) { setStatus(`New frame, without its floor: ${(e as Error).message}`) }
   }
   const deleteFrame = async (id: string) => {
     const p = projectRef.current
@@ -954,7 +997,8 @@ export default function Editor() {
     const a = assetsRef.current.find((x) => x.id === id)
     if (!d || !a) return
     if (d.kind === 'assets') return setStatus('An asset is open: open a frame to add the asset to it as a layer')
-    if (a.model) return openScene(a) // a 3D asset: find the view in the scene editor first
+    if (a.character) return addCharLayer(a, at)
+    if (a.model) return dropScene(a) // a 3D asset: the frame's smart scene, from its first view (asked before replacing one)
     const canvas = await assetImage(id)
     if (docRef.current !== d) return // another frame opened meanwhile
     const s = Math.min(1, (0.9 * d.width) / canvas.width, (0.9 * d.height) / canvas.height)
@@ -1001,6 +1045,12 @@ export default function Editor() {
     const p = projectRef.current
     if (!p) return
     const open = docRef.current
+    if (a.character) return setMenu({ x: e.clientX, y: e.clientY, title: a.name, items: [
+      { label: 'Edit character…', icon: <UserPlus size={14} />, run: () => editCharacter(a) },
+      { label: open?.kind === 'frames' ? `Add to “${short(open.name, 18)}”` : 'Add to a frame (open a frame first)', icon: <Plus size={14} />,
+        run: () => addAssetLayer(a.id), disabled: open?.kind !== 'frames' },
+      { label: 'Delete character…', icon: <Trash2 size={14} />, danger: true, run: () => setDelAsk(a) },
+    ] })
     setMenu({ x: e.clientX, y: e.clientY, title: a.name, items: [
       { label: a.model ? 'Open to find a view…' : 'Open to place it…', icon: a.model ? <Box size={14} /> : <ImageIcon size={14} />, run: () => (a.model ? openScene(a) : openWindow({ asset: a })) },
       ...(a.model ? [] : [{ label: open?.kind === 'frames' ? `Add to “${short(open.name, 18)}” as it is` : 'Add to a frame as it is (open a frame first)',
@@ -1027,11 +1077,244 @@ export default function Editor() {
     }
   }
 
+
+  // --- characters and the project's floor ------------------------------------------------------------------------------
+  /** The project's default floor (a plain floor, drawn with the grid): made the first time it is needed. */
+  const gridJob = useRef<Promise<Asset> | null>(null)
+  const ensureGrid = (): Promise<Asset> => {
+    const have = assetsRef.current.find((a) => a.role === 'grid' && a.model)
+    if (have) return Promise.resolve(have)
+    if (!gridJob.current) gridJob.current = (async () => {
+      const p = projectRef.current!
+      const glb = await gridGlb()
+      const r = await api.addModelAsset(p.slug, 'Grid floor', await bufferToBase64(glb), await modelTile(glb), 'grid')
+      assetsRef.current = r.assets
+      setAssets(r.assets)
+      return r.assets.find((a) => a.id === r.id)!
+    })().finally(() => { gridJob.current = null })
+    return gridJob.current
+  }
+  /** The frame's camera and floor (the floor worked out once for a scene made before it was kept); null without a 3D scene. */
+  const sceneCam = async (d: FrameDoc) => {
+    const sc = sceneOf(d)
+    if (sc?.smart?.kind !== '3d') return null
+    let sm = sc.smart
+    if (sm.ground === undefined) {
+      const a = assetsRef.current.find((x) => x.id === sm.asset)
+      const ground = a?.model ? await groundOf(a, sm).catch(() => 0) : 0
+      sm = { ...sm, ground }
+      sc.smart = sm
+      if (docRef.current === d) scheduleSave()
+    }
+    return { pose: poseOf(sm), ground: sm.ground ?? 0 }
+  }
+  const kidsOf = (d: FrameDoc, c: Layer) => d.layers.filter((k) => k.parent === c.id)
+  /** The character a layer is (or is drawn inside). */
+  const charOf = (d: FrameDoc, l: Layer) => (isChar(l) ? l : l.parent ? d.layers.find((x) => x.id === l.parent && isChar(x)) ?? null : null)
+  /** Each character's layers right above it, in their order; a layer whose character is gone is on its own again. */
+  const groupKids = (d: FrameDoc) => {
+    const chars = new Set(d.layers.filter(isChar).map((l) => l.id))
+    for (const l of d.layers) if (l.parent && !chars.has(l.parent)) delete l.parent
+    const out: Layer[] = []
+    for (const l of d.layers) {
+      if (l.parent) continue
+      out.push(l)
+      if (isChar(l)) out.push(...kidsOf(d, l))
+    }
+    d.layers = out
+  }
+  /** A character drawn again from where it stands, as the frame's camera sees it; its layers keep its distance. */
+  const redrawChar = (d: FrameDoc, l: Layer) => {
+    const sm = sceneOf(d)?.smart
+    if (l.smart?.kind !== 'char' || sm?.kind !== '3d') return false
+    const r = renderChar(l.smart, poseOf(sm), d)
+    Object.assign(l, { canvas: r.canvas, depth: r.depth, matrix: [...IDENTITY], dirty: true, bounds: null })
+    for (const k of kidsOf(d, l)) k.depth = r.depth
+    return true
+  }
+  const redrawChars = (d: FrameDoc) => { for (const l of d.layers) if (isChar(l)) redrawChar(d, l) }
+  /** A new (empty) drawing layer inside character `c`, above its other layers; it becomes the active layer. */
+  const newDrawing = (d: FrameDoc, c: Layer, name = `${c.name} lines`) => {
+    const t: Layer = { ...newLayer(name, d.width, d.height), parent: c.id, depth: c.depth, note: 'lines' }
+    const kids = kidsOf(d, c)
+    d.layers.splice(d.layers.indexOf(kids.length ? kids[kids.length - 1] : c) + 1, 0, t)
+    d.activeId = t.id
+    changed(t)
+    return t
+  }
+  /** Painting on a character: into its top drawing layer (made the first time). */
+  const drawOn = (c: Layer): Layer | null => {
+    const d = docRef.current
+    if (!d) return null
+    const lines = kidsOf(d, c).filter((k) => k.note !== 'tone fill')
+    const t = lines[lines.length - 1]
+    if (t) { d.activeId = t.id; bump(); return t }
+    pushUndo('New drawing layer')
+    const n = newDrawing(d, c)
+    setStatus(`Drawing on "${n.name}", inside ${c.name}`)
+    return n
+  }
+  /** A character dropped on the open frame: standing on the scene's floor where it was dropped (straight ahead when
+   *  that is above the horizon). A frame with no 3D scene gets the project's floor first. */
+  const addCharLayer = async (a: Asset, at?: Pt) => {
+    const d = docRef.current
+    if (!d || d.kind !== 'frames' || !a.character) return
+    try {
+      if (sceneOf(d)?.smart?.kind !== '3d') {
+        setStatus('Laying a floor for the character…')
+        const s = await defaultShot(await ensureGrid(), d.width, d.height)
+        if (docRef.current !== d) return
+        putScene(d, s, 'Grid floor')
+      }
+      const c = await sceneCam(d)
+      if (!c || docRef.current !== d) return
+      const pos = (at && floorAt(c.pose, d, at.x, at.y, c.ground)) || floorAhead(c.pose, c.ground, DEFAULT_DEPTH)
+      const smart: SmartChar = { kind: 'char', asset: a.id, spec: a.character, stance: 'stand', pos }
+      const r = renderChar(smart, c.pose, d)
+      pushUndo('Add character')
+      const l: Layer = { id: uid(), name: a.name, visible: true, opacity: 1, matrix: [...IDENTITY], canvas: r.canvas, dirty: true, note: 'character', smart, depth: r.depth }
+      d.layers.push(l)
+      d.activeId = l.id
+      setStage(null)
+      setTool('move')
+      changed(l)
+      setStatus(`${a.name} stands ${fmtDist(r.depth)} from the camera. Drag it to move it on the floor; draw on it to sketch them`)
+    } catch (e) { setStatus(`Could not add ${a.name}: ${(e as Error).message}`) }
+  }
+  /** A character dragged in the frame: it walks to the floor under its feet' new place (its size follows), and the
+   *  layers inside it go along (moved and scaled as it is). */
+  const moveChar = (l: Layer) => {
+    const d = docRef.current
+    const sm = d && sceneOf(d)?.smart
+    if (!d || l.smart?.kind !== 'char' || sm?.kind !== '3d') return changed(l, false)
+    const pose = poseOf(sm)
+    const F0 = feetAt(l.smart, pose, d), F1 = apply(l.matrix, F0)
+    const pos = floorAt(pose, d, F1.x, F1.y, sm.ground ?? 0)
+    if (!pos) {
+      l.matrix = [...IDENTITY]
+      changed(l, false)
+      return setStatus('No floor there (it is above the horizon): the character stays where it was')
+    }
+    const z0 = l.depth ?? 1
+    l.smart = { ...l.smart, pos }
+    redrawChar(d, l)
+    const F2 = feetAt(l.smart, pose, d), k = z0 / (l.depth ?? z0)
+    const T = mul(translate(F2.x, F2.y), mul([k, 0, 0, k, 0, 0], translate(-F0.x, -F0.y)))
+    for (const c of kidsOf(d, l)) { c.matrix = mul(T, c.matrix); c.bounds = null }
+    changed(l)
+    setStatus(`${l.name} now stands ${fmtDist(l.depth ?? 0)} from the camera`)
+  }
+  const setStance = (l: Layer, stance: Stance) => {
+    const d = docRef.current
+    if (!d || l.smart?.kind !== 'char' || l.smart.stance === stance) return
+    pushUndo('Stance')
+    l.smart = { ...l.smart, stance }
+    redrawChar(d, l)
+    changed(l)
+  }
+  /** The inside of a character's lines filled flat in its colour, on its own layer under the lines (made again each time). */
+  const fillTone = (c: Layer) => {
+    const d = docRef.current
+    if (!d || c.smart?.kind !== 'char') return
+    const kids = kidsOf(d, c), lines = kids.filter((k) => k.note !== 'tone fill' && k.visible)
+    if (!lines.some((k) => alphaBox(k.canvas))) return setStatus(`Draw ${c.name}'s lines first: the fill follows them`)
+    const flat = newCanvas(d.width, d.height), x = ctx2d(flat)
+    for (const k of lines) { x.setTransform(...k.matrix); x.drawImage(k.canvas, 0, 0) }
+    const fill = toneFill(flat, c.smart.spec.color)
+    if (!fill) return setStatus('The lines close no shape to fill (small gaps are bridged; close bigger ones and try again)')
+    pushUndo('Fill tone')
+    let t = kids.find((k) => k.note === 'tone fill')
+    if (t) Object.assign(t, { canvas: fill, matrix: [...IDENTITY], dirty: true, bounds: null, depth: c.depth })
+    else {
+      t = { ...newLayer(`${c.name} tone`, d.width, d.height), canvas: fill, parent: c.id, depth: c.depth, note: 'tone fill' }
+      d.layers.splice(d.layers.indexOf(c) + 1, 0, t) // (right above the stand-in, under the lines)
+    }
+    changed(t)
+    setStatus(`Filled ${c.name}'s shapes in their colour on "${t.name}" (under the lines). Fill tone again after more drawing`)
+  }
+  /** A 3D asset dropped on the open frame: its first view becomes the frame's smart scene (asked first when it replaces
+   *  a scene other than the plain floor). Characters keep their place in the frame, on the new floor. */
+  const dropScene = (a: Asset) => {
+    const d = docRef.current
+    if (!d || d.kind !== 'frames') return
+    const sc = sceneOf(d)
+    const cur = sc?.smart?.kind === '3d' ? assetsRef.current.find((x) => x.id === sc.smart!.asset) : null
+    const go = async () => {
+      setStatus(`Opening "${a.name}"…`)
+      try {
+        const was = sceneOf(d)?.smart
+        const feet = new Map(d.layers.filter(isChar).map((l) => [l.id, was?.kind === '3d' && l.smart?.kind === 'char' ? feetAt(l.smart, poseOf(was), d) : null]))
+        const s = await defaultShot(a, d.width, d.height)
+        if (docRef.current !== d) return
+        const pose = poseOf(s.smart), ground = s.smart.ground ?? 0
+        pushUndo('Smart scene')
+        for (const l of d.layers) {
+          const f = feet.get(l.id)
+          const pos = f && floorAt(pose, d, f.x, f.y, ground)
+          if (pos && l.smart?.kind === 'char') l.smart = { ...l.smart, pos }
+        }
+        putScene(d, s, null)
+        setStatus(`"${a.name}" is now the smart scene of "${short(d.name, 24)}". Click it in Layers to move the camera; Ctrl+Z undoes it`)
+      } catch (e) { setStatus(`Could not open "${a.name}": ${(e as Error).message}`) }
+    }
+    if (sc && cur?.role !== 'grid') return setAsk({ title: 'Replace the smart scene?',
+      text: `“${short(d.name, 28)}” has ${cur ? `“${cur.name}”` : 'a scene'} as its smart scene. “${a.name}” takes its place, seen from a new camera. The drawings stay where they are in the frame. Ctrl+Z undoes it.`,
+      buttons: [{ label: 'Replace the scene', primary: true, run: go }, { label: 'Cancel', run: () => {} }] })
+    go()
+  }
+  /** The character dialog: a new character, or one to change. */
+  const newCharacter = () => {
+    const used = new Set(assetsRef.current.map((a) => a.character?.color))
+    const n = assetsRef.current.filter((a) => a.character).length
+    setCharDlg({ asset: null, name: `Character ${n + 1}`, spec: { ...DEFAULT_CHAR, color: CHAR_COLORS.find((c) => !used.has(c)) ?? CHAR_COLORS[n % CHAR_COLORS.length] } })
+  }
+  const editCharacter = (a: Asset) => { if (a.character) setCharDlg({ asset: a, name: a.name, spec: a.character }) }
+  const saveCharacter = async (a: Asset | null, name: string, spec: CharSpec, tile: string) => {
+    const p = projectRef.current
+    if (!p) return
+    if (!a) {
+      const r = await api.addCharacter(p.slug, name, spec, tile)
+      setAssets(r.assets)
+      setCharDlg(null)
+      return setStatus(`Added ${name}: drag it from Project assets onto a frame`)
+    }
+    await flushSave()
+    const docs = await Promise.all((projectRef.current?.frames ?? []).map((f) => loadDoc(p.slug, f.id).catch(() => null)))
+    const using = docs.filter((d): d is FrameDoc => !!d && d.layers.some((l) => l.smart?.kind === 'char' && l.smart.asset === a.id))
+    const keep = async () => { setAssets(await api.setCharacter(p.slug, a.id, name, spec, tile)); setCharDlg(null) }
+    if (!using.length) { await keep(); return setStatus(`Saved ${name}`) }
+    const n = using.length, fr = `frame${n > 1 ? 's' : ''}`
+    setAsk({ title: `Update ${a.name} in ${n} ${fr}?`,
+      text: `${a.name} stands in ${n} ${fr}. Update ${n > 1 ? 'them' : 'it'} to the new name, height, colour and shape, or leave ${n > 1 ? 'them' : 'it'} as ${n > 1 ? 'they are' : 'it is'} (only frames it is added to from now on get the change). Drawings made on it are not changed.`,
+      buttons: [
+        { label: `Update ${n} ${fr}`, primary: true, run: () => keep().then(() => updateCharFrames(using, a, name, spec)).catch((e) => setStatus(`Could not save: ${(e as Error).message}`)) },
+        { label: 'Only new frames', run: () => keep().then(() => setStatus(`Saved ${name}; the frames it is already in are as they were`)).catch((e) => setStatus(`Could not save: ${(e as Error).message}`)) },
+        { label: 'Cancel', run: () => {} },
+      ] })
+  }
+  const updateCharFrames = async (docs: FrameDoc[], a: Asset, name: string, spec: CharSpec) => {
+    for (const d of docs) {
+      if (docRef.current === d) pushUndo(`Update ${name}`)
+      for (const l of d.layers) {
+        if (l.smart?.kind !== 'char' || l.smart.asset !== a.id) continue
+        l.smart = { ...l.smart, spec }
+        if (l.name === a.name) l.name = name
+        redrawChar(d, l)
+      }
+      if (docRef.current === d) changed()
+      else await saveOther(d, true)
+    }
+    const p = projectRef.current
+    if (p) setProject(await api.project(p.slug))
+    setStatus(`Updated ${name} in ${docs.length} frame${docs.length > 1 ? 's' : ''}`)
+  }
+
   // --- the asset window and smart layers -------------------------------------------------------------------------------
   const openWindow = (o: WindowOpen) => { setWin(o); setWinFocus(true) }
   /** A click on a smart layer opens its asset again, as the layer was made: a placed picture in the asset window, the
    *  smart scene in the scene editor (live). */
   const openSmart = (l: Layer) => {
+    if (isChar(l)) { closeWin(); setStage(null); setTool('move'); return } // (moved right in the frame)
     const a = assetsRef.current.find((x) => x.id === l.smart!.asset)
     if (!a) return setStatus(`The asset "${short(l.name, 24)}" was made from is gone`)
     if (l.scene) { closeWin(); setPicking(false); return setStage({ kind: 'frame', docId: docRef.current!.id }) }
@@ -1085,6 +1368,7 @@ export default function Editor() {
     }
     d.activeId = sc.id
     Object.assign(sc, { canvas: s.canvas, zbuf: s.zbuf, smart: s.smart, note: s.name, matrix: [...IDENTITY], dirty: true, bounds: null })
+    redrawChars(d) // (characters stand in the world: the new camera sees them anew)
     changed(sc)
   }
   /** A layer's new depth. */
@@ -1106,20 +1390,28 @@ export default function Editor() {
       const was = from && sceneOf(from)?.smart, now = s.smart
       const frame = from && { width: from.width, height: from.height }
       const carry = from && frame && was?.kind === '3d' && now.kind === '3d' && was.asset === now.asset
-        ? from.layers.filter((l) => !l.scene).map((l) => ({ l, b: bake(l, poseOf(was), poseOf(now), frame, l.depth ?? DEFAULT_DEPTH) })) : []
+        ? from.layers.filter((l) => !l.scene).map((l) => ({ l, b: isChar(l) ? null : bake(l, poseOf(was), poseOf(now), frame, l.depth ?? DEFAULT_DEPTH) })) : []
       const d = await newFrameDoc(assetsRef.current.find((a) => a.id === s.smart.asset)?.name || 'Scene')
       if (!d) return
       putScene(d, s, 'Smart scene')
       let n = 0
+      const ids = new Map<string, string>()
       for (const { l, b } of carry) {
+        if (isChar(l)) {
+          const nl: Layer = { ...l, id: uid(), matrix: [...IDENTITY], canvas: cloneCanvas(l.canvas), dirty: true, bounds: null }
+          ids.set(l.id, nl.id)
+          d.layers.push(nl)
+          continue
+        }
         if (!b) continue
         const nl: Layer = { id: uid(), name: l.name, visible: l.visible, opacity: l.opacity, matrix: b.matrix, canvas: b.canvas, dirty: true,
-          note: l.note, depth: Math.round(b.depth * 100) / 100 }
+          note: l.note, depth: Math.round(b.depth * 100) / 100, parent: l.parent ? ids.get(l.parent) : undefined }
         d.layers.push(nl)
         d.activeId = nl.id
         n++
       }
-      if (n) changed()
+      if (ids.size) redrawChars(d)
+      if (n || ids.size) changed()
       setStage({ kind: 'frame', docId: d.id })
       setStatus(n ? `New frame "${short(d.name, 24)}" from this view: its ${n} drawn layer${n > 1 ? 's' : ''} redrawn as this camera sees ${n > 1 ? 'them' : 'it'}, flat, with new depths ("${short(from!.name, 20)}" is as it was)`
         : `New frame "${short(d.name, 24)}" with this view as its smart scene. Changes now go straight into it`)
@@ -1135,7 +1427,7 @@ export default function Editor() {
     const frame = { width: d.width, height: d.height }
     let lost = 0
     for (const l of d.layers) {
-      if (l.scene) continue
+      if (l.scene || isChar(l)) continue // (characters: drawn again from where they stand, by putScene)
       const b = bake(l, poseOf(was), poseOf(now), frame, l.depth ?? DEFAULT_DEPTH)
       if (b) Object.assign(l, { canvas: b.canvas, matrix: b.matrix, depth: Math.round(b.depth * 100) / 100 })
       else { Object.assign(l, { canvas: newCanvas(d.width, d.height), matrix: [...IDENTITY] }); lost++ }
@@ -1171,12 +1463,13 @@ export default function Editor() {
       else saveOther(d)
     } catch (e) { setStatus(`Could not work out the scene's distances: ${(e as Error).message}`) } finally { depthJobs.current.delete(d.id) }
   }
-  const saveOther = async (d: FrameDoc) => {
+  const saveOther = async (d: FrameDoc, thumb = false) => {
     const p = projectRef.current
     if (!p) return
     const body: FrameJson = { id: d.id, name: d.name, width: d.width, height: d.height, activeLayer: d.activeId, layers: d.layers.map(layerJson) }
     d.layers.forEach((l) => (l.dirty = false))
-    await api.saveFrame(p.slug, body, undefined, d.kind).catch(() => d.layers.forEach((l) => (l.dirty = true)))
+    const pic = thumb ? composite(d, { background: '#ffffff', scale: Math.min(1, 320 / d.width) }).toDataURL('image/jpeg', 0.85) : undefined
+    await api.saveFrame(p.slug, body, pic, d.kind).catch(() => d.layers.forEach((l) => (l.dirty = true)))
   }
   /** Pick a depth from the scene: the next click in the frame. */
   const pickDepthAt = (at: Pt) => {
@@ -1253,7 +1546,8 @@ export default function Editor() {
     setNav({ where: 'assets', id })
     const a = assetsRef.current.find((x) => x.id === id)
     if (!a) return
-    if (a.model) openScene(a)
+    if (a.character) editCharacter(a)
+    else if (a.model) openScene(a)
     else openWindow({ asset: a })
   }
   const step = (dir: 'left' | 'right' | 'up' | 'down') => {
@@ -1455,8 +1749,10 @@ export default function Editor() {
             onBeforeChange={pushUndo}
             onChanged={(id, kind) => {
               const l = docRef.current?.layers.find((x) => x.id === id)
+              if (l && isChar(l) && kind === 'matrix') return moveChar(l)
               changed(l, kind === 'pixels')
             }}
+            onDrawOn={drawOn}
             onActivate={setActive}
             onPickColor={setFg}
             onStatus={setStatus}
@@ -1499,7 +1795,7 @@ export default function Editor() {
           </div>
           <ul className="ed-layer-list">
             {layersTopFirst.map((l) => (
-              <LayerRow key={l.id} layer={l} active={l.id === doc?.activeId} version={version}
+              <LayerRow key={l.id} layer={l} active={l.id === doc?.activeId} version={version} pegsOff={isChar(l) && pegMode !== 'frame'}
                 dropMark={layerDrop?.id === l.id ? (layerDrop.above ? 'above' : 'below') : null}
                 onSelect={() => { setActive(l.id); setPicking(false); if (l.smart) openSmart(l); if (!l.scene) setStage(null) }} onToggle={() => toggleVisible(l)}
                 live={l.scene && sceneStage?.live?.doc === doc}
@@ -1521,12 +1817,41 @@ export default function Editor() {
               </li>
             )}
           </ul>
-          {active && !active.scene && (
-            <div className="ed-opacity">
-              <Slider label="Opacity" value={Math.round(active.opacity * 100)} min={0} max={100} unit="%"
-                onChange={(v) => { active.opacity = v / 100; changed(active, false) }} />
-              {hasScene && <DepthBox key={active.id} value={active.depth} picking={picking} onPick={() => setPicking((x) => !x)}
-                onStart={() => pushUndo('Layer depth')} onChange={(m) => setDepth(active, m)} />}
+          {active && !active.scene && (() => {
+            const ch = doc ? charOf(doc, active) : null
+            const sm = ch?.smart?.kind === 'char' ? ch.smart : null
+            return (
+              <div className="ed-opacity">
+                <Slider label="Opacity" value={Math.round(active.opacity * 100)} min={0} max={100} unit="%"
+                  onChange={(v) => { active.opacity = v / 100; changed(active, false) }} />
+                {ch && sm ? (
+                  <div className="ch-panel">
+                    <p className="ed-hint">{active === ch
+                      ? <>{ch.name}: {fmtDist(sm.spec.height)} tall, standing {fmtDist(ch.depth ?? 0)} from the camera. Drag it in the frame to move it on the floor; draw on it to sketch them.</>
+                      : <>Inside {ch.name}, {fmtDist(ch.depth ?? 0)} from the camera: it goes where {ch.name} goes.</>}</p>
+                    <div className="ed-seg ch-stances" role="group" aria-label="Stance">
+                      {STANCES.map((s) => <button key={s.id} className={sm.stance === s.id ? 'on' : ''} title={s.hint} onClick={() => setStance(ch, s.id)}>{s.label}</button>)}
+                    </div>
+                    <div className="ch-actions">
+                      <button className="ed-btn" onClick={() => { if (!doc) return; pushUndo('New layer'); newDrawing(doc, ch, `${ch.name} layer ${kidsOf(doc, ch).length + 1}`) }}
+                        title="A new drawing layer inside this character"><Plus size={14} /> Layer</button>
+                      <button className="ed-btn" onClick={() => fillTone(ch)} title="Fill the shapes the lines close with the character's colour, on a layer under the lines">
+                        <PaintBucket size={14} /> Fill tone</button>
+                    </div>
+                  </div>
+                ) : hasScene && <DepthBox key={active.id} value={active.depth} picking={picking} onPick={() => setPicking((x) => !x)}
+                  onStart={() => pushUndo('Layer depth')} onChange={(m) => setDepth(active, m)} />}
+              </div>
+            )
+          })()}
+          {doc?.layers.some(isChar) && (
+            <div className="ch-pegs">
+              <span title="The characters' stand-ins in every frame: each frame's own (its eye in Layers), all shown, or all hidden (in the frames, the player and exports)">Stand-ins</span>
+              <div className="ed-seg" role="group" aria-label="Stand-ins">
+                {([['frame', 'Per frame'], ['on', 'All on'], ['off', 'All off']] as const).map(([m, label]) => (
+                  <button key={m} className={pegMode === m ? 'on' : ''} onClick={() => { setPegs(m); setPegMode(m); bump() }}>{label}</button>
+                ))}
+              </div>
             </div>
           )}
           {active?.scene && (
@@ -1541,7 +1866,7 @@ export default function Editor() {
           dupId={doc?.kind === 'frames' ? doc.id : nav?.where === 'frames' ? nav.id : null}
           onDuplicate={(id) => duplicateFrame(id, false, true).catch((e) => setStatus(`Could not duplicate: ${(e as Error).message}`))} />
         <AssetsPanel assets={assets} openId={win?.asset.id ?? null} picked={nav?.where === 'assets' ? nav.id : null}
-          onPick={pickAsset} onImport={importAssets} onMenu={assetMenu} />
+          onPick={pickAsset} onImport={importAssets} onMenu={assetMenu} onNewChar={newCharacter} />
       </aside>
 
       <Timeline project={project} openId={doc?.id} picked={nav?.where === 'timeline' ? nav.index : null} onPick={pickTimeline} onAsset={addAssetToFrame}
@@ -1610,6 +1935,25 @@ export default function Editor() {
         </div>
       )}
 
+      {ask && (
+        <div className="ed-modal" onMouseDown={(e) => { if (e.target === e.currentTarget) setAsk(null) }}>
+          <div className="ed-dialog" onKeyDown={(e) => { if (e.key === 'Escape') setAsk(null) }}>
+            <h3>{ask.title}</h3>
+            <p>{ask.text}</p>
+            <div className="ed-dialog-btns">
+              {ask.buttons.map((b, i) => (
+                <button key={i} className={b.danger ? 'danger' : b.primary ? 'primary' : ''} autoFocus={i === 0} onClick={() => { setAsk(null); b.run() }}>{b.label}</button>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+      {charDlg && (
+        <CharacterDialog key={charDlg.asset?.id ?? 'new'} title={charDlg.asset ? `Character: ${charDlg.asset.name}` : 'New character'}
+          name={charDlg.name} spec={charDlg.spec} onClose={() => setCharDlg(null)}
+          onSave={(n, sp, tile) => { saveCharacter(charDlg.asset, n, sp, tile).catch((e) => setStatus(`Could not save the character: ${(e as Error).message}`)) }} />
+      )}
+
       {dupAsk && (() => {
         const f = project?.frames.find((x) => x.id === dupAsk.frameId)
         const shot = (project?.timeline.indexOf(dupAsk.frameId) ?? -1) + 1
@@ -1668,9 +2012,9 @@ function ContextMenu({ menu, onClose }: { menu: Menu; onClose: () => void }) {
 
 /** The project's assets as a table: each a 2D picture or a 3D file. A click opens it in the asset window; a 2D one
  *  can also be dragged onto a frame as it is. */
-function AssetsPanel({ assets, openId, picked, onPick, onImport, onMenu }: {
+function AssetsPanel({ assets, openId, picked, onPick, onImport, onMenu, onNewChar }: {
   assets: Asset[]; openId: string | null; picked: string | null; onPick: (id: string) => void
-  onImport: (f: FileList | File[]) => void; onMenu: (e: React.MouseEvent, a: Asset) => void
+  onImport: (f: FileList | File[]) => void; onMenu: (e: React.MouseEvent, a: Asset) => void; onNewChar: () => void
 }) {
   const [over, setOver] = useState(false)
   return (
@@ -1680,6 +2024,7 @@ function AssetsPanel({ assets, openId, picked, onPick, onImport, onMenu }: {
       onDrop={(e) => { setOver(false); if (e.dataTransfer.files.length) { e.preventDefault(); onImport(e.dataTransfer.files) } }}>
       <div className="ed-panel-head">
         <span>Project assets <em>{assets.length}</em></span>
+        <button className="ed-icon" onClick={onNewChar} title="Add a character: a name, height and colour (a stand-in to drop into frames)"><UserPlus size={15} /></button>
         <label className="ed-icon" title="Import pictures (PNG, JPEG) or 3D files (GLB; glTF with its .bin and textures; .blend), or drop them here">
           <ImagePlus size={15} /><input type="file" accept="image/png,image/jpeg,.glb,.gltf,.bin,.blend,model/gltf-binary" multiple hidden
             onChange={(e) => { if (e.target.files) onImport(e.target.files); e.target.value = '' }} />
@@ -1688,12 +2033,13 @@ function AssetsPanel({ assets, openId, picked, onPick, onImport, onMenu }: {
       <div className="ed-asset-grid ed-asset-table" role="table">
         {assets.map((a) => (
           <div key={a.id} role="row" className={`ed-asset ${a.id === openId ? 'open' : ''} ${a.id === picked ? 'picked' : ''}`} data-id={a.id}
-            draggable title={a.model ? `${a.name}: 3D. Click to find a shot` : `${a.name}: 2D, ${a.width} × ${a.height}. Click to place it; or drag it onto a frame`}
+            draggable title={a.character ? `${a.name}: a character, ${fmtDist(a.character.height)} tall. Drag it onto a frame; click to change it`
+              : a.model ? `${a.name}: 3D. Drag it onto a frame to make it the smart scene, or click to find a shot` : `${a.name}: 2D, ${a.width} × ${a.height}. Click to place it; or drag it onto a frame`}
             onDragStart={(e) => { e.dataTransfer.setData('text/asset-id', a.id); e.dataTransfer.effectAllowed = 'copy' }}
             onClick={() => onPick(a.id)} onContextMenu={(e) => onMenu(e, a)}>
             <div className="ed-asset-img"><img src={a.url} alt="" draggable={false} /></div>
             <span className="ed-asset-name">{a.name}</span>
-            <span className={`ed-asset-kind ${a.model ? 'k3' : 'k2'}`}>{a.model ? '3D' : '2D'}</span>
+            <span className={`ed-asset-kind ${a.character ? 'kc' : a.model ? 'k3' : 'k2'}`}>{a.character ? 'Char' : a.model ? '3D' : '2D'}</span>
           </div>
         ))}
         {!assets.length && <div className="ed-assets-empty">Drop pictures (characters, places) or 3D files (GLB, glTF, .blend) here</div>}
@@ -1717,8 +2063,9 @@ function Slider({ label, value, min, max, unit, onChange }: { label: string; val
   )
 }
 
-function LayerRow({ layer, active, live, dropMark, onSelect, onToggle, onRename, onDragOverRow, onDrop, onAsset, onDragEnd }: {
+function LayerRow({ layer, active, live, dropMark, pegsOff, onSelect, onToggle, onRename, onDragOverRow, onDrop, onAsset, onDragEnd }: {
   layer: Layer; active: boolean; version: number; dropMark: 'above' | 'below' | null; onSelect: () => void; onToggle: () => void
+  pegsOff?: boolean // a character whose eye is overruled (stand-ins all on or all off)
   live?: boolean // the smart scene, open in the scene editor
   onRename: (n: string) => void; onDragOverRow: (above: boolean) => void; onDrop: (dragId: string) => void
   onAsset: (assetId: string, above: boolean) => void; onDragEnd: () => void
@@ -1733,7 +2080,7 @@ function LayerRow({ layer, active, live, dropMark, onSelect, onToggle, onRename,
     x.drawImage(layer.canvas, (c.width - layer.canvas.width * s) / 2, (c.height - layer.canvas.height * s) / 2, layer.canvas.width * s, layer.canvas.height * s)
   })
   return (
-    <li className={`ed-layer ${active ? 'on' : ''} ${layer.visible ? '' : 'hidden'} ${dropMark ? `drop-${dropMark}` : ''} ${layer.scene ? 'scene' : ''} ${live ? 'live' : ''}`}
+    <li className={`ed-layer ${active ? 'on' : ''} ${layer.visible ? '' : 'hidden'} ${dropMark ? `drop-${dropMark}` : ''} ${layer.scene ? 'scene' : ''} ${live ? 'live' : ''} ${layer.parent ? 'nested' : ''} ${pegsOff ? 'overruled' : ''}`}
       onClick={onSelect} draggable={!layer.scene}
       onDragStart={(e) => { e.dataTransfer.setData('text/layer-id', layer.id); e.dataTransfer.effectAllowed = 'move' }}
       onDragOver={(e) => {
@@ -1764,9 +2111,10 @@ function LayerRow({ layer, active, live, dropMark, onSelect, onToggle, onRename,
             onKeyDown={(e) => { if (e.key === 'Enter' || e.key === 'Escape') (e.target as HTMLInputElement).blur() }} />
         : layer.scene ? <span className="ed-scene-name">Smart scene{layer.note ? <em> · {layer.note}</em> : null}</span>
         : <span onDoubleClick={() => setEditing(true)}>{layer.name}</span>}
-      {!layer.scene && layer.depth !== undefined && <span className="ed-layer-depth" title="Its depth: the smart scene covers it where the scene is nearer">{fmtDist(layer.depth, 1)}</span>}
+      {!layer.scene && !layer.parent && layer.depth !== undefined && <span className="ed-layer-depth" title="Its depth: the smart scene covers it where the scene is nearer">{fmtDist(layer.depth, 1)}</span>}
       {layer.smart && <span className={`ed-layer-smart k${layer.smart.kind}`} title={layer.scene
-        ? 'Smart scene: click to edit it' : 'Placed picture: click to place it again'}>{layer.smart.kind === '3d' ? '3D' : '2D'}</span>}
+        ? 'Smart scene: click to edit it' : layer.smart.kind === 'char' ? 'Character: drag it in the frame to move it on the floor; draw on it to sketch'
+        : 'Placed picture: click to place it again'}>{layer.smart.kind === '3d' ? '3D' : layer.smart.kind === 'char' ? 'Char' : '2D'}</span>}
     </li>
   )
 }
@@ -2034,7 +2382,7 @@ function flashPanel(to: PasteTo) {
 /** A layer that is plain white paper all over (a new frame's Background): a 3D background goes above it. */
 /** A layer as the project keeps it: its pixels only when they changed (the scene's distances with its picture). */
 function layerJson(l: Layer): LayerJson {
-  return { id: l.id, name: l.name, visible: l.visible, opacity: l.opacity, matrix: l.matrix, note: l.note, smart: l.smart, depth: l.depth,
+  return { id: l.id, name: l.name, visible: l.visible, opacity: l.opacity, matrix: l.matrix, note: l.note, smart: l.smart, depth: l.depth, parent: l.parent,
     image: l.dirty ? l.canvas.toDataURL('image/png') : undefined,
     ...(l.scene ? { scene: true, zimage: l.dirty && l.zbuf ? encodeZ(l.zbuf, l.canvas.width, l.canvas.height) : undefined } : {}),
   }

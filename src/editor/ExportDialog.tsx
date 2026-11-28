@@ -10,7 +10,7 @@ import { useEffect, useRef, useState } from 'react'
 import { Check, Clapperboard, FileImage, FolderOpen, Grid3x3, Layers, LayoutPanelTop, Loader2, X } from 'lucide-react'
 import { writePsd } from 'ag-psd'
 import { api, readFileAsDataUrl, type ExportResult, type Project } from './api'
-import { composite, ctx2d, newCanvas, type FrameDoc } from './doc'
+import { composite, ctx2d, newCanvas, shown, type FrameDoc } from './doc'
 import { boardPages, contactSheet, toPdf, type Shot } from './sheets'
 
 type Kind = 'animatic' | 'png' | 'jpg' | 'psd' | 'boards' | 'contact'
@@ -103,7 +103,7 @@ export default function ExportDialog({ project, getDoc, onClose }: {
           const buf = writePsd({
             width: d.width, height: d.height,
             canvas: composite(d, { background: '#ffffff' }),
-            children: d.layers.map((l, j) => ({ name: l.name, canvas: placed(d, j), opacity: l.opacity, hidden: !l.visible })),
+            children: d.layers.map((l, j) => ({ name: l.name, canvas: placed(d, j), opacity: l.opacity, hidden: !shown(l) })),
           })
           file = `${base}.psd`
           data = await readFileAsDataUrl(new Blob([buf]))

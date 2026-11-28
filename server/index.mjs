@@ -147,6 +147,14 @@ async function editorRoute(request, response, url) {
     const b = await body(request)
     return json(response, 200, editor.addModelAsset(b.slug, b))
   }
+  if (route === 'POST /api/ed/assets/character') {
+    const b = await body(request)
+    return json(response, 200, editor.addCharacter(b.slug, b))
+  }
+  if (route === 'PUT /api/ed/assets/character') {
+    const b = await body(request)
+    return json(response, 200, editor.setCharacter(b.slug, b))
+  }
   if (route === 'POST /api/ed/assets/blend') return json(response, 200, await editor.blendToGlb(await body(request)))
   if (route === 'POST /api/ed/assets/delete') {
     const b = await body(request)
