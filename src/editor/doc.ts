@@ -45,8 +45,10 @@ let pegMode: PegMode = (() => { try { const v = localStorage.getItem(PEGS); retu
 export const pegs = () => pegMode
 export function setPegs(m: PegMode) { pegMode = m; try { localStorage.setItem(PEGS, m) } catch { /* (kept for this session) */ } }
 export const isChar = (l: Layer) => l.smart?.kind === 'char'
-/** Whether a layer shows: its eye, except a character's stand-in when pegs are all on or all off. */
-export const shown = (l: Layer) => (isChar(l) ? pegMode === 'on' || (pegMode === 'frame' && l.visible) : l.visible)
+/** A layer that stands somewhere in the scene (a character or a prop): layers drawn inside it go where it goes. */
+export const isAnchor = (l: Layer) => l.smart?.kind === 'char' || l.smart?.kind === 'prop'
+/** Whether a layer shows: its eye, except a stand-in (character or prop) when they are all on or all off. */
+export const shown = (l: Layer) => (isAnchor(l) ? pegMode === 'on' || (pegMode === 'frame' && l.visible) : l.visible)
 export const dom = (m: Mat) => new DOMMatrix(m)
 export const toMat = (d: DOMMatrix): Mat => [d.a, d.b, d.c, d.d, d.e, d.f]
 export const apply = (m: Mat, p: Pt): Pt => ({ x: m[0] * p.x + m[2] * p.y + m[4], y: m[1] * p.x + m[3] * p.y + m[5] })

@@ -31,7 +31,9 @@ export type Stance = 'stand' | 'sit' | 'kneel' | 'crouch' | 'floor'
 /** A character in a frame: its stand-in (a copy of the asset's, as it was when placed or last updated), how it stands,
  *  and where its feet are on the floor of the frame's scene (m, the scene's world). */
 export type SmartChar = { kind: 'char'; asset: string; spec: CharSpec; stance: Stance; pos: V3 }
-export type SmartMeta = Smart3D | Smart2D | SmartChar
+/** A prop: a placeholder box standing on the scene's floor (w, d, h in m), to draw a thing on at its place in the set. */
+export type SmartProp = { kind: 'prop'; asset: ''; size: V3; pos: V3 }
+export type SmartMeta = Smart3D | Smart2D | SmartChar | SmartProp
 
 /** An open project. `slug` is its id; `file` is its .sba project file and `home` the folder it lives in. */
 export type ProjectInfo = { slug: string; id: string; title: string; file: string; home: string

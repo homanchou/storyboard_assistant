@@ -11,7 +11,7 @@
 import { useEffect, useRef, useState } from 'react'
 import {
   alphaAt, apply, composite, contentBounds, ctx2d, drawLayer, invert, mul, rotateAbout, scaleAbout, skewAbout, translate,
-  type FrameDoc, type Layer, type Mat, type Pt, shown, isChar } from './doc'
+  type FrameDoc, type Layer, type Mat, type Pt, shown, isAnchor } from './doc'
 import { Stroke, type Brush } from './brushes'
 
 export type Tool = 'move' | 'brush' | 'eraser' | 'dodge' | 'burn' | 'lasso'
@@ -207,7 +207,7 @@ export default function Workspace(props: Props) {
       let l = active()
       if (!l) return p.current.onStatus('Add a layer to draw on')
       if (l.scene) return p.current.onStatus(SCENE_NO_DRAW)
-      if (isChar(l)) { // (a character's stand-in is never drawn on: its drawing layer is)
+      if (isAnchor(l)) { // (a stand-in (character or prop) is never drawn on: its drawing layer is)
         const t = p.current.onDrawOn?.(l)
         if (!t) return
         l = t
@@ -239,8 +239,8 @@ export default function Workspace(props: Props) {
     }
     const l = active()!
     if (l.scene) return p.current.onStatus(SCENE_NO_DRAW)
-    if (isChar(l)) hit = { kind: 'move' } // (a character only walks on the floor: its size comes from the camera)
-    p.current.onBeforeChange(isChar(l) ? 'Move character' : 'Transform')
+    if (isAnchor(l)) hit = { kind: 'move' } // (a character or prop only moves on the floor: its size comes from the camera)
+    p.current.onBeforeChange(isAnchor(l) ? `Move ${l.name}` : 'Transform')
     if (hit.kind === 'move') drag.current = { kind: 'move', layer: l, start: f, m0: [...l.matrix] }
     else if (hit.kind === 'handle') drag.current = { kind: 'scale', layer: l, h: hit.h, m0: [...l.matrix] }
     else {

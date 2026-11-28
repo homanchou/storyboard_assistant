@@ -268,6 +268,7 @@ export class EditorStore {
     fs.mkdirSync(home, { recursive: true })
     const p = this.load(path.join(home, base + EXT))
     p.set('title', title)
+    p.set('units', 'ft') // (new projects measure in feet and inches; Project settings changes it)
     if (Number(width) > 0 && Number(height) > 0) {
       p.set('frame_width', String(Math.round(Number(width))))
       p.set('frame_height', String(Math.round(Number(height))))
@@ -690,7 +691,7 @@ function run(cmd, args, cwd) {
 /** A smart layer's source (see SmartMeta in src/editor/api.ts): the asset it was made from and how (a 3D camera and
  *  the scene's edits, or a picture's four corners), kept as given if it names its asset and is not huge. */
 function cleanSmart(smart) {
-  if (!smart || typeof smart !== 'object' || typeof smart.asset !== 'string' || !['2d', '3d', 'char'].includes(smart.kind)) return null
+  if (!smart || typeof smart !== 'object' || typeof smart.asset !== 'string' || !['2d', '3d', 'char', 'prop'].includes(smart.kind)) return null
   const json = JSON.stringify(smart)
   return json.length < 400000 ? JSON.parse(json) : null
 }

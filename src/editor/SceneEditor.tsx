@@ -13,7 +13,7 @@ import { Box, Brush, Check, ChevronDown, ChevronRight, Eye, EyeOff, FilePlus2, I
 import { CameraControls, NO_MOVE, type CamMoves } from './camMoves'
 import { View3D, normStyle, toneSteps, DEFAULT_STYLE, type GizmoMode, type NavStyle, type SceneNode } from './view3d'
 import { borderIn, store, useSize, clamp } from './AssetWindow'
-import { alphaBox, isChar, sceneOf, shown, DEFAULT_DEPTH, type FrameDoc } from './doc'
+import { alphaBox, isAnchor, sceneOf, shown, DEFAULT_DEPTH, type FrameDoc } from './doc'
 import { plant, poseOf } from './cards'
 import type { Asset, Smart3D, StyleJson, V3 } from './api'
 
@@ -168,7 +168,7 @@ export default function SceneEditor(props: Props) {
   pendingRef.current = pending
   const camKey = (m: Smart3D) => [...m.cam.pos, ...m.cam.quat, m.cam.vfov].map((n) => Math.round(n * 1e5)).join()
   // (a character's stand-in is not a drawing: it is drawn again from where it stands after a camera move)
-  const drawn = (d: FrameDoc) => d.layers.some((l) => !l.scene && !isChar(l) && alphaBox(l.canvas))
+  const drawn = (d: FrameDoc) => d.layers.some((l) => !l.scene && !isAnchor(l) && alphaBox(l.canvas))
   const timer = useRef(0)
   const held = useRef(false)
   const schedule = () => {

@@ -7,7 +7,7 @@
  * fill of those lines (toneFill) is its own nested layer.
  */
 import * as THREE from 'three'
-import type { CharSpec, SmartChar, Stance, V3 } from './api'
+import type { CharSpec, SmartChar, SmartProp, Stance, V3 } from './api'
 import { project, unproject, type Pose } from './cards'
 import { ctx2d, newCanvas } from './doc'
 
@@ -125,14 +125,47 @@ export function renderChar(sm: SmartChar, cam: Pose, f: Frame) {
 }
 
 /** How far in front of the camera the stand-in's middle is (m). */
-export function charDepth(sm: SmartChar, cam: Pose, f: Frame) {
-  const top = sm.spec.height * stanceK(sm.stance)
+export function charDepth(sm: SmartChar | SmartProp, cam: Pose, f: Frame) {
+  const top = sm.kind === 'char' ? sm.spec.height * stanceK(sm.stance) : sm.size[2]
   const z = project(cam, f, new THREE.Vector3(sm.pos[0], sm.pos[1] + top * 0.55, sm.pos[2])).z
   return Math.round(Math.max(0.1, z) * 100) / 100
 }
 
-/** Where the stand-in's feet are in the frame (px). */
-export const feetAt = (sm: SmartChar, cam: Pose, f: Frame) => project(cam, f, new THREE.Vector3(...sm.pos))
+/** Where the stand-in's feet (a prop's base) are in the frame (px). */
+export const feetAt = (sm: { pos: V3 }, cam: Pose, f: Frame) => project(cam, f, new THREE.Vector3(...sm.pos))
+
+/** A prop's placeholder: a see-through box (w, d, h), its base on the floor, facing the camera. */
+function propBox(sm: SmartProp) {
+  const [w, d, h] = sm.size
+  const geo = new THREE.BoxGeometry(w, h, d)
+  geo.translate(0, h / 2, 0)
+  const g = new THREE.Group()
+  g.add(new THREE.Mesh(geo, new THREE.MeshLambertMaterial({ color: 0x9aa3ad, transparent: true, opacity: 0.35, depthWrite: false })))
+  g.add(new THREE.LineSegments(new THREE.EdgesGeometry(geo), new THREE.LineBasicMaterial({ color: 0x3b4048 })))
+  return g
+}
+
+/** A character's or a prop's picture as the frame's camera sees it, and its distance (m). */
+export function renderAnchor(sm: SmartChar | SmartProp, cam: Pose, f: Frame) {
+  if (sm.kind === 'char') return renderChar(sm, cam, f)
+  const camera = new THREE.PerspectiveCamera(cam.vfov, f.width / f.height, 0.02, 3000)
+  camera.position.copy(cam.position)
+  camera.quaternion.copy(cam.quaternion)
+  camera.updateMatrixWorld()
+  const scene = new THREE.Scene()
+  const g = propBox(sm)
+  g.position.set(...sm.pos)
+  g.rotation.y = Math.atan2(cam.position.x - sm.pos[0], cam.position.z - sm.pos[2])
+  scene.add(g)
+  lit(scene, camera, g.position)
+  const r = renderer(f.width, f.height)
+  r.setClearColor(0x000000, 0)
+  r.render(scene, camera)
+  const canvas = newCanvas(f.width, f.height)
+  ctx2d(canvas).drawImage(r.domElement, 0, 0)
+  dispose(g)
+  return { canvas, depth: charDepth(sm, cam, f) }
+}
 
 /** The floor (at height `ground`) under a point of the frame; null above the horizon or very far off. */
 export function floorAt(cam: Pose, f: Frame, x: number, y: number, ground: number): V3 | null {

@@ -916,3 +916,22 @@ input.ed-dur { width: 52px; background: var(--ed-panel-2); border-color: var(--e
 .ch-pegs .ed-seg { display: flex; flex: 1; }
 .ch-pegs .ed-seg button { flex: 1; }
 @media (max-width: 640px) { .ch-body { flex-direction: column; } .ch-preview { width: 140px; height: 140px; } }
+
+/* props and the Inside choice */
+.ch-size { display: flex; gap: 6px; }
+.ch-dist { display: flex; flex-direction: column; gap: 2px; flex: 1; min-width: 0; font-size: 11px; color: var(--ed-dim, #8a8f98); }
+.ch-dist input { width: 100%; box-sizing: border-box; }
+.ch-inside { display: flex; align-items: center; gap: 8px; margin-top: 6px; font-size: 12px; }
+.ch-inside select { flex: 1; min-width: 0; }
+.ed-layer-smart.kprop { background: #6b7280; color: #fff; }
+
+/* Project settings */
+.ed-dialog.pj { width: min(560px, calc(100vw - 32px)); display: flex; flex-direction: column; gap: 12px; }
+.pj-row { display: flex; align-items: center; gap: 10px; }
+.pj-row > span:first-child, .pj-block > span:first-child { width: 76px; flex: none; font-size: 12px; color: var(--ed-dim, #8a8f98); }
+.pj-row > input { flex: 1; min-width: 0; }
+.pj-block { display: flex; flex-direction: column; gap: 6px; }
+.pj-block > span:first-child { width: auto; }
+.pj-block em { font-style: normal; margin-left: 6px; opacity: 0.8; }
+.pj-file code { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; direction: rtl; text-align: left; }
+.pj-row > input { color: inherit; background: var(--ed-input, rgba(255,255,255,0.06)); }

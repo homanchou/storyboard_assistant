@@ -6,7 +6,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { X } from 'lucide-react'
 import type { CharSpec } from './api'
 import { charTile } from './character'
-import { fromUnits, toUnits, unitLabel } from './units'
+import { editDist, parseDist } from './units'
 
 type Props = {
   title: string
@@ -19,7 +19,7 @@ type Props = {
 export default function CharacterDialog({ title, name: name0, spec: spec0, onSave, onClose }: Props) {
   const [name, setName] = useState(name0)
   const [spec, setSpec] = useState<CharSpec>(spec0)
-  const [heightText, setHeightText] = useState(toUnits(spec0.height).toFixed(2))
+  const [heightText, setHeightText] = useState(editDist(spec0.height))
   const tile = useMemo(() => charTile(spec, 256), [spec])
   const set = (p: Partial<CharSpec>) => setSpec((s) => ({ ...s, ...p }))
   const mark = (k: keyof CharSpec['marks'], v: boolean) => setSpec((s) => ({ ...s, marks: { ...s.marks, [k]: v } }))
@@ -30,8 +30,8 @@ export default function CharacterDialog({ title, name: name0, spec: spec0, onSav
   }, [onClose])
   const height = (t: string) => {
     setHeightText(t)
-    const v = Number(t)
-    if (Number.isFinite(v) && v > 0) set({ height: Math.max(0.3, Math.min(4, fromUnits(v))) })
+    const m = parseDist(t)
+    if (m !== null && m > 0) set({ height: Math.max(0.3, Math.min(4, m)) })
   }
   const ok = name.trim().length > 0
   return (
@@ -44,7 +44,8 @@ export default function CharacterDialog({ title, name: name0, spec: spec0, onSav
             <label className="ch-row"><span>Name</span>
               <input autoFocus value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. Sam" /></label>
             <label className="ch-row"><span>Height</span>
-              <span className="ch-num"><input type="number" step={0.01} min={0.3} value={heightText} onChange={(e) => height(e.target.value)} /><em>{unitLabel()}</em></span></label>
+              <span className="ch-num"><input type="text" value={heightText} onChange={(e) => height(e.target.value)}
+                onBlur={() => setHeightText(editDist(spec.height))} title={`Feet and inches (5' 7"), or metres (1.7 m)`} /></span></label>
             <label className="ch-row"><span>Fill colour</span>
               <input type="color" value={spec.color} onChange={(e) => set({ color: e.target.value })} /></label>
             <h4>Stand-in</h4>

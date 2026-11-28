@@ -8,18 +8,19 @@
  */
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Box, Brush as BrushIcon, ChevronDown as Caret, Copy, Eraser, Eye, EyeOff, FilePlus2, Film, FolderOpen, ImagePlus, Lasso, LogOut, MousePointer2,
-  Info, Plus, RectangleHorizontal, Redo2, RotateCcw, SunMedium, Trash2, Undo2, Wand2, Sparkles, X, ArrowLeftRight, ChevronUp, ChevronDown, Loader2,
+  Info, Plus, RectangleHorizontal, Settings, Redo2, RotateCcw, SunMedium, Trash2, Undo2, Wand2, Sparkles, X, ArrowLeftRight, ChevronUp, ChevronDown, Loader2,
   Image as ImageIcon, Crosshair, Play, UserPlus, PaintBucket } from 'lucide-react'
 import AdjustPanel, { ADJUSTMENTS, type AdjKind, type Preview, type Target } from './Adjust'
-import { api, readFileAsDataUrl, type Asset, type DocKind, type FrameInfo, type FrameJson, type FrameText, type LayerJson, type Project, type Smart3D, type SmartMeta, type CharSpec, type SmartChar, type Stance } from './api'
+import { api, readFileAsDataUrl, type Asset, type DocKind, type FrameInfo, type FrameJson, type FrameText, type LayerJson, type Project, type Smart3D, type SmartMeta, type CharSpec, type SmartChar, type SmartProp, type Stance, type V3 } from './api'
 import ShotNotes from './ShotNotes'
-import { FrameShapeDialog, ratioText, refit, type Shape } from './FrameShape'
+import { refit, type Shape } from './FrameShape'
+import ProjectDialog, { type ProjectChanges } from './ProjectDialog'
 import AssetWindow, { type WindowOpen } from './AssetWindow'
 import { bake, poseOf } from './cards'
 import SceneEditor, { defaultShot, groundOf, renderShot, type Shot } from './SceneEditor'
 import CharacterDialog from './CharacterDialog'
-import { CHAR_COLORS, DEFAULT_CHAR, STANCES, feetAt, floorAhead, floorAt, gridGlb, renderChar, toneFill } from './character'
-import { fmtDist, fromUnits, setUnits, toUnits, unitLabel } from './units'
+import { CHAR_COLORS, DEFAULT_CHAR, STANCES, feetAt, floorAhead, floorAt, charDepth, gridGlb, renderAnchor, toneFill } from './character'
+import { editDist, fmtDist, parseDist, setUnits, unitLabel, units } from './units'
 import { gltfToGlb, modelTile } from './view3d'
 import ProjectPicker from './ProjectPicker'
 import ExportDialog, { fmtTime, runtime } from './ExportDialog'
@@ -31,7 +32,7 @@ import Filters from './Filters'
 import {
   cloneLayer, composite, ctx2d, IDENTITY, imageData, loadImage, newCanvas, newLayer,
   polygonPath, uid, alphaBox, cloneCanvas, sceneOf, DEFAULT_DEPTH, encodeZ, decodeZ, sceneDepthAt, toFrameCanvas, type FrameDoc, type Layer, type Pt,
-  apply, isChar, mul, pegs, setPegs, translate, type PegMode,
+  apply, isAnchor, mul, pegs, setPegs, translate, type PegMode,
 } from './doc'
 import Workspace, { isPaintTool, type Tool } from './Workspace'
 import { fromRedraw, inkOnly, ONION_NEXT, ONION_PREV, paperClear, redrawSize, sameCamera, toRedraw, tweenShot } from './tween'
@@ -88,7 +89,7 @@ export default function Editor() {
   const [exporting, setExporting] = useState(false)
   const [about, setAbout] = useState(false)
   const [filtering, setFiltering] = useState(false) // Image > Filters…
-  const [shaping, setShaping] = useState(false) // Project > Frame shape…
+  const [projDlg, setProjDlg] = useState(false) // Project > Project settings…
   // the asset window (over the storyboard, which stays usable): a project asset to place in the open frame
   const [win, setWin] = useState<WindowOpen | null>(null)
   // the smart scene editor in place of the drawing tools and the frame: a frame's scene (live) or a 3D asset on its own
@@ -360,16 +361,38 @@ export default function Editor() {
     d.layers.splice(i + 1, 0, layer)
     d.activeId = layer.id
   }
-  /** Drawings live inside a character: a new layer goes into the active one's character. */
+  /** A new layer: inside the active layer's character or prop (it goes where that goes), or a free layer above the
+   *  active one (its own depth). */
   const addLayer = () => {
     const d = docRef.current
     if (!d) return
     if (isAssetOpen()) return setStatus(NO_ASSET_LAYERS)
-    const c = active ? charOf(d, active) : null
-    if (!c) return setStatus('Drawings live inside a character: drag a character from Project assets onto the frame (the person button there makes one), then draw on it')
+    const c = active ? anchorOf(d, active) : null
     pushUndo('New layer')
-    const l = newDrawing(d, c, `${c.name} layer ${kidsOf(d, c).length + 1}`)
-    setStatus(`New layer "${l.name}" inside ${c.name}: it keeps ${c.name}'s distance from the camera`)
+    if (c) {
+      const l = newDrawing(d, c, `${c.name} layer ${kidsOf(d, c).length + 1}`)
+      return setStatus(`New layer "${l.name}" inside ${c.name}: it goes where ${c.name} goes`)
+    }
+    const l = newLayer(`Layer ${d.layers.filter((x) => !x.scene).length + 1}`, d.width, d.height)
+    insertAbove(l, active ?? null)
+    changed(l)
+  }
+  /** Put a layer inside a character or prop (it takes its distance, and goes where it goes), or take it out (a free
+   *  layer again, at the distance it had). */
+  const setParent = (l: Layer, id: string | null) => {
+    const d = docRef.current
+    if (!d || isAnchor(l) || l.scene || (l.parent ?? null) === id) return
+    const a = id ? d.layers.find((x) => x.id === id && isAnchor(x)) : null
+    if (id && !a) return
+    pushUndo(a ? `Into ${a.name}` : 'Out of smart layer')
+    const host = a ?? d.layers.find((x) => x.id === l.parent)!
+    d.layers = d.layers.filter((x) => x !== l)
+    const group = d.layers.filter((x) => x === host || x.parent === host.id)
+    d.layers.splice(d.layers.indexOf(group[group.length - 1]) + 1, 0, l) // (on top of the group, or just above it)
+    if (a) { l.parent = a.id; l.depth = a.depth } else delete l.parent
+    groupKids(d)
+    changed(l, false)
+    setStatus(a ? `"${l.name}" is inside ${a.name} now: it goes where ${a.name} goes` : `"${l.name}" is a free layer again, ${l.depth !== undefined ? `${fmtDist(l.depth)} from the camera` : 'in front of the scene'}`)
   }
   const duplicateLayer = () => {
     if (!active) return
@@ -377,15 +400,16 @@ export default function Editor() {
     pushUndo('Duplicate layer')
     const l = { ...cloneLayer(active), id: uid(), name: `${active.name} copy`, dirty: true }
     insertAbove(l, active)
+    groupKids(docRef.current!)
     changed(l)
   }
   const deleteLayer = () => {
     const d = docRef.current
     if (!d || !active || (d.layers.length < 2 && !active.scene)) return
-    if (isChar(active)) { // a character goes with the drawings inside it (asked first when there are some)
+    if (isAnchor(active)) { // a character (a prop) goes with the drawings inside it (asked first when there are some)
       const c = active, kids = kidsOf(d, c)
       const go = () => {
-        pushUndo('Delete character')
+        pushUndo(`Delete ${c.name}`)
         const i = d.layers.indexOf(c)
         d.layers = d.layers.filter((l) => l !== c && l.parent !== c.id)
         d.activeId = d.layers[Math.max(0, Math.min(d.layers.length - 1, i - 1))]?.id ?? null
@@ -394,7 +418,7 @@ export default function Editor() {
       }
       if (!kids.some((k) => alphaBox(k.canvas))) return go()
       return setAsk({ title: `Delete ${c.name} from this frame?`, text: `The drawings inside ${c.name} (${kids.length} layer${kids.length > 1 ? 's' : ''}) go with it. Ctrl+Z brings them back.`,
-        buttons: [{ label: 'Delete character and drawings', danger: true, run: go }, { label: 'Cancel', run: () => {} }] })
+        buttons: [{ label: `Delete ${c.name} and drawings`, danger: true, run: go }, { label: 'Cancel', run: () => {} }] })
     }
     pushUndo(active.scene ? 'Remove smart scene' : 'Delete layer')
     const i = d.layers.indexOf(active)
@@ -411,9 +435,16 @@ export default function Editor() {
   const moveLayer = (dir: 1 | -1) => {
     const d = docRef.current
     if (!d || !active) return
-    if (active.parent) { // inside a character: among its other layers only
+    if (active.parent) { // inside a character or prop: among its other layers, and out past the group's edge
       const i = d.layers.indexOf(active), j = i + dir
-      if (d.layers[j]?.parent !== active.parent) return setStatus('A drawing stays inside its character: move the character to move them all')
+      if (d.layers[j]?.parent !== active.parent) {
+        const host = d.layers.find((x) => x.id === active.parent)
+        pushUndo('Out of smart layer')
+        delete active.parent
+        if (dir < 0 && host) { d.layers.splice(i, 1); d.layers.splice(d.layers.indexOf(host), 0, active) } // (under it)
+        changed(active, false)
+        return setStatus(`"${active.name}" is out of ${host?.name ?? 'its smart layer'}: a free layer, at its own depth`)
+      }
       pushUndo('Reorder layers')
       ;[d.layers[i], d.layers[j]] = [d.layers[j], d.layers[i]]
       return changed()
@@ -442,8 +473,17 @@ export default function Editor() {
     if (d.layers[from].scene || (order[0]?.scene && at === 0)) return setStatus(SCENE_FIXED)
     if (at === from) return
     pushUndo('Reorder layers')
-    order.splice(at, 0, d.layers[from])
+    const l = d.layers[from], was = l.parent
+    const below = order[at - 1], over = order[at]
+    order.splice(at, 0, l)
     d.layers = order
+    if (!isAnchor(l) && !l.scene) {
+      const into = below && isAnchor(below) ? below.id
+        : below?.parent && (over?.parent === below.parent || was === below.parent) ? below.parent : undefined
+      const host = into ? d.layers.find((x) => x.id === into) : null
+      if (host) { l.parent = host.id; l.depth = host.depth } else delete l.parent
+      if (l.parent !== was) setStatus(host ? `"${l.name}" is inside ${host.name} now: it goes where ${host.name} goes` : `"${l.name}" is a free layer now, at its own depth`)
+    }
     groupKids(d)
     changed()
   }
@@ -1108,31 +1148,53 @@ export default function Editor() {
     }
     return { pose: poseOf(sm), ground: sm.ground ?? 0 }
   }
+  /** Where a stand-in can stand and be seen: stepped toward the camera until it is in front of the wall (or thing)
+   *  behind its feet, which would otherwise cover it whole. */
+  const inFront = (d: FrameDoc, pose: ReturnType<typeof poseOf>, sm: SmartChar | SmartProp): V3 => {
+    let pos = sm.pos
+    for (let n = 0; n < 8; n++) {
+      const at = { ...sm, pos } as SmartChar | SmartProp
+      const depth = charDepth(at, pose, d), f = feetAt(at, pose, d)
+      const z = sceneDepthAt(d, { x: f.x, y: f.y - 4 })
+      if (z === null || z >= depth) return pos
+      const k = Math.max(0.2, (z * 0.85) / depth), cx = pose.position.x, cz = pose.position.z
+      pos = [cx + (pos[0] - cx) * k, pos[1], cz + (pos[2] - cz) * k]
+    }
+    return pos
+  }
+  /** Where a stand-in goes when it is not dropped at a point: on the floor about where people stand, its feet kept in
+   *  the frame (a camera up high or tilted down sees the floor nearby only below the frame). */
+  const placeAhead = (d: FrameDoc, c: { pose: ReturnType<typeof poseOf>; ground: number }): V3 => {
+    const ahead = floorAhead(c.pose, c.ground, defaultDepth(sceneOf(d)!))
+    const f = feetAt({ pos: ahead }, c.pose, d)
+    if (f.z > 0 && f.y < d.height * 0.88 && f.x > 0 && f.x < d.width) return ahead
+    return floorAt(c.pose, d, d.width / 2, d.height * 0.82, c.ground) ?? ahead
+  }
   const kidsOf = (d: FrameDoc, c: Layer) => d.layers.filter((k) => k.parent === c.id)
-  /** The character a layer is (or is drawn inside). */
-  const charOf = (d: FrameDoc, l: Layer) => (isChar(l) ? l : l.parent ? d.layers.find((x) => x.id === l.parent && isChar(x)) ?? null : null)
+  /** The character or prop a layer is (or is drawn inside). */
+  const anchorOf = (d: FrameDoc, l: Layer) => (isAnchor(l) ? l : l.parent ? d.layers.find((x) => x.id === l.parent && isAnchor(x)) ?? null : null)
   /** Each character's layers right above it, in their order; a layer whose character is gone is on its own again. */
   const groupKids = (d: FrameDoc) => {
-    const chars = new Set(d.layers.filter(isChar).map((l) => l.id))
+    const chars = new Set(d.layers.filter(isAnchor).map((l) => l.id))
     for (const l of d.layers) if (l.parent && !chars.has(l.parent)) delete l.parent
     const out: Layer[] = []
     for (const l of d.layers) {
       if (l.parent) continue
       out.push(l)
-      if (isChar(l)) out.push(...kidsOf(d, l))
+      if (isAnchor(l)) out.push(...kidsOf(d, l))
     }
     d.layers = out
   }
-  /** A character drawn again from where it stands, as the frame's camera sees it; its layers keep its distance. */
+  /** A character (a prop) drawn again from where it stands, as the frame's camera sees it; its layers keep its distance. */
   const redrawChar = (d: FrameDoc, l: Layer) => {
     const sm = sceneOf(d)?.smart
-    if (l.smart?.kind !== 'char' || sm?.kind !== '3d') return false
-    const r = renderChar(l.smart, poseOf(sm), d)
+    if ((l.smart?.kind !== 'char' && l.smart?.kind !== 'prop') || sm?.kind !== '3d') return false
+    const r = renderAnchor(l.smart, poseOf(sm), d)
     Object.assign(l, { canvas: r.canvas, depth: r.depth, matrix: [...IDENTITY], dirty: true, bounds: null })
     for (const k of kidsOf(d, l)) k.depth = r.depth
     return true
   }
-  const redrawChars = (d: FrameDoc) => { for (const l of d.layers) if (isChar(l)) redrawChar(d, l) }
+  const redrawChars = (d: FrameDoc) => { for (const l of d.layers) if (isAnchor(l)) redrawChar(d, l) }
   /** A new (empty) drawing layer inside character `c`, above its other layers; it becomes the active layer. */
   const newDrawing = (d: FrameDoc, c: Layer, name = `${c.name} lines`) => {
     const t: Layer = { ...newLayer(name, d.width, d.height), parent: c.id, depth: c.depth, note: 'lines' }
@@ -1168,9 +1230,10 @@ export default function Editor() {
       }
       const c = await sceneCam(d)
       if (!c || docRef.current !== d) return
-      const pos = (at && floorAt(c.pose, d, at.x, at.y, c.ground)) || floorAhead(c.pose, c.ground, DEFAULT_DEPTH)
+      const pos = (at && floorAt(c.pose, d, at.x, at.y, c.ground)) || placeAhead(d, c)
       const smart: SmartChar = { kind: 'char', asset: a.id, spec: a.character, stance: 'stand', pos }
-      const r = renderChar(smart, c.pose, d)
+      smart.pos = inFront(d, c.pose, smart)
+      const r = renderAnchor(smart, c.pose, d)
       pushUndo('Add character')
       const l: Layer = { id: uid(), name: a.name, visible: true, opacity: 1, matrix: [...IDENTITY], canvas: r.canvas, dirty: true, note: 'character', smart, depth: r.depth }
       d.layers.push(l)
@@ -1181,28 +1244,66 @@ export default function Editor() {
       setStatus(`${a.name} stands ${fmtDist(r.depth)} from the camera. Drag it to move it on the floor; draw on it to sketch them`)
     } catch (e) { setStatus(`Could not add ${a.name}: ${(e as Error).message}`) }
   }
-  /** A character dragged in the frame: it walks to the floor under its feet' new place (its size follows), and the
-   *  layers inside it go along (moved and scaled as it is). */
+  /** A prop: a see-through box on the floor (straight ahead), to draw a thing on where it stands in the set. */
+  const addProp = async () => {
+    const d = docRef.current
+    if (!d || d.kind !== 'frames') return setStatus('Open a frame to add a prop to it')
+    try {
+      if (sceneOf(d)?.smart?.kind !== '3d') {
+        setStatus('Laying a floor for the prop…')
+        const s = await defaultShot(await ensureGrid(), d.width, d.height)
+        if (docRef.current !== d) return
+        putScene(d, s, 'Grid floor')
+      }
+      const c = await sceneCam(d)
+      if (!c || docRef.current !== d) return
+      const e = units() === 'ft' ? 0.9144 : 1 // (3 feet, or a metre, each way)
+      const smart: SmartProp = { kind: 'prop', asset: '', size: [e, e, e], pos: floorAt(c.pose, d, d.width * 0.68, d.height * 0.8, c.ground) ?? placeAhead(d, c) } // (right of centre: off the characters)
+      smart.pos = inFront(d, c.pose, smart)
+      const r = renderAnchor(smart, c.pose, d)
+      pushUndo('Add prop')
+      const n = d.layers.filter((x) => x.smart?.kind === 'prop').length + 1
+      const l: Layer = { id: uid(), name: `Prop ${n}`, visible: true, opacity: 1, matrix: [...IDENTITY], canvas: r.canvas, dirty: true, note: 'prop', smart, depth: r.depth }
+      d.layers.push(l)
+      d.activeId = l.id
+      setStage(null)
+      setTool('move')
+      changed(l)
+      setStatus(`${l.name} is ${fmtDist(r.depth)} from the camera. Drag it to move it on the floor; set its size under Layers; draw on it`)
+    } catch (e) { setStatus(`Could not add a prop: ${(e as Error).message}`) }
+  }
+  const setPropSize = (l: Layer, i: number, m: number) => {
+    const d = docRef.current
+    if (!d || l.smart?.kind !== 'prop' || l.smart.size[i] === m) return
+    pushUndo('Prop size')
+    const size = [...l.smart.size] as V3
+    size[i] = Math.max(0.05, Math.min(100, m))
+    l.smart = { ...l.smart, size }
+    redrawChar(d, l)
+    changed(l)
+  }
+  /** A character (a prop) dragged in the frame: it walks to the floor under its feet' new place (its size follows),
+   *  and the layers inside it go along (moved and scaled as it is). */
   const moveChar = (l: Layer) => {
     const d = docRef.current
     const sm = d && sceneOf(d)?.smart
-    if (!d || l.smart?.kind !== 'char' || sm?.kind !== '3d') return changed(l, false)
+    if (!d || (l.smart?.kind !== 'char' && l.smart?.kind !== 'prop') || sm?.kind !== '3d') return changed(l, false)
     const pose = poseOf(sm)
     const F0 = feetAt(l.smart, pose, d), F1 = apply(l.matrix, F0)
     const pos = floorAt(pose, d, F1.x, F1.y, sm.ground ?? 0)
     if (!pos) {
       l.matrix = [...IDENTITY]
       changed(l, false)
-      return setStatus('No floor there (it is above the horizon): the character stays where it was')
+      return setStatus(`No floor there (it is above the horizon): ${l.name} stays where it was`)
     }
     const z0 = l.depth ?? 1
-    l.smart = { ...l.smart, pos }
+    l.smart = { ...l.smart, pos: inFront(d, pose, { ...l.smart, pos }) }
     redrawChar(d, l)
     const F2 = feetAt(l.smart, pose, d), k = z0 / (l.depth ?? z0)
     const T = mul(translate(F2.x, F2.y), mul([k, 0, 0, k, 0, 0], translate(-F0.x, -F0.y)))
     for (const c of kidsOf(d, l)) { c.matrix = mul(T, c.matrix); c.bounds = null }
     changed(l)
-    setStatus(`${l.name} now stands ${fmtDist(l.depth ?? 0)} from the camera`)
+    setStatus(`${l.name} is now ${fmtDist(l.depth ?? 0)} from the camera`)
   }
   const setStance = (l: Layer, stance: Stance) => {
     const d = docRef.current
@@ -1243,7 +1344,7 @@ export default function Editor() {
       setStatus(`Opening "${a.name}"…`)
       try {
         const was = sceneOf(d)?.smart
-        const feet = new Map(d.layers.filter(isChar).map((l) => [l.id, was?.kind === '3d' && l.smart?.kind === 'char' ? feetAt(l.smart, poseOf(was), d) : null]))
+        const feet = new Map(d.layers.filter(isAnchor).map((l) => [l.id, was?.kind === '3d' && (l.smart?.kind === 'char' || l.smart?.kind === 'prop') ? feetAt(l.smart, poseOf(was), d) : null]))
         const s = await defaultShot(a, d.width, d.height)
         if (docRef.current !== d) return
         const pose = poseOf(s.smart), ground = s.smart.ground ?? 0
@@ -1252,6 +1353,7 @@ export default function Editor() {
           const f = feet.get(l.id)
           const pos = f && floorAt(pose, d, f.x, f.y, ground)
           if (pos && l.smart?.kind === 'char') l.smart = { ...l.smart, pos }
+          else if (pos && l.smart?.kind === 'prop') l.smart = { ...l.smart, pos }
         }
         putScene(d, s, null)
         setStatus(`"${a.name}" is now the smart scene of "${short(d.name, 24)}". Click it in Layers to move the camera; Ctrl+Z undoes it`)
@@ -1314,7 +1416,7 @@ export default function Editor() {
   /** A click on a smart layer opens its asset again, as the layer was made: a placed picture in the asset window, the
    *  smart scene in the scene editor (live). */
   const openSmart = (l: Layer) => {
-    if (isChar(l)) { closeWin(); setStage(null); setTool('move'); return } // (moved right in the frame)
+    if (isAnchor(l)) { closeWin(); setStage(null); setTool('move'); return } // (moved right in the frame)
     const a = assetsRef.current.find((x) => x.id === l.smart!.asset)
     if (!a) return setStatus(`The asset "${short(l.name, 24)}" was made from is gone`)
     if (l.scene) { closeWin(); setPicking(false); return setStage({ kind: 'frame', docId: docRef.current!.id }) }
@@ -1390,14 +1492,14 @@ export default function Editor() {
       const was = from && sceneOf(from)?.smart, now = s.smart
       const frame = from && { width: from.width, height: from.height }
       const carry = from && frame && was?.kind === '3d' && now.kind === '3d' && was.asset === now.asset
-        ? from.layers.filter((l) => !l.scene).map((l) => ({ l, b: isChar(l) ? null : bake(l, poseOf(was), poseOf(now), frame, l.depth ?? DEFAULT_DEPTH) })) : []
+        ? from.layers.filter((l) => !l.scene).map((l) => ({ l, b: isAnchor(l) ? null : bake(l, poseOf(was), poseOf(now), frame, l.depth ?? DEFAULT_DEPTH) })) : []
       const d = await newFrameDoc(assetsRef.current.find((a) => a.id === s.smart.asset)?.name || 'Scene')
       if (!d) return
       putScene(d, s, 'Smart scene')
       let n = 0
       const ids = new Map<string, string>()
       for (const { l, b } of carry) {
-        if (isChar(l)) {
+        if (isAnchor(l)) {
           const nl: Layer = { ...l, id: uid(), matrix: [...IDENTITY], canvas: cloneCanvas(l.canvas), dirty: true, bounds: null }
           ids.set(l.id, nl.id)
           d.layers.push(nl)
@@ -1427,7 +1529,7 @@ export default function Editor() {
     const frame = { width: d.width, height: d.height }
     let lost = 0
     for (const l of d.layers) {
-      if (l.scene || isChar(l)) continue // (characters: drawn again from where they stand, by putScene)
+      if (l.scene || isAnchor(l)) continue // (characters: drawn again from where they stand, by putScene)
       const b = bake(l, poseOf(was), poseOf(now), frame, l.depth ?? DEFAULT_DEPTH)
       if (b) Object.assign(l, { canvas: b.canvas, matrix: b.matrix, depth: Math.round(b.depth * 100) / 100 })
       else { Object.assign(l, { canvas: newCanvas(d.width, d.height), matrix: [...IDENTITY] }); lost++ }
@@ -1488,7 +1590,19 @@ export default function Editor() {
     const info = await api.setUnits(p.slug, u)
     setUnits(info.units)
     setProject((x) => x && { ...x, units: info.units })
-    setStatus(`Distances now show in ${info.units === 'ft' ? 'feet' : 'metres'}`)
+    setStatus(`Distances now show in ${info.units === 'ft' ? 'feet and inches' : 'metres'}`)
+  }
+  /** Project settings saved: only what changed. */
+  const saveProject = async (c: ProjectChanges, progress: (done: number) => void) => {
+    const p = projectRef.current
+    if (!p) return
+    if (c.title) {
+      const info = await api.renameProject(p.slug, c.title)
+      setProject((x) => x && { ...x, title: info.title })
+    }
+    if (c.units) await setUnitsPref(c.units)
+    if (c.pegs) { setPegs(c.pegs); setPegMode(c.pegs); bump() }
+    if (c.shape) await applyShape(c.shape, progress)
   }
   /** The 3D window's edits as a new 3D asset (the original stays as it was). */
   const saveModel = async (name: string, glb: ArrayBuffer) => {
@@ -1513,16 +1627,9 @@ export default function Editor() {
     if (!p) return
     const r = (e.currentTarget as HTMLElement).getBoundingClientRect()
     setMenu({ x: r.left, y: r.bottom + 4, title: p.file, items: [
-      { label: 'Rename project…', run: async () => {
-        const n = window.prompt('Project name', p.title)
-        if (!n?.trim()) return
-        const info = await api.renameProject(p.slug, n.trim())
-        setProject((x) => x && { ...x, title: info.title })
-      } },
+      { label: 'Project settings…', icon: <Settings size={14} />, run: () => setProjDlg(true) },
       { label: 'Show project folder', icon: <FolderOpen size={14} />, run: () => api.reveal(p.slug) },
       { label: 'Export timeline…', icon: <Film size={14} />, run: () => setExporting(true) },
-      { label: `Frame shape (${ratioText(p.frameWidth, p.frameHeight)})…`, icon: <RectangleHorizontal size={14} />, run: () => setShaping(true) },
-      { label: p.units === 'ft' ? 'Units: feet (switch to metres)' : 'Units: metres (switch to feet)', run: () => setUnitsPref(p.units === 'ft' ? 'm' : 'ft') },
       { label: 'About Storyboard Assistant', icon: <Info size={14} />, run: () => setAbout(true) },
       { label: 'Close project', icon: <LogOut size={14} />, run: closeProject },
     ] })
@@ -1749,7 +1856,7 @@ export default function Editor() {
             onBeforeChange={pushUndo}
             onChanged={(id, kind) => {
               const l = docRef.current?.layers.find((x) => x.id === id)
-              if (l && isChar(l) && kind === 'matrix') return moveChar(l)
+              if (l && isAnchor(l) && kind === 'matrix') return moveChar(l)
               changed(l, kind === 'pixels')
             }}
             onDrawOn={drawOn}
@@ -1787,7 +1894,8 @@ export default function Editor() {
         <section className="ed-panel ed-layers">
           <div className="ed-panel-head">
             <span>Layers</span>
-            <button className="ed-icon" onClick={addLayer} disabled={!doc} title="New layer (Ctrl+Shift+N)"><Plus size={15} /></button>
+            <button className="ed-icon" onClick={addLayer} disabled={!doc} title="New layer (Ctrl+Shift+N): inside the selected character or prop, else a free layer"><Plus size={15} /></button>
+            <button className="ed-icon" onClick={addProp} disabled={doc?.kind !== 'frames'} title="Add a prop: a box standing on the floor, to draw a thing on where it is in the set"><Box size={14} /></button>
             <button className="ed-icon" onClick={duplicateLayer} disabled={!active} title="Duplicate layer (Ctrl+J)"><Copy size={14} /></button>
             <button className="ed-icon" onClick={() => moveLayer(1)} disabled={!active} title="Move up"><ChevronUp size={15} /></button>
             <button className="ed-icon" onClick={() => moveLayer(-1)} disabled={!active} title="Move down"><ChevronDown size={15} /></button>
@@ -1795,7 +1903,7 @@ export default function Editor() {
           </div>
           <ul className="ed-layer-list">
             {layersTopFirst.map((l) => (
-              <LayerRow key={l.id} layer={l} active={l.id === doc?.activeId} version={version} pegsOff={isChar(l) && pegMode !== 'frame'}
+              <LayerRow key={l.id} layer={l} active={l.id === doc?.activeId} version={version} pegsOff={isAnchor(l) && pegMode !== 'frame'}
                 dropMark={layerDrop?.id === l.id ? (layerDrop.above ? 'above' : 'below') : null}
                 onSelect={() => { setActive(l.id); setPicking(false); if (l.smart) openSmart(l); if (!l.scene) setStage(null) }} onToggle={() => toggleVisible(l)}
                 live={l.scene && sceneStage?.live?.doc === doc}
@@ -1818,8 +1926,18 @@ export default function Editor() {
             )}
           </ul>
           {active && !active.scene && (() => {
-            const ch = doc ? charOf(doc, active) : null
+            const ch = doc ? anchorOf(doc, active) : null
             const sm = ch?.smart?.kind === 'char' ? ch.smart : null
+            const pr = ch?.smart?.kind === 'prop' ? ch.smart : null
+            const anchors = doc?.layers.filter(isAnchor) ?? []
+            const inside = !isAnchor(active) && anchors.length > 0 && (
+              <label className="ch-inside" title="A layer inside a character or prop goes where it goes (and keeps its distance); a free layer has its own depth">
+                <span>Inside</span>
+                <select value={active.parent ?? ''} onChange={(e) => setParent(active, e.target.value || null)}>
+                  <option value="">None (free layer)</option>
+                  {anchors.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
+                </select>
+              </label>)
             return (
               <div className="ed-opacity">
                 <Slider label="Opacity" value={Math.round(active.opacity * 100)} min={0} max={100} unit="%"
@@ -1839,14 +1957,30 @@ export default function Editor() {
                         <PaintBucket size={14} /> Fill tone</button>
                     </div>
                   </div>
+                ) : ch && pr ? (
+                  <div className="ch-panel">
+                    <p className="ed-hint">{active === ch
+                      ? <>{ch.name}, {fmtDist(ch.depth ?? 0)} from the camera. Drag it in the frame to move it on the floor; draw on it.</>
+                      : <>Inside {ch.name}, {fmtDist(ch.depth ?? 0)} from the camera: it goes where {ch.name} goes.</>}</p>
+                    <div className="ch-size">
+                      {(['Width', 'Depth', 'Height'] as const).map((label, i) => (
+                        <DistInput key={`${ch.id}${i}`} label={label} value={pr.size[i]} onChange={(m) => setPropSize(ch, i, m)} />
+                      ))}
+                    </div>
+                    <div className="ch-actions">
+                      <button className="ed-btn" onClick={() => { if (!doc) return; pushUndo('New layer'); newDrawing(doc, ch, `${ch.name} layer ${kidsOf(doc, ch).length + 1}`) }}
+                        title="A new drawing layer inside this prop"><Plus size={14} /> Layer</button>
+                    </div>
+                  </div>
                 ) : hasScene && <DepthBox key={active.id} value={active.depth} picking={picking} onPick={() => setPicking((x) => !x)}
                   onStart={() => pushUndo('Layer depth')} onChange={(m) => setDepth(active, m)} />}
+                {inside}
               </div>
             )
           })()}
-          {doc?.layers.some(isChar) && (
+          {doc?.layers.some(isAnchor) && (
             <div className="ch-pegs">
-              <span title="The characters' stand-ins in every frame: each frame's own (its eye in Layers), all shown, or all hidden (in the frames, the player and exports)">Stand-ins</span>
+              <span title="The stand-ins (characters and props) in every frame: each frame's own (its eye in Layers), all shown, or all hidden (in the frames, the player and exports)">Stand-ins</span>
               <div className="ed-seg" role="group" aria-label="Stand-ins">
                 {([['frame', 'Per frame'], ['on', 'All on'], ['off', 'All off']] as const).map(([m, label]) => (
                   <button key={m} className={pegMode === m ? 'on' : ''} onClick={() => { setPegs(m); setPegMode(m); bump() }}>{label}</button>
@@ -1913,8 +2047,9 @@ export default function Editor() {
           changed(l)
           setStatus(`${short(label, 40)}: applied to "${short(l.name, 24)}". Ctrl+Z undoes it`)
         }} />}
-      {shaping && <FrameShapeDialog width={project.frameWidth} height={project.frameHeight} frames={project.frames.length}
-        onApply={applyShape} onClose={() => setShaping(false)} />}
+      {projDlg && <ProjectDialog title={project.title} file={project.file} units={project.units === 'ft' ? 'ft' : 'm'} pegs={pegMode}
+        width={project.frameWidth} height={project.frameHeight} frames={project.frames.length}
+        onSave={saveProject} onReveal={() => api.reveal(project.slug)} onClose={() => setProjDlg(false)} />}
 
       {player && <Player project={project} assets={assetsRef.current} startAt={player.at} mode={player.mode}
         onMode={(m) => store.set(PREVIEW_MODE, m)} onClose={() => setPlayer(null)}
@@ -2114,7 +2249,8 @@ function LayerRow({ layer, active, live, dropMark, pegsOff, onSelect, onToggle, 
       {!layer.scene && !layer.parent && layer.depth !== undefined && <span className="ed-layer-depth" title="Its depth: the smart scene covers it where the scene is nearer">{fmtDist(layer.depth, 1)}</span>}
       {layer.smart && <span className={`ed-layer-smart k${layer.smart.kind}`} title={layer.scene
         ? 'Smart scene: click to edit it' : layer.smart.kind === 'char' ? 'Character: drag it in the frame to move it on the floor; draw on it to sketch'
-        : 'Placed picture: click to place it again'}>{layer.smart.kind === '3d' ? '3D' : layer.smart.kind === 'char' ? 'Char' : '2D'}</span>}
+        : layer.smart.kind === 'prop' ? 'Prop: drag it in the frame to move it on the floor; draw on it'
+        : 'Placed picture: click to place it again'}>{layer.smart.kind === '3d' ? '3D' : layer.smart.kind === 'char' ? 'Char' : layer.smart.kind === 'prop' ? 'Prop' : '2D'}</span>}
     </li>
   )
 }
@@ -2426,15 +2562,15 @@ function DepthBox({ value, picking, onPick, onStart, onChange }: {
   value: number | undefined; picking: boolean; onPick: () => void; onStart: () => void; onChange: (m: number | undefined) => void
 }) {
   const [text, setText] = useState<string | null>(null) // (while typing)
-  const shown = value === undefined ? '' : toUnits(value).toFixed(2)
+  const shown = value === undefined ? '' : editDist(value)
   const commit = () => {
     const t = text
     setText(null)
     if (t === null || t === shown) return
     if (!t.trim()) { if (value !== undefined) { onStart(); onChange(undefined) } return }
-    const n = parseFloat(t)
-    if (!(n > 0)) return
-    const m = Math.round(fromUnits(n) * 100) / 100
+    const n = parseDist(t)
+    if (!(n !== null && n > 0)) return
+    const m = Math.round(n * 100) / 100
     if (m !== value) { onStart(); onChange(m) }
   }
   const scrub = (e: React.PointerEvent<HTMLInputElement>) => {
@@ -2459,14 +2595,31 @@ function DepthBox({ value, picking, onPick, onStart, onChange }: {
   return (
     <div className="ed-depth" title="How far the layer stands from the camera: the smart scene covers it wherever the scene is nearer. Type a distance, or drag across the box (left: nearer, right: farther). Empty: in front of everything">
       <span>Depth</span>
-      <input type="text" inputMode="decimal" value={text ?? shown} placeholder="front" onPointerDown={scrub}
+      <input type="text" value={text ?? shown} placeholder="front" onPointerDown={scrub}
         onFocus={() => setText(shown)} onChange={(e) => setText(e.target.value)} onBlur={commit}
         onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur(); else if (e.key === 'Escape') { setText(shown); e.currentTarget.blur() } }} />
-      <em>{unitLabel()}</em>
+      {units() === 'm' && <em>{unitLabel()}</em>}
       <button className={`ed-icon ${picking ? 'on' : ''}`} onClick={onPick}
         title={picking ? 'Click in the frame on something of the scene (Esc: cancel)' : 'Take the depth from the scene: click a wall, a pillar, furniture… in the frame; the layer goes just in front of it'}>
         <Crosshair size={14} /></button>
     </div>
+  )
+}
+
+/** A distance typed in the project's units (5' 7", or 1.70 m). */
+function DistInput({ label, value, onChange }: { label: string; value: number; onChange: (m: number) => void }) {
+  const [text, setText] = useState<string | null>(null)
+  const commit = () => {
+    const m = text === null ? null : parseDist(text)
+    setText(null)
+    if (m !== null && m > 0) onChange(Math.round(m * 1000) / 1000)
+  }
+  return (
+    <label className="ch-dist"><span>{label}</span>
+      <input type="text" value={text ?? editDist(value)} onFocus={(e) => { setText(editDist(value)); e.currentTarget.select() }}
+        onChange={(e) => setText(e.target.value)} onBlur={commit}
+        onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur(); else if (e.key === 'Escape') { setText(null); e.currentTarget.blur() } }} />
+    </label>
   )
 }
 
