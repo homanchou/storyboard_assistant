@@ -935,3 +935,6 @@ input.ed-dur { width: 52px; background: var(--ed-panel-2); border-color: var(--e
 .pj-block em { font-style: normal; margin-left: 6px; opacity: 0.8; }
 .pj-file code { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; direction: rtl; text-align: left; }
 .pj-row > input { color: inherit; background: var(--ed-input, rgba(255,255,255,0.06)); }
+.pj-unit { font-style: normal; font-size: 12px; opacity: 0.75; }
+.pj-chips { display: flex; gap: 4px; margin-left: auto; }
+.pj-chips .ed-btn { padding: 2px 8px; }

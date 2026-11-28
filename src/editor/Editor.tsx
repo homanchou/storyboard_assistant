@@ -8,13 +8,14 @@
  */
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Box, Brush as BrushIcon, ChevronDown as Caret, Copy, Eraser, Eye, EyeOff, FilePlus2, Film, FolderOpen, ImagePlus, Lasso, LogOut, MousePointer2,
-  Info, Plus, RectangleHorizontal, Settings, Redo2, RotateCcw, SunMedium, Trash2, Undo2, Wand2, Sparkles, X, ArrowLeftRight, ChevronUp, ChevronDown, Loader2,
+  Info, Plus, RectangleHorizontal, Settings, Ruler, Redo2, RotateCcw, SunMedium, Trash2, Undo2, Wand2, Sparkles, X, ArrowLeftRight, ChevronUp, ChevronDown, Loader2,
   Image as ImageIcon, Crosshair, Play, UserPlus, PaintBucket } from 'lucide-react'
 import AdjustPanel, { ADJUSTMENTS, type AdjKind, type Preview, type Target } from './Adjust'
 import { api, readFileAsDataUrl, type Asset, type DocKind, type FrameInfo, type FrameJson, type FrameText, type LayerJson, type Project, type Smart3D, type SmartMeta, type CharSpec, type SmartChar, type SmartProp, type Stance, type V3 } from './api'
 import ShotNotes from './ShotNotes'
 import { refit, type Shape } from './FrameShape'
 import ProjectDialog, { type ProjectChanges } from './ProjectDialog'
+import ModelScaleDialog from './ModelScaleDialog'
 import AssetWindow, { type WindowOpen } from './AssetWindow'
 import { bake, poseOf } from './cards'
 import SceneEditor, { defaultShot, groundOf, renderShot, type Shot } from './SceneEditor'
@@ -90,6 +91,7 @@ export default function Editor() {
   const [about, setAbout] = useState(false)
   const [filtering, setFiltering] = useState(false) // Image > Filters…
   const [projDlg, setProjDlg] = useState(false) // Project > Project settings…
+  const [scaleDlg, setScaleDlg] = useState<{ asset: Asset; docs: FrameDoc[] } | null>(null) // a 3D asset's scale
   // the asset window (over the storyboard, which stays usable): a project asset to place in the open frame
   const [win, setWin] = useState<WindowOpen | null>(null)
   // the smart scene editor in place of the drawing tools and the frame: a frame's scene (live) or a 3D asset on its own
@@ -1096,9 +1098,54 @@ export default function Editor() {
       ...(a.model ? [] : [{ label: open?.kind === 'frames' ? `Add to “${short(open.name, 18)}” as it is` : 'Add to a frame as it is (open a frame first)',
         icon: <Plus size={14} />, run: () => addAssetLayer(a.id), disabled: open?.kind !== 'frames' },
       { label: 'New frame from this asset', icon: <FilePlus2 size={14} />, run: () => frameFromAsset(a.id) }]),
+      ...(a.model && a.role !== 'grid' ? [{ label: `Scale…${a.scale && a.scale !== 1 ? ` (${+(a.scale * 100).toPrecision(4)}%)` : ''}`, icon: <Ruler size={14} />,
+        run: () => openScale(a).catch((e) => setStatus(`Could not open the scale: ${(e as Error).message}`)) }] : []),
       { label: 'Rename…', run: async () => { const n = window.prompt('Asset name', a.name); if (n?.trim()) setAssets(await api.renameAsset(p.slug, a.id, n.trim())) } },
       { label: 'Delete asset…', icon: <Trash2 size={14} />, danger: true, run: () => setDelAsk(a) },
     ] })
+  }
+  /** The frames whose smart scene is this 3D asset. */
+  const framesUsing = async (a: Asset) => {
+    const p = projectRef.current
+    if (!p) return []
+    await flushSave()
+    const docs = await Promise.all((projectRef.current?.frames ?? []).map((f) => loadDoc(p.slug, f.id).catch(() => null)))
+    return docs.filter((d): d is FrameDoc => { const sm = d && sceneOf(d)?.smart; return sm?.kind === '3d' && sm.asset === a.id })
+  }
+  const openScale = async (a: Asset) => setScaleDlg({ asset: a, docs: await framesUsing(a) })
+  /** A frame's scene made `f` times bigger: its camera goes along (so its picture is the same), its stand-ins and
+   *  drawings keep their place (so they come out smaller next to the set when it grows). */
+  const rescaleFrame = (d: FrameDoc, f: number) => {
+    const sc = sceneOf(d)
+    if (sc?.smart?.kind !== '3d') return
+    const sm = sc.smart, x = (v: V3) => v.map((n) => n * f) as V3
+    sc.smart = { ...sm, rig: { ...sm.rig, dist: sm.rig.dist * f, target: x(sm.rig.target) },
+      moves: { ...sm.moves, dolly: sm.moves.dolly * f, truck: sm.moves.truck * f, pedestal: sm.moves.pedestal * f },
+      cam: { ...sm.cam, pos: x(sm.cam.pos) }, ...(sm.ground !== undefined ? { ground: sm.ground * f } : {}) }
+    if (sc.zbuf) sc.zbuf = sc.zbuf.map((z) => z * f)
+    sc.dirty = true
+    for (const l of d.layers) {
+      if (l.scene || l.depth === undefined) continue
+      if (l.smart?.kind === 'char' || l.smart?.kind === 'prop') l.smart = { ...l.smart, pos: x(l.smart.pos) }
+      l.depth = Math.round(l.depth * f * 100) / 100
+    }
+    redrawChars(d)
+  }
+  const saveScale = async (a: Asset, k: number, docs: FrameDoc[]) => {
+    const p = projectRef.current
+    if (!p) return
+    const f = k / (a.scale ?? 1)
+    setAssets(await api.setModelScale(p.slug, a.id, k))
+    if (sceneStage?.asset.id === a.id) setStage(null) // (the 3D view opens again at the new size)
+    for (const d of docs) {
+      rescaleFrame(d, f)
+      histories.current.delete(d.id)
+      if (docRef.current === d) changed()
+      else await saveOther(d, true)
+    }
+    const pr = projectRef.current
+    if (pr && docs.length) setProject(await api.project(pr.slug))
+    setStatus(`"${a.name}" is now ${+(k * 100).toPrecision(4)}% of its file's size${docs.length ? `, in ${docs.length} frame${docs.length > 1 ? 's' : ''}` : ''}`)
   }
   const deleteAsset = async (a: Asset) => {
     const p = projectRef.current
@@ -2047,6 +2094,8 @@ export default function Editor() {
           changed(l)
           setStatus(`${short(label, 40)}: applied to "${short(l.name, 24)}". Ctrl+Z undoes it`)
         }} />}
+      {scaleDlg && <ModelScaleDialog asset={scaleDlg.asset} frames={scaleDlg.docs.length}
+        onSave={(k) => saveScale(scaleDlg.asset, k, scaleDlg.docs)} onClose={() => setScaleDlg(null)} />}
       {projDlg && <ProjectDialog title={project.title} file={project.file} units={project.units === 'ft' ? 'ft' : 'm'} pegs={pegMode}
         width={project.frameWidth} height={project.frameHeight} frames={project.frames.length}
         onSave={saveProject} onReveal={() => api.reveal(project.slug)} onClose={() => setProjDlg(false)} />}

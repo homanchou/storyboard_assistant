@@ -48,6 +48,7 @@ export type FrameInfo = { id: string; name: string; width: number; height: numbe
   model?: string // a 3D asset: its GLB's address (else the asset is a 2D picture)
   character?: CharSpec // a character asset: its stand-in
   role?: 'grid' // the project's default floor (every new frame's smart scene)
+  scale?: number // a 3D asset: its file scaled by this (1 when absent)
 }
 export type Project = ProjectInfo & {
   frames: FrameInfo[]; assets: FrameInfo[]; timeline: string[]
@@ -127,6 +128,7 @@ export const api = {
     const r = await call<{ id: string; assets: FrameInfo[] }>('POST', '/api/ed/assets/character', { slug, name, spec, image })
     return { id: r.id, assets: asAssets(r.assets) }
   },
+  setModelScale: (slug: string, id: string, scale: number) => call<{ assets: FrameInfo[] }>('PUT', '/api/ed/assets/scale', { slug, id, scale }).then((r) => asAssets(r.assets)),
   setCharacter: async (slug: string, id: string, name: string, spec: CharSpec, image: string) =>
     asAssets(await call<FrameInfo[]>('PUT', '/api/ed/assets/character', { slug, id, name, spec, image })),
   /** A .blend file (base64) converted to GLB (base64) by the Blender installed on this computer. */

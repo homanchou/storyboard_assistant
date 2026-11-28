@@ -85,6 +85,7 @@ const isDir = (p) => { try { return fs.statSync(p).isDirectory() } catch { retur
 
 const MODEL_FILE = 'model.glb'
 const CHAR_FILE = 'character.json' // a character asset: its height, colour and stand-in shape (character.ts)
+const SCALE_FILE = 'scale.txt' // a 3D asset's size: the factor its file is scaled by (made for giants: 0.5)
 const ROLE_FILE = 'role.txt' // an asset with a job: grid (the project's default floor, every new frame's scene)
 function readJson(file) { try { return JSON.parse(fs.readFileSync(file, 'utf8')) } catch { return null } }
 function parseText(raw) { try { return cleanText(JSON.parse(raw || '{}')) } catch { return {} } }
@@ -358,6 +359,7 @@ export class EditorStore {
       ...(kind === 'assets' && fs.existsSync(p.path(kind, f.id, MODEL_FILE))
         ? { model: this.fileUrl(p.id, `${kind}/${f.id}/${MODEL_FILE}`, f.updated) } : {}),
       ...(kind === 'assets' && fs.existsSync(p.path(kind, f.id, CHAR_FILE)) ? { character: readJson(p.path(kind, f.id, CHAR_FILE)) } : {}),
+      ...(kind === 'assets' && fs.existsSync(p.path(kind, f.id, SCALE_FILE)) ? { scale: Number(fs.readFileSync(p.path(kind, f.id, SCALE_FILE), 'utf8')) || 1 } : {}),
       ...(kind === 'assets' && fs.existsSync(p.path(kind, f.id, ROLE_FILE)) ? { role: fs.readFileSync(p.path(kind, f.id, ROLE_FILE), 'utf8').trim() } : {}),
       thumb: fs.existsSync(p.path(kind, f.id, 'thumb.jpg'))
         ? this.fileUrl(p.id, `${kind}/${f.id}/thumb.jpg`, f.updated)
@@ -555,6 +557,18 @@ export class EditorStore {
     const f = this.addFrame(id, { name: name || 'Character', image, kind: 'assets' })
     fs.writeFileSync(this.p(id).path('assets', f.id, CHAR_FILE), JSON.stringify(cleanChar(spec)))
     return { id: f.id, assets: this.assets(id) }
+  }
+  /** A 3D asset's scale (1: as its file is). */
+  setModelScale(id, { id: fid, scale }) {
+    const p = this.p(id)
+    const f = p.doc('assets', fid)
+    if (!f || !fs.existsSync(p.path('assets', f.id, MODEL_FILE))) throw new Error('No such 3D asset')
+    const k = Number(scale)
+    if (!(k > 0)) throw new Error('The scale must be more than 0')
+    const file = p.path('assets', f.id, SCALE_FILE)
+    if (Math.abs(k - 1) < 1e-6) fs.rmSync(file, { force: true })
+    else fs.writeFileSync(file, String(Math.min(1000, Math.max(0.001, k))))
+    return { assets: this.assets(id) }
   }
   /** A character changed: its name, stand-in and tile picture. */
   setCharacter(id, { id: fid, name, spec, image }) {

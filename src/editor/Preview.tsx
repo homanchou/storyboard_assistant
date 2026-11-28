@@ -84,7 +84,7 @@ export default function Preview({ project, assets, getDoc, startAt, mode: mode0,
           const x = new View3D(canvas)
           x.fill = true
           x.aspect = frame.width / frame.height
-          await x.load((await glbOf(a)).slice(0))
+          await x.load((await glbOf(a)).slice(0), a.scale)
           if (stop) { x.dispose(); return }
           const list: LiveLayer[] = []
           for (const s of out) if (s.smart?.asset === a.id) { s.first = list.length; list.push(...s.cards) }

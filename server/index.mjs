@@ -151,6 +151,10 @@ async function editorRoute(request, response, url) {
     const b = await body(request)
     return json(response, 200, editor.addCharacter(b.slug, b))
   }
+  if (route === 'PUT /api/ed/assets/scale') {
+    const b = await body(request)
+    return json(response, 200, editor.setModelScale(b.slug, b))
+  }
   if (route === 'PUT /api/ed/assets/character') {
     const b = await body(request)
     return json(response, 200, editor.setCharacter(b.slug, b))

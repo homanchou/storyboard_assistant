@@ -368,8 +368,8 @@ export class View3D {
     this.renderer.dispose()
   }
 
-  /** The file, at its own size. The camera goes to a three-quarter view of all of it. */
-  async load(data: ArrayBuffer) {
+  /** The file, at its own size times `scale` (the asset's). The camera goes to a three-quarter view of all of it. */
+  async load(data: ArrayBuffer, scale = 1) {
     const gltf = await new GLTFLoader().parseAsync(data, '')
     // Blender writes its lights' watts as photometric units (× 683 lm/W), for viewers with a camera exposure; lit
     // as-is here they burn everything white. Back to Blender's own scale, so the file looks as it did in Blender.
@@ -378,6 +378,8 @@ export class View3D {
     if (this.root) { this.scene.remove(this.root); disposeTree(this.root) }
     const root = new THREE.Group()
     root.add(gltf.scene)
+    root.scale.setScalar(scale > 0 ? scale : 1)
+    root.updateMatrixWorld(true)
     this.root = root
     gltf.scene.traverse((o) => {
       o.userData.orig = { pos: o.position.toArray(), quat: o.quaternion.toArray(), scale: o.scale.toArray(), visible: o.visible }
@@ -1093,6 +1095,16 @@ function disposeTree(g: THREE.Object3D) {
     m.geometry.dispose()
     for (const x of mats(m)) x.dispose()
   })
+}
+
+/** A GLB's size (width, depth, height in m), at a scale. */
+export async function modelSize(data: ArrayBuffer, scale = 1): Promise<[number, number, number]> {
+  const gltf = await new GLTFLoader().parseAsync(data, '')
+  gltf.scene.updateMatrixWorld(true)
+  const b = new THREE.Box3().setFromObject(gltf.scene)
+  if (b.isEmpty()) return [0, 0, 0]
+  const v = b.getSize(new THREE.Vector3()).multiplyScalar(scale)
+  return [v.x, v.z, v.y]
 }
 
 /** A tile picture of a GLB: its three-quarter view, as the file looks, square. */

@@ -61,7 +61,7 @@ export async function renderShot(a: Asset, smart: Smart3D, w: number, h: number)
   try {
     x.aspect = w / h
     x.setSize(64, 64)
-    await x.load((await glbOf(a)).slice(0))
+    await x.load((await glbOf(a)).slice(0), a.scale)
     x.moves = { ...NO_MOVE, ...smart.moves }
     x.lens = smart.lens
     x.style = normStyle(smart.style)
@@ -81,7 +81,7 @@ export async function defaultShot(a: Asset, w: number, h: number): Promise<Shot>
   try {
     x.aspect = w / h
     x.setSize(64, 64)
-    await x.load((await glbOf(a)).slice(0))
+    await x.load((await glbOf(a)).slice(0), a.scale)
     x.moves = { ...NO_MOVE }
     x.lens = 35
     x.style = normStyle(undefined)
@@ -99,14 +99,14 @@ export async function defaultShot(a: Asset, w: number, h: number): Promise<Shot>
 const grounds = new Map<string, Promise<number>>()
 /** The floor's height of a scene made before it was kept with the scene (its asset and object edits). */
 export function groundOf(a: Asset, smart: Smart3D) {
-  const key = `${a.id}|${a.updated}|${JSON.stringify(smart.edits ?? {})}`
+  const key = `${a.id}|${a.updated}|${a.scale ?? 1}|${JSON.stringify(smart.edits ?? {})}`
   let job = grounds.get(key)
   if (!job) {
     job = (async () => {
       const x = new View3D(document.createElement('canvas'))
       try {
         x.setSize(8, 8)
-        await x.load((await glbOf(a)).slice(0))
+        await x.load((await glbOf(a)).slice(0), a.scale)
         x.applyEdits(smart.edits ?? {}, smart.lights)
         return x.floorY()
       } finally { x.dispose() }
@@ -220,7 +220,7 @@ export default function SceneEditor(props: Props) {
       try {
         const buf = await glbOf(asset)
         if (stop) return
-        await view3.load(buf.slice(0))
+        await view3.load(buf.slice(0), asset.scale)
         if (stop) return
         view3.moves = moves
         view3.lens = lens
