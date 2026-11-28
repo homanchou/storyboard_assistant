@@ -645,8 +645,9 @@ export class View3D {
     this.place(cam, w / h)
     cam.add(this.head) // (the head light follows whichever camera renders)
     cam.updateMatrixWorld()
+    // (b stays a plain target: the look pass writes display values, as on screen. An sRGB target would gamma-encode
+    // them again on write, and the captured scene layer came out much lighter than the live view)
     const a = makeTarget(w, h), f = new THREE.WebGLRenderTarget(w, h), b = new THREE.WebGLRenderTarget(w, h)
-    b.texture.colorSpace = THREE.SRGBColorSpace
     this.styled(a, f, b, cam)
     const px = new Uint8Array(w * h * 4)
     this.renderer.readRenderTargetPixels(b, 0, 0, w, h, px)
