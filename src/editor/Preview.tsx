@@ -72,7 +72,7 @@ export default function Preview({ project, assets, getDoc, startAt, mode: mode0,
           const pose = smart && poseOf(smart)
           const cards: LiveLayer[] = []
           if (pose) for (const l of d.layers) {
-            if (l.scene || !shown(l) || l.smart?.kind === 'set') continue
+            if (l.scene || !shown(l, d.layers) || l.smart?.kind === 'set') continue
             const c = plant(l, pose, d, l.depth ?? DEFAULT_DEPTH)
             if (c) cards.push({ card: c, opacity: l.opacity, front: l.depth === undefined })
           }

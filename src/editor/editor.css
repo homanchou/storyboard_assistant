@@ -1057,3 +1057,7 @@ body.ed-resizing-y, body.ed-resizing-y * { cursor: row-resize !important; user-s
 .pv-si > span { font-size: 11px; font-weight: 600; color: var(--ed-dim); text-transform: uppercase; letter-spacing: .04em; }
 .pv-si .ed-seg button { padding: 5px 2px; font-size: 11.5px; }
 .pv-si .ed-hint { display: block; margin: 0; }
+
+/* Layers: a folder's own picture (stand-in, box, 3D model) */
+.ed-layer.standin .ed-standin-icon { width: 44px; display: inline-flex; justify-content: center; color: var(--ed-dim); }
+.ed-layer.standin .ed-layer-name { font-style: italic; color: var(--ed-dim); }

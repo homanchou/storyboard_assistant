@@ -44,7 +44,7 @@ const depthsOf = (x: View3D, pieces: SetPiece[]) => {
 /** A frame's set piece, as the 3D view loads it (key: its layer). */
 export type SetPiece = { key: string; smart: SmartSet; visible: boolean }
 export const piecesOf = (d: FrameDoc): SetPiece[] =>
-  d.layers.flatMap((l) => (l.smart?.kind === 'set' ? [{ key: l.id, smart: l.smart, visible: l.visible }] : []))
+  d.layers.flatMap((l) => (l.smart?.kind === 'set' ? [{ key: l.id, smart: l.smart, visible: shown(l, d.layers) }] : []))
 /** What a live view of a frame's sets is loaded from (places are not: they are set in place). */
 export const piecesLoadKey = (ps: SetPiece[], assets: Asset[]) =>
   JSON.stringify(ps.filter((p) => p.visible).map((p) => [p.key, p.smart.asset, p.smart.edits, p.smart.lights, assets.find((a) => a.id === p.smart.asset)?.scale ?? 1]))
@@ -324,7 +324,7 @@ export default function SceneEditor(props: Props) {
     if (moved) x.refresh()
     if (sm?.kind === '3d') {
       const pose = poseOf(sm)
-      x.setActors(d.layers.flatMap((l) => (shown(l) && (l.smart?.kind === 'char' || l.smart?.kind === 'prop') ? [{ key: l.id, obj: standIn(l.smart, pose), opacity: l.opacity }] : [])))
+      x.setActors(d.layers.flatMap((l) => (shown(l, d.layers) && (l.smart?.kind === 'char' || l.smart?.kind === 'prop') ? [{ key: l.id, obj: standIn(l.smart, pose), opacity: l.opacity }] : [])))
     }
     x.selectKey(props.selected ?? null)
     tick((n) => n + 1)
@@ -341,7 +341,7 @@ export default function SceneEditor(props: Props) {
     const sm = d && sceneOf(d)?.smart, pose = sm?.kind === '3d' ? poseOf(sm) : null
     // (not the characters' and props' own pictures: those are their stand-ins, which are in the view in 3D already, and
     // a flat copy of them turned with the camera)
-    x.setLayers(!d ? [] : d.layers.filter((l) => shown(l) && !l.scene && !isAnchor(l) && l.smart?.kind !== 'set' && l.id !== props.selected).map((l) => {
+    x.setLayers(!d ? [] : d.layers.filter((l) => shown(l, d.layers) && !l.scene && !isAnchor(l) && l.smart?.kind !== 'set' && l.id !== props.selected).map((l) => {
       // a picture on a card in the world, at its depth as the frame's camera sees it: a moved camera sees it in perspective
       const st = pose ? plant(l, pose, d, l.depth ?? DEFAULT_DEPTH) : null
       if (st) return { card: st, opacity: l.opacity, front: l.depth === undefined }

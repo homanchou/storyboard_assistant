@@ -473,6 +473,7 @@ export class EditorStore {
       if (Number(l.depth) > 0 && Number.isFinite(Number(l.depth))) layer.depth = Number(l.depth)
       if (typeof l.parent === 'string' && l.parent) layer.parent = safeName(l.parent) // (drawn inside a character layer)
       if (typeof l.of === 'string' && l.of) layer.of = safeName(l.of) // (made from that layer: its tone fill)
+      if (typeof l.standIn === 'boolean') layer.standIn = l.standIn // (a smart layer's own picture shown)
       return layer
     })
     const keep = new Set(layers.flatMap((l) => [l.file, l.zfile])) // (a .src.png of the earlier standing layers goes)

@@ -7,8 +7,8 @@
  *           and comes back from Archived…)
  * Frames are saved to the project folder as they change (server/editor-store.mjs).
  */
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Layers3, Box, Brush as BrushIcon, ChevronDown as Caret, Copy, Eraser, Eye, EyeOff, FilePlus2, Film, FolderOpen, ImagePlus, Lasso, LogOut, MousePointer2,
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { PersonStanding, Layers3, Box, Brush as BrushIcon, ChevronDown as Caret, Copy, Eraser, Eye, EyeOff, FilePlus2, Film, FolderOpen, ImagePlus, Lasso, LogOut, MousePointer2,
   Info, Plus, RectangleHorizontal, Settings, Ruler, Redo2, RotateCcw, SunMedium, Trash2, Undo2, Wand2, Sparkles, X, ArrowLeftRight, ChevronUp, ChevronDown, Loader2,
   Image as ImageIcon, Crosshair, Play, UserPlus, PaintBucket, Video, Archive } from 'lucide-react'
 import AdjustPanel, { ADJUSTMENTS, type AdjKind, type Preview, type Target } from './Adjust'
@@ -35,7 +35,7 @@ import { Splitter, usePanelSize } from './Splitter'
 import About from './About'
 import { installPenDrag } from './penDrag'
 import Filters from './Filters'
-import {
+import { shown,
   cloneLayer, composite, ctx2d, IDENTITY, imageData, loadImage, newCanvas, newLayer,
   polygonPath, uid, alphaBox, cloneCanvas, sceneOf, DEFAULT_DEPTH, encodeZ, decodeZ, sceneDepthAt, toFrameCanvas, type FrameDoc, type Layer, type Pt,
   apply, isAnchor, isGroup, mul, translate,
@@ -72,8 +72,8 @@ const STANDINS_KEY = 'storyboard.standins' // (+ '.' + project: Bulk's stand-ins
 /** The stand-ins in playback, exports and Bulk's pictures: as each frame has them (its eye), all shown, or none. */
 type StandIns = 'frame' | 'show' | 'hide'
 const STANDIN_MODES: [StandIns, string, string][] = [
-  ['frame', 'Per frame', 'Each stand-in shows or hides as its eye is set in its frame'],
-  ['show', 'Always', 'Every character and prop stand-in shows, even where its eye is off'],
+  ['frame', 'Per frame', 'Each stand-in shows or hides as its Stand-in eye is set in its frame'],
+  ['show', 'Always', 'Every character and prop stand-in shows, even where its Stand-in eye is off'],
   ['hide', 'Never', 'No stand-in shows: only what is drawn on them'],
 ]
 type WorkTab = 'scout' | 'board' | 'preview'
@@ -181,8 +181,11 @@ export default function Editor() {
             const z = await decodeZ(l.zurl).catch(() => null)
             if (z && z.w === canvas.width && z.h === canvas.height) zbuf = z.zbuf
           }
-          return { id: l.id, name: l.name, visible: l.scene === true || l.visible, opacity: l.opacity, matrix: l.matrix ?? [...IDENTITY], canvas, dirty: false, // (the 3D view always shows: hide its sets instead)
-            note: l.note, smart: l.smart, depth: l.depth, parent: l.parent, of: l.of, ...(l.scene === true ? { scene: true, zbuf } : {}) } as Layer
+          const group = l.smart?.kind === 'char' || l.smart?.kind === 'prop' || l.smart?.kind === 'set'
+          const old = group && l.standIn === undefined && !l.visible // (before folders: its eye hid only its own picture)
+          return { id: l.id, name: l.name, visible: l.scene === true || l.visible || old, opacity: l.opacity, matrix: l.matrix ?? [...IDENTITY], canvas, dirty: false, // (the 3D view always shows: hide its sets instead)
+            note: l.note, smart: l.smart, depth: l.depth, parent: l.parent, of: l.of, ...(l.scene === true ? { scene: true, zbuf } : {}),
+            ...(group ? { standIn: old ? false : l.standIn !== false } : {}) } as Layer
         }))
         if (kind === 'frames') toScene(layers)
         if (!layers.length) layers.push({ ...newLayer('Background', f.width, f.height, '#ffffff'), id: 'bg' })
@@ -604,6 +607,17 @@ export default function Editor() {
     const d = docRef.current
     if (d && l.smart?.kind === 'set') restage(d).then(() => docRef.current === d && changed()).catch((e) => setStatus(`Could not redraw the sets: ${(e as Error).message}`))
   }
+  /** A character's stand-in, a prop's box or a set piece's 3D model shown or hidden (its Stand-in row's eye); the
+   *  drawings in its folder stay. */
+  const toggleStandIn = (g: Layer) => {
+    const d = docRef.current
+    if (!d || !isGroup(g)) return
+    const on = g.standIn === false
+    pushUndo(on ? `Show ${g.name}'s ${standInName(g).toLowerCase()}` : `Hide ${g.name}'s ${standInName(g).toLowerCase()}`)
+    g.standIn = on
+    changed(g, false)
+    if (g.smart?.kind === 'set') restage(d).then(() => docRef.current === d && changed()).catch((e) => setStatus(`Could not redraw the sets: ${(e as Error).message}`))
+  }
   const resetTransform = () => {
     if (!active) return
     pushUndo('Reset transform')
@@ -830,7 +844,7 @@ export default function Editor() {
     const p = projectRef.current!
     if (docRef.current?.id === id) await flushSave()
     const d = await loadDoc(p.slug, id)
-    return standIns === 'frame' ? d : { ...d, layers: d.layers.map((l) => (isAnchor(l) ? { ...l, visible: standIns === 'show' } : l)) }
+    return standIns === 'frame' ? d : { ...d, layers: d.layers.map((l) => (isAnchor(l) ? { ...l, standIn: standIns === 'show' } : l)) }
   }
   const imageMenu = (e: React.MouseEvent) => {
     const r = (e.currentTarget as HTMLElement).getBoundingClientRect()
@@ -2351,8 +2365,9 @@ export default function Editor() {
             <button className="ed-icon" onClick={deleteLayer} disabled={!doc || doc.layers.length < 2 || !!active?.scene} title="Delete layer"><Trash2 size={14} /></button>
           </div>
           <ul className="ed-layer-list">
-            {layersTopFirst.map((l) => (
-              <LayerRow key={l.id} layer={l} active={l.id === doc?.activeId} version={version}
+            {layersTopFirst.map((l, i) => (
+              <Fragment key={l.id}>
+              <LayerRow layer={l} active={l.id === doc?.activeId} version={version} folderHidden={!!doc && !shown(l, doc.layers) && l.visible && !isGroup(l)}
                 dropMark={layerDrop?.id === l.id ? (layerDrop.above ? 'above' : 'below') : null}
                 onSelect={() => { setActive(l.id); setPicking(false); if (l.smart) openSmart(l); if (!l.scene) setStage(null) }} onToggle={() => toggleVisible(l)}
                 live={l.scene && sceneStage?.live?.doc === doc}
@@ -2365,6 +2380,14 @@ export default function Editor() {
                   addAssetLayer(assetId, undefined, above ? l : (doc!.layers[i - 1] ?? null))
                 }}
                 onDragEnd={() => setLayerDrop(null)} />
+              {(() => { // a folder's own picture: its last row (after its layers)
+                const g = isGroup(l) ? l : l.parent ? doc!.layers.find((x) => x.id === l.parent && isGroup(x)) : undefined
+                const next = layersTopFirst[i + 1]
+                if (!g || (next && next.parent === g.id)) return null
+                return <StandInRow key={`${g.id}-si`} group={g} active={g.id === doc?.activeId} folderHidden={!g.visible}
+                  onSelect={() => { setActive(g.id); setPicking(false); openSmart(g); setStage(null) }} onToggle={() => toggleStandIn(g)} />
+              })()}
+              </Fragment>
             ))}
             {doc?.kind === 'frames' && (
               <li className="ed-layer-drop-end"
@@ -2648,8 +2671,28 @@ function Slider({ label, value, min, max, unit, onChange }: { label: string; val
   )
 }
 
-function LayerRow({ layer, active, live, dropMark, onSelect, onToggle, onRename, onDragOverRow, onDrop, onAsset, onDragEnd }: {
+/** What a smart layer's own picture is called in its folder. */
+const standInName = (g: Layer) => (g.smart?.kind === 'set' ? '3D model' : g.smart?.kind === 'prop' ? 'Box' : 'Stand-in')
+/** A character's, prop's or set piece's own picture, the last row of its folder: its eye hides only that. */
+function StandInRow({ group, active, folderHidden, onSelect, onToggle }: {
+  group: Layer; active: boolean; folderHidden: boolean; onSelect: () => void; onToggle: () => void
+}) {
+  const on = group.standIn !== false
+  const what = standInName(group)
+  return (
+    <li className={`ed-layer nested standin ${active ? 'on' : ''} ${on && !folderHidden ? '' : 'hidden'}`} onClick={onSelect}
+      title={`${group.name}'s ${what.toLowerCase()}: ${group.smart?.kind === 'set' ? 'the set itself' : 'the 3D stand-in'}. Its eye hides only this; the folder's eye hides everything in it`}>
+      <button className="ed-eye" onClick={(e) => { e.stopPropagation(); onToggle() }} title={on ? `Hide the ${what.toLowerCase()}` : `Show the ${what.toLowerCase()}`}>
+        {on ? <Eye size={14} /> : <EyeOff size={14} />}
+      </button>
+      <span className="ed-standin-icon">{group.smart?.kind === 'set' ? <Box size={14} /> : <PersonStanding size={14} />}</span>
+      <span className="ed-layer-name">{what}</span>
+    </li>
+  )
+}
+function LayerRow({ layer, active, live, dropMark, folderHidden, onSelect, onToggle, onRename, onDragOverRow, onDrop, onAsset, onDragEnd }: {
   layer: Layer; active: boolean; version: number; dropMark: 'above' | 'below' | null; onSelect: () => void; onToggle: () => void
+  folderHidden?: boolean // (its eye is on, but a folder it is in is hidden)
   live?: boolean // the smart scene, open in the scene editor
   onRename: (n: string) => void; onDragOverRow: (above: boolean) => void; onDrop: (dragId: string) => void
   onAsset: (assetId: string, above: boolean) => void; onDragEnd: () => void
@@ -2664,7 +2707,7 @@ function LayerRow({ layer, active, live, dropMark, onSelect, onToggle, onRename,
     x.drawImage(layer.canvas, (c.width - layer.canvas.width * s) / 2, (c.height - layer.canvas.height * s) / 2, layer.canvas.width * s, layer.canvas.height * s)
   })
   return (
-    <li className={`ed-layer ${active ? 'on' : ''} ${layer.visible ? '' : 'hidden'} ${dropMark ? `drop-${dropMark}` : ''} ${layer.scene ? 'scene' : ''} ${live ? 'live' : ''} ${layer.parent ? 'nested' : ''} ${layer.of ? 'tone' : ''}`}
+    <li className={`ed-layer ${active ? 'on' : ''} ${layer.visible && !folderHidden ? '' : 'hidden'} ${dropMark ? `drop-${dropMark}` : ''} ${layer.scene ? 'scene' : ''} ${live ? 'live' : ''} ${layer.parent ? 'nested' : ''} ${layer.of ? 'tone' : ''}`}
       onClick={onSelect} draggable={!layer.scene}
       onDragStart={(e) => { e.dataTransfer.setData('text/layer-id', layer.id); e.dataTransfer.effectAllowed = 'move' }}
       onDragOver={(e) => {
@@ -2905,7 +2948,7 @@ function AdjustPreview({ doc, layerId, preview }: { doc: FrameDoc; layerId: stri
     x.fillStyle = '#ffffff'
     x.fillRect(0, 0, c.width, c.height)
     for (const l of doc.layers) {
-      if (!l.visible) continue
+      if (!shown(l, doc.layers)) continue
       const sub = l.id === layerId && preview
       const m = sub ? preview.matrix : l.matrix
       x.globalAlpha = l.opacity
@@ -2933,6 +2976,7 @@ function flashPanel(to: PasteTo) {
 /** A layer as the project keeps it: its pixels only when they changed (the scene's distances with its picture). */
 function layerJson(l: Layer): LayerJson {
   return { id: l.id, name: l.name, visible: l.visible, opacity: l.opacity, matrix: l.matrix, note: l.note, smart: l.smart, depth: l.depth, parent: l.parent, of: l.of,
+    ...(isGroup(l) ? { standIn: l.standIn !== false } : {}),
     image: l.dirty ? l.canvas.toDataURL('image/png') : undefined,
     ...(l.scene ? { scene: true, zimage: l.dirty && l.zbuf ? encodeZ(l.zbuf, l.canvas.width, l.canvas.height) : undefined } : {}),
   }

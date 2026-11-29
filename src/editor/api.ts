@@ -82,6 +82,7 @@ export type LayerJson = {
   zurl?: string | null // (received) where they are
   parent?: string // drawn inside this character layer (it takes the character's depth)
   of?: string // made from this layer (its tone fill)
+  standIn?: boolean // (a character, prop or set piece) its own picture shown (its folder's eye is `visible`)
 }
 export type FrameJson = { id: string; name: string; width: number; height: number; layers: LayerJson[]; activeLayer: string | null; updated?: number }
 

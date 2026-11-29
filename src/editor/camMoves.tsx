@@ -138,11 +138,10 @@ function Scrub({ pad, moves, scene, onChange }: { pad: Pad; moves: CamMoves; sce
     window.addEventListener('blur', blur)
   }
   const defs = [pad.x, pad.y].filter((d): d is MoveDef => !!d)
-  const changed = defs.some((d) => moves[d.key] !== NO_MOVE[d.key])
   const how = pad.x && pad.y ? `drag left / right to ${pad.x.name.toLowerCase()} (${pad.x.hint}), up / down to ${pad.y.name.toLowerCase()} (${pad.y.hint}); diagonally, both`
     : `${defs[0].hint}. Drag ${pad.x ? 'left / right' : 'up / down'}`
   return (
-    <button className={`ed-cam-move ${drag ? 'drag' : ''} ${changed ? 'on' : ''}`} onPointerDown={start}
+    <button className={`ed-cam-move ${drag ? 'drag' : ''}`} onPointerDown={start}
       style={{ touchAction: 'none' }} // (a pen or finger drags the value; Windows Ink does not take it for a gesture)
       onDoubleClick={() => onChange(Object.fromEntries(defs.map((d) => [d.key, NO_MOVE[d.key]])))}
       title={`${pad.name}: ${how} (Shift: fine); double-click resets.`}>

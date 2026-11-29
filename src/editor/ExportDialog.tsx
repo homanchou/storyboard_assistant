@@ -103,7 +103,7 @@ export default function ExportDialog({ project, getDoc, onClose }: {
           const buf = writePsd({
             width: d.width, height: d.height,
             canvas: composite(d, { background: '#ffffff' }),
-            children: d.layers.map((l, j) => ({ name: l.name, canvas: placed(d, j), opacity: l.opacity, hidden: !shown(l) })),
+            children: d.layers.map((l, j) => ({ name: l.name, canvas: placed(d, j), opacity: l.opacity, hidden: !shown(l, d.layers) })),
           })
           file = `${base}.psd`
           data = await readFileAsDataUrl(new Blob([buf]))

@@ -212,7 +212,7 @@ export default function Workspace(props: Props) {
         if (!t) return
         l = t
       }
-      if (!l.visible) return p.current.onStatus(`"${l.name}" is hidden: show it to draw on it`)
+      if (!shown(l, doc.layers)) return p.current.onStatus(`"${l.name}" is hidden${l.visible ? ' (its folder is)' : ''}: show it to draw on it`)
       p.current.onBeforeChange(STROKE_LABEL[tool])
       const stroke = new Stroke(l, p.current.brush, STROKE_MODE[tool], p.current.color, p.current.selection)
       stroke.down(f, pressureOf(e))
@@ -231,7 +231,7 @@ export default function Workspace(props: Props) {
     // picker
     let hit = hitTest(s)
     if (hit.kind === 'none') { // auto-select the layer under the cursor
-      const picked = [...doc.layers].reverse().find((l) => shown(l) && !l.scene && alphaAt(l, f) > 10) // (never the smart scene)
+      const picked = [...doc.layers].reverse().find((l) => shown(l, doc.layers) && !l.scene && alphaAt(l, f) > 10) // (never the smart scene)
       if (!picked) return
       if (picked.id !== doc.activeId) p.current.onActivate(picked.id)
       doc.activeId = picked.id
@@ -394,7 +394,7 @@ export default function Workspace(props: Props) {
       x.imageSmoothingQuality = 'high'
       const pv = p.current.preview
       for (const l of doc.layers) {
-        if (!shown(l)) continue
+        if (!shown(l, doc.layers)) continue
         drawLayer(x, doc, l, pv?.layerId === l.id ? pv : l) // (cut where the smart scene stands in front of it)
       }
       const onion = p.current.onion

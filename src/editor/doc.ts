@@ -23,6 +23,8 @@ export type Layer = {
   bounds?: Box | null // cached content bounds, in layer px
   parent?: string // drawn inside this character layer: it keeps the character's depth (character.ts)
   of?: string // made from this (drawn) layer: its tone fill, kept right under it and shown inside it in Layers
+  standIn?: boolean // (a character, prop or set piece) false: its own picture (stand-in, box, 3D model) is hidden; its eye
+  // (visible) is its folder's: it hides the folder, drawings and all
 }
 
 export type FrameDoc = {
@@ -44,8 +46,18 @@ export const isChar = (l: Layer) => l.smart?.kind === 'char'
 export const isAnchor = (l: Layer) => l.smart?.kind === 'char' || l.smart?.kind === 'prop'
 /** A smart layer that groups the layers drawn inside it: a character, a prop or a set piece. */
 export const isGroup = (l: Layer) => isAnchor(l) || l.smart?.kind === 'set'
-/** Whether a layer shows: its eye (a stand-in too). */
-export const shown = (l: Layer) => l.visible
+/** Whether a layer's folder is open all the way up: its eye, the eye of the character, prop or set piece it is in (a
+ *  tone fill: of the layer it was made from), and so on. */
+const open = (l: Layer, layers: Layer[]): boolean => {
+  if (!l.visible) return false
+  const up = l.of ?? l.parent
+  const u = up ? layers.find((x) => x.id === up) : undefined
+  return !u || open(u, layers)
+}
+/** Whether a layer shows: its eye and its folders' eyes (given the frame's layers); for a character, prop or set piece,
+ *  its own picture (stand-in, box, 3D model) also needs its Stand-in row's eye. */
+export const shown = (l: Layer, layers?: Layer[]) =>
+  (layers ? open(l, layers) : l.visible) && !(isGroup(l) && l.standIn === false)
 export const dom = (m: Mat) => new DOMMatrix(m)
 export const toMat = (d: DOMMatrix): Mat => [d.a, d.b, d.c, d.d, d.e, d.f]
 export const apply = (m: Mat, p: Pt): Pt => ({ x: m[0] * p.x + m[2] * p.y + m[4], y: m[1] * p.x + m[3] * p.y + m[5] })
@@ -112,7 +124,7 @@ export function composite(doc: FrameDoc, opts: { only?: Layer; background?: stri
   }
   c.imageSmoothingQuality = 'high'
   for (const l of opts.only ? [opts.only] : doc.layers) {
-    if (!opts.only && !shown(l)) continue
+    if (!opts.only && !shown(l, doc.layers)) continue
     if (opts.noScene && l.scene) continue
     c.save()
     c.setTransform(s, 0, 0, s, 0, 0)
