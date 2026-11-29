@@ -111,6 +111,9 @@ type Props = {
   selected?: string | null // (live) the set piece, character or prop (its layer) with the gizmo on it
   onPick?: (key: string | null) => void // (live) a set piece or stand-in clicked in the view (null: nothing there)
   onPlace?: (key: string, pos: V3, yaw: number) => void // (live) one moved or turned with the gizmo
+  /** (live) the frame's 3D view (its sets and floor, under the drawings) shows in the frame; flipped from the panel */
+  sceneShown?: boolean
+  onSceneShown?: () => void
   onSaveModel: (name: string, glb: ArrayBuffer) => Promise<void>
   onStatus: (s: string) => void
   onClose: () => void
@@ -146,6 +149,7 @@ export default function SceneEditor(props: Props) {
   useEffect(() => { store.set(TAB, tab) }, [tab])
   const [nav, setNav] = useState<NavStyle>(() => (store.get(NAV) as NavStyle) || 'maya')
   useEffect(() => { store.set(NAV, nav) }, [nav])
+  const [help, setHelp] = useState(false)
   const [showLayers, setShowLayers] = useState(() => store.get(SHOW_LAYERS) !== '0')
   useEffect(() => { store.set(SHOW_LAYERS, showLayers ? '1' : '0') }, [showLayers])
   const [gizmo, setGizmo] = useState<GizmoMode>('translate')
@@ -288,7 +292,9 @@ export default function SceneEditor(props: Props) {
     if (!x) return
     const d = live?.doc
     const sm = d && sceneOf(d)?.smart, pose = sm?.kind === '3d' ? poseOf(sm) : null
-    x.setLayers(!d || !showLayers ? [] : d.layers.filter((l) => shown(l) && !l.scene && l.id !== props.selected).map((l) => {
+    // (not the characters' and props' own pictures: those are their stand-ins, which are in the view in 3D already, and
+    // a flat copy of them turned with the camera)
+    x.setLayers(!d || !showLayers ? [] : d.layers.filter((l) => shown(l) && !l.scene && !isAnchor(l) && l.smart?.kind !== 'set' && l.id !== props.selected).map((l) => {
       // a picture on a card in the world, at its depth as the frame's camera sees it: a moved camera sees it in perspective
       const st = pose ? plant(l, pose, d, l.depth ?? DEFAULT_DEPTH) : null
       if (st) return { card: st, opacity: l.opacity, front: l.depth === undefined }
@@ -307,6 +313,9 @@ export default function SceneEditor(props: Props) {
   const down = (e: React.PointerEvent<HTMLDivElement>) => {
     const x = v.current
     const vr = e.currentTarget.getBoundingClientRect()
+    // (a click in the view takes the keys from a field or list of the panel: its default is kept from here on)
+    const f = document.activeElement
+    if (f instanceof HTMLInputElement || f instanceof HTMLTextAreaElement || f instanceof HTMLSelectElement) f.blur()
     if (!x || state !== 'ready' || x.overGizmo(e.clientX - vr.left, e.clientY - vr.top)) return
     let mode = View3D.gesture(nav, e)
     if (!mode) return
@@ -343,7 +352,31 @@ export default function SceneEditor(props: Props) {
     window.addEventListener('pointermove', move)
     window.addEventListener('pointerup', up)
   }
-  const wheel = (e: React.WheelEvent) => { v.current?.dolly(e.deltaY * 0.0012); v.current?.draw(); tick((n) => n + 1); schedule() }
+  // the wheel dollies; a trackpad: two fingers orbit (Shift: pan), a pinch zooms (it comes as Ctrl+wheel). (Not passive:
+  // a pinch would zoom the page.)
+  const lastPad = useRef(0)
+  useEffect(() => {
+    const el = host.current!
+    const wheel = (e: WheelEvent) => {
+      const x = v.current
+      e.preventDefault()
+      if (!x) return
+      const px = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? 400 : 1
+      const dx = e.deltaX * px, dy = e.deltaY * px
+      // (a mouse wheel moves in whole notches of about 100; a trackpad in small, uneven steps, often sideways too)
+      const now = performance.now()
+      if (e.deltaMode === 0 && (dx !== 0 || !Number.isInteger(e.deltaY) || Math.abs(dy) < 40)) lastPad.current = now
+      const pad = now - lastPad.current < 400
+      if (e.ctrlKey || e.metaKey) x.dolly(dy * (pad ? 0.01 : 0.0012))
+      else if (pad && e.shiftKey) x.drag('pan', -dx, -dy)
+      else if (pad) x.drag('tumble', -dx, -dy)
+      else if (e.shiftKey) x.drag('pan', -(dx || dy) * 0.3, 0) // (a mouse: Shift+wheel slides sideways)
+      else x.dolly(dy * 0.0012)
+      x.draw(); tick((n) => n + 1); schedule()
+    }
+    el.addEventListener('wheel', wheel, { passive: false })
+    return () => el.removeEventListener('wheel', wheel)
+  }, []) // eslint-disable-line react-hooks/exhaustive-deps
 
   // keys, while the pointer is over the view (they never reach the storyboard's own shortcuts then)
   const over = useRef(false)
@@ -351,13 +384,31 @@ export default function SceneEditor(props: Props) {
     const key = (e: KeyboardEvent) => {
       const x = v.current
       const t = e.target as HTMLElement | null
-      if (!x || !over.current || e.ctrlKey || e.metaKey || t instanceof HTMLInputElement || t instanceof HTMLTextAreaElement || t instanceof HTMLSelectElement) return
+      if (!x || !over.current || ((e.ctrlKey || e.metaKey) && !/^(Numpad|Digit)[137]$/.test(e.code)) || t instanceof HTMLInputElement || t instanceof HTMLTextAreaElement) return
+      if (e.altKey) return
       const k = e.key.toLowerCase()
       const modes: Record<string, GizmoMode> = nav === 'maya' ? { w: 'translate', e: 'rotate', r: 'scale' } : { g: 'translate', r: 'rotate', s: 'scale' }
+      // Blender's numpad views (the number row too, for keyboards without one): 1 front, 3 right, 7 top (Ctrl: the
+      // other side), 2 4 6 8 turn the view 15°, + − zoom, 5 nothing here (always perspective)
+      const num = /^(Numpad|Digit)([0-9])$/.exec(e.code)?.[2]
+      const r = x.rig, step = Math.PI / 12
       let done = true
       if (modes[k]) { setGizmo(modes[k]); x.setGizmo(modes[k]) }
-      else if (k === 'f' || k === '.') x.home(x.selected)
-      else if (k === 'home') x.home()
+      else if (k === 'f' || k === '.' || e.code === 'NumpadDecimal') x.home(x.selected)
+      else if (k === 'home' || (nav === 'maya' && k === 'a')) x.home()
+      else if (nav === 'blender' && num && '12346789'.includes(num)) {
+        const o = e.ctrlKey ? Math.PI : 0
+        if (num === '1') { r.yaw = o; r.pitch = 0 }
+        else if (num === '3') { r.yaw = Math.PI / 2 + o; r.pitch = 0 }
+        else if (num === '7') r.pitch = e.ctrlKey ? -1.55 : 1.55
+        else if (num === '9') r.yaw += Math.PI
+        else if (num === '4') r.yaw += step
+        else if (num === '6') r.yaw -= step
+        else if (num === '8') r.pitch = Math.min(1.55, r.pitch + step)
+        else if (num === '2') r.pitch = Math.max(-1.55, r.pitch - step)
+        x.draw()
+      }
+      else if (nav === 'blender' && (e.code === 'NumpadAdd' || e.code === 'NumpadSubtract' || k === '=' || k === '-')) { x.dolly(e.code === 'NumpadAdd' || k === '=' ? -0.15 : 0.15); x.draw() }
       else if ((k === 'h' || k === 'delete') && x.selected && !cur.current.props.live) { x.setHidden(x.selected, true); x.select(null) }
       else if (k === 'escape') { if (cur.current.props.live) cur.current.props.onPick?.(null); else x.select(null) }
       else done = false
@@ -404,11 +455,11 @@ export default function SceneEditor(props: Props) {
                 <select value={nav} onChange={(e) => setNav(e.target.value as NavStyle)} title="How the mouse moves the camera">
                   <option value="maya">Maya</option><option value="blender">Blender</option>
                 </select>
-                <span className="aw-info" title={nav === 'maya'
-                  ? 'Left-drag tumble (Alt optional) · middle-drag pan · right-drag or wheel dolly · click picks · W E R move / rotate / scale · F frames the selection · Home frames everything'
-                  : 'Middle-drag orbit · Shift+middle pan · Ctrl+middle or wheel zoom · Alt+left orbits too · click picks · G R S move / rotate / scale · . frames the selection · Home frames everything'}><Info size={14} /></span>
+                <button className={`aw-info sc-help-btn ${help ? 'on' : ''}`} onClick={(e) => { e.preventDefault(); setHelp((h) => !h) }}
+                  title="How to move around: the mouse, the keys, a trackpad" aria-expanded={help}><Info size={14} /></button>
               </span>
             </label>
+            {help && <NavHelp nav={nav} live={!!live} onClose={() => setHelp(false)} />}
             <CameraControls moves={moves} scene={{ depth: x?.rig.dist ?? 5, mm: lens }} onMoves={setMoves} />
             <div className="m3-lens-wrap">
               <label className="m3-lens">Lens <input type="range" min={14} max={135} value={lens} onChange={(e) => setLens(Number(e.target.value))} /> <b>{Math.round(lens * moves.zoom)} mm</b></label>
@@ -471,7 +522,10 @@ export default function SceneEditor(props: Props) {
         </div>
         <div className="sc-foot">
           {live ? <>
-            <label className="m3-check"><input type="checkbox" checked={showLayers} onChange={(e) => setShowLayers(e.target.checked)} /> Show the drawn layers</label>
+            <label className="m3-check" title="The sets and the floor as this camera sees them, under the frame's drawings (hidden: the drawings on their own; the 3D world stays)">
+              <input type="checkbox" checked={props.sceneShown ?? true} onChange={() => props.onSceneShown?.()} /> Show the 3D view in the frame</label>
+            <label className="m3-check" title="The frame's drawings over this live view, each at its depth">
+              <input type="checkbox" checked={showLayers} onChange={(e) => setShowLayers(e.target.checked)} /> Show the drawn layers here</label>
             <p className="ed-hint">The frame's camera, for all its sets, characters and props. Changes go straight into this frame, drawings and all (Ctrl+Z undoes them): duplicate the frame first to try a view out.</p>
             <button className="ed-btn" onClick={() => take(props.onNewFrame)} disabled={state !== 'ready'}
               title="A new frame after this one with this view (this frame keeps the view it had before these changes: Ctrl+Z here)"><FilePlus2 size={14} /> New frame from this view</button>
@@ -484,7 +538,7 @@ export default function SceneEditor(props: Props) {
       </aside>
       <main className="ed-main sc-main" onPointerEnter={() => { over.current = true }} onPointerLeave={() => { over.current = false }}>
         <div className="aw-view" ref={view}>
-          <div ref={host} className="aw-3d" style={{ width: size.w, height: size.h }} onPointerDown={down} onWheel={wheel}
+          <div ref={host} className="aw-3d" style={{ width: size.w, height: size.h }} onPointerDown={down}
             onContextMenu={(e) => e.preventDefault()} onAuxClick={(e) => e.preventDefault()} onMouseDown={(e) => { if (e.button === 1) e.preventDefault() }} />
           <div className="aw-border" style={{ left: b.x, top: b.y, width: b.w, height: b.h }} />
           {live && <span className="sc-badge">Live: {live.doc.name}</span>}
@@ -492,6 +546,55 @@ export default function SceneEditor(props: Props) {
         </div>
       </main>
     </>
+  )
+}
+
+/** How to move around the view, for the chosen mouse style: the mouse, without a middle or right button, a trackpad,
+ *  the keys (they work while the pointer is over the view). */
+function NavHelp({ nav, live, onClose }: { nav: NavStyle; live: boolean; onClose: () => void }) {
+  const maya = nav === 'maya'
+  const rows: [string, [string, string][]][] = [
+    ['Mouse', maya ? [
+      ['Orbit (tumble)', 'Left-drag on empty space, or Alt + left-drag'],
+      ['Pan (track)', 'Middle-drag (Alt optional)'],
+      ['Zoom (dolly)', 'Right-drag or the wheel (Alt optional)'],
+      ['Pick', live ? 'Click a set piece, character or prop' : 'Click an object'],
+    ] : [
+      ['Orbit', 'Middle-drag'],
+      ['Pan', 'Shift + middle-drag'],
+      ['Zoom', 'The wheel, or Ctrl + middle-drag'],
+      ['Pick', live ? 'Click a set piece, character or prop' : 'Click an object'],
+    ]],
+    ['No middle or right button', [
+      ['Orbit', 'Alt + left-drag'],
+      ['Pan', 'Alt + Shift + left-drag'],
+      ['Zoom', 'Alt + Ctrl + left-drag (⌘ on a Mac), or Ctrl + wheel'],
+    ]],
+    ['Trackpad', [
+      ['Orbit', 'Two-finger drag'],
+      ['Pan', 'Shift + two-finger drag'],
+      ['Zoom', 'Pinch'],
+    ]],
+    ['Keys', [
+      ...(maya ? [['Move · Turn', 'W · E'], ['Frame the picked one', 'F'], ['Frame everything', 'A or Home']] as [string, string][]
+        : [['Move · Turn', 'G · R'], ['Frame the picked one', 'Numpad . (or F)'], ['Frame everything', 'Home'],
+          ['Front · Right · Top', 'Numpad 1 · 3 · 7 (Ctrl: back · left · bottom)'], ['Turn the view 15°', 'Numpad 4 6 (sideways) · 8 2 (up, down)'],
+          ['Look from behind', 'Numpad 9'], ['Zoom in · out', 'Numpad + · −']] as [string, string][]),
+      ['Let go of the picked one', 'Esc'],
+      ...(maya ? [] : [['No numpad', 'The number row does the same']] as [string, string][]),
+    ]],
+  ]
+  return (
+    <div className="sc-help" role="dialog" aria-label="Moving around the view">
+      <header><b>{maya ? 'Maya' : 'Blender'} controls</b><button className="ed-icon" onClick={onClose} title="Close"><X size={13} /></button></header>
+      {rows.map(([group, items]) => (
+        <section key={group}>
+          <h5>{group}</h5>
+          <dl>{items.map(([what, how]) => <div key={what}><dt>{what}</dt><dd>{how}</dd></div>)}</dl>
+        </section>
+      ))}
+      <p className="ed-hint">The keys work while the pointer is over the view.</p>
+    </div>
   )
 }
 

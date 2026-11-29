@@ -28,7 +28,8 @@ import { gltfToGlb, modelTile } from './view3d'
 import ProjectPicker from './ProjectPicker'
 import ExportDialog, { fmtTime, runtime } from './ExportDialog'
 import Player, { type PreviewMode } from './Preview'
-import { store } from './AssetWindow'
+import { store, useSize } from './AssetWindow'
+import { Splitter, usePanelSize } from './Splitter'
 import About from './About'
 import { installPenDrag } from './penDrag'
 import Filters from './Filters'
@@ -386,7 +387,7 @@ export default function Editor() {
   }
   const deleteLayer = () => {
     const d = docRef.current
-    if (!d || !active || (d.layers.length < 2 && !active.scene)) return
+    if (!d || !active || active.scene || d.layers.length < 2) return // (the 3D view is hidden from the camera tool, not deleted)
     if (isGroup(active)) { // a character, prop or set piece goes with the drawings inside it (asked first when there are some)
       const c = active, kids = kidsOf(d, c)
       const go = () => {
@@ -1794,7 +1795,15 @@ export default function Editor() {
     const top = [...d.layers].reverse().find((l) => !l.scene)
     if (top) { d.activeId = top.id; bump() }
   }, [stage, doc?.id, doc?.activeId, version]) // eslint-disable-line react-hooks/exhaustive-deps
-  const layersTopFirst = doc ? [...doc.layers].reverse() : []
+  // (the frame's 3D view is not listed: the camera tool is where it is shown, hidden and moved)
+  const layersTopFirst = doc ? [...doc.layers].reverse().filter((l) => !l.scene) : []
+  // the panels' sizes (each edge between them can be dragged)
+  const [toolsW, setToolsW] = usePanelSize('storyboard.size.tools', 176, 150, 360)
+  const [camW, setCamW] = usePanelSize('storyboard.size.camera', 272, 230, 520)
+  const [rightW, setRightW] = usePanelSize('storyboard.size.right', 300, 230, 620)
+  const [timelineH, setTimelineH] = usePanelSize('storyboard.size.timeline', 150, 104, 520)
+  const [notesH, setNotesH] = usePanelSize('storyboard.size.notes', 46, 28, 320)
+  const [assetsH, setAssetsH] = usePanelSize('storyboard.size.assets', 240, 90, 1200)
   const clipButtons = (
     <div className="ed-clip">
       <h4>Copy &amp; paste</h4>
@@ -1811,7 +1820,9 @@ export default function Editor() {
   if (!project) return ready ? <ProjectPicker error={pickerError} onOpen={(info) => openProject(info.slug)} /> : <div className="pp" />
 
   return (
-    <div className={`ed paste-${pasteTo} ${clip ? 'has-clip' : ''} ${sceneStage ? 'scene-on' : ''}`} onPointerDownCapture={(e) => {
+    <div className={`ed paste-${pasteTo} ${clip ? 'has-clip' : ''} ${sceneStage ? 'scene-on' : ''}`}
+      style={{ '--tools-w': `${sceneStage ? camW : toolsW}px`, '--right-w': `${rightW}px`, '--tl-h': `${timelineH}px`, '--notes-h': `${notesH}px`, '--assets-h': `${assetsH}px` } as React.CSSProperties}
+      onPointerDownCapture={(e) => {
       const t = e.target as HTMLElement
       if (t.closest('.aw')) return
       setWinFocus(false)
@@ -1851,6 +1862,8 @@ export default function Editor() {
           selected={sceneStage.live && active && isGroup(active) ? active.id : null}
           onPick={(key) => { const d = docRef.current, l = key ? d?.layers.find((x) => x.id === key) : null; if (d && l && d.activeId !== l.id) { d.activeId = l.id; bump() } else if (d && !key && active && isGroup(active)) { d.activeId = sceneOf(d)?.id ?? d.activeId; bump() } }}
           onPlace={(key, pos, yaw) => { const l = docRef.current?.layers.find((x) => x.id === key); if (!l) return; if (l.smart?.kind === 'set') placeSet(l, pos, yaw); else placeAnchor(l, pos, yaw) }}
+          sceneShown={sceneStage.live ? sceneOf(sceneStage.live.doc)?.visible ?? true : undefined}
+          onSceneShown={() => { const sc = docRef.current && sceneOf(docRef.current); if (sc) toggleVisible(sc) }}
           onSaveModel={saveModel} onStatus={setStatus} onClose={() => { setStage(null); if (tool === 'camera') setTool('move') }} />
       ) : <>
         <aside className="ed-tools">
@@ -1953,7 +1966,7 @@ export default function Editor() {
             <button className="ed-icon" onClick={duplicateLayer} disabled={!active} title="Duplicate layer (Ctrl+J)"><Copy size={14} /></button>
             <button className="ed-icon" onClick={() => moveLayer(1)} disabled={!active} title="Move up"><ChevronUp size={15} /></button>
             <button className="ed-icon" onClick={() => moveLayer(-1)} disabled={!active} title="Move down"><ChevronDown size={15} /></button>
-            <button className="ed-icon" onClick={deleteLayer} disabled={!doc || doc.layers.length < 2} title="Delete layer"><Trash2 size={14} /></button>
+            <button className="ed-icon" onClick={deleteLayer} disabled={!doc || doc.layers.length < 2 || !!active?.scene} title="Delete layer"><Trash2 size={14} /></button>
           </div>
           <ul className="ed-layer-list">
             {layersTopFirst.map((l) => (
@@ -2065,13 +2078,9 @@ export default function Editor() {
               </div>
             </div>
           )}
-          {active?.scene && (
-            <div className="ed-opacity ed-scene-note">
-              <p className="ed-hint">The frame's 3D view: all its set pieces as its camera sees them. Each drawn layer has a depth; the sets cover it wherever they are nearer. Move the camera with the camera tool (the film camera, left).</p>
-            </div>
-          )}
         </section>
         )}
+        <Splitter axis="y" className="ed-split-assets" value={assetsH} min={90} max={() => window.innerHeight - 300} def={240} sign={-1} onChange={setAssetsH} />
         <AssetsPanel assets={assets} openId={win?.asset.id ?? null} picked={nav?.where === 'assets' ? nav.id : null}
           onPick={pickAsset} onImport={importAssets} onMenu={assetMenu} onNewChar={newCharacter} />
       </aside>
@@ -2084,6 +2093,12 @@ export default function Editor() {
         dupName={doc?.kind === 'frames' ? doc.name : null}
         onDuplicate={() => doc?.kind === 'frames' && duplicateFrame(doc.id, true).catch((e) => setStatus(`Could not duplicate: ${(e as Error).message}`))}
         onDelete={() => doc?.kind === 'frames' && deleteFrame(doc.id)} onArchived={() => setArchive(true)} />
+      {/* (the edges between the panels: grid items over the panels' edges) */}
+      <Splitter axis="x" className="ed-split-tools" value={sceneStage ? camW : toolsW} min={sceneStage ? 230 : 150} max={sceneStage ? 520 : 360}
+        def={sceneStage ? 272 : 176} sign={1} onChange={sceneStage ? setCamW : setToolsW} />
+      <Splitter axis="x" className="ed-split-right" value={rightW} min={230} max={620} def={300} sign={-1} onChange={setRightW} />
+      <Splitter axis="y" className="ed-split-timeline" value={timelineH} min={104} max={() => window.innerHeight - 260} def={150} sign={-1} onChange={setTimelineH} />
+      {doc?.kind === 'frames' && <Splitter axis="y" className="ed-split-notes" value={notesH} min={28} max={() => window.innerHeight - 420} def={46} sign={-1} onChange={setNotesH} />}
       {archive && project && (
         <ArchiveDialog frames={project.frames.filter((f) => !project.timeline.includes(f.id))}
           openName={doc?.kind === 'frames' && project.timeline.includes(doc.id) ? short(doc.name, 22) : null}
@@ -2330,7 +2345,6 @@ function LayerRow({ layer, active, live, dropMark, pegsOff, onSelect, onToggle, 
             onKeyDown={(e) => { if (e.key === 'Enter' || e.key === 'Escape') (e.target as HTMLInputElement).blur() }} />
         : layer.scene ? <span className="ed-scene-name">3D view{layer.note ? <em> · {layer.note}</em> : null}</span>
         : <span onDoubleClick={() => setEditing(true)}>{layer.name}</span>}
-      {!layer.scene && !layer.parent && layer.depth !== undefined && <span className="ed-layer-depth" title="Its depth: the smart scene covers it where the scene is nearer">{fmtDist(layer.depth, 1)}</span>}
       {layer.smart && <span className={`ed-layer-smart k${layer.smart.kind}`} title={layer.scene
         ? 'The frame\'s 3D view: click for the camera' : layer.smart.kind === 'char' ? 'Character: click to move or turn them in 3D; draw on them to sketch'
         : layer.smart.kind === 'prop' ? 'Prop: click to move or turn it in 3D; draw on it'
@@ -2435,6 +2449,9 @@ function Timeline({ project, openId, picked, onPick, onChange, onAddFrame, onArc
   const remove = (i: number) => onArchive(timeline[i])
   const archived = (project?.frames.length ?? 0) - timeline.length
   const [files, setFiles] = useState(false) // (pictures dragged over: they become frames)
+  // the thumbnails as tall as the strip lets them be (less the caption), each the shape of its frame
+  const stripSize = useSize(strip)
+  const thumbH = Math.max(36, stripSize.h - 12 - 22 - 4)
 
   return (
     <section className="ed-timeline">
@@ -2469,7 +2486,7 @@ function Timeline({ project, openId, picked, onPick, onChange, onAddFrame, onArc
           <Film size={14} /> Export…
         </button>
       </div>
-      <div className={`ed-strip ${files ? 'drop' : ''}`} ref={strip}
+      <div className={`ed-strip ${files ? 'drop' : ''}`} ref={strip} style={{ '--th': `${thumbH}px` } as React.CSSProperties}
         onDragOver={(e) => {
           if (e.dataTransfer.types.includes('Files')) { e.preventDefault(); setFiles(true); return }
           if (!e.dataTransfer.types.includes('text/frame-id') && !e.dataTransfer.types.includes('text/timeline-index')) return
@@ -2481,13 +2498,13 @@ function Timeline({ project, openId, picked, onPick, onChange, onAddFrame, onArc
         {timeline.map((id, i) => {
           const f = frames.get(id)
           return (
-            <div key={`${id}-${i}`} className="ed-clip-wrap">
+            <div key={`${id}-${i}`} className="ed-clip-wrap" style={{ '--r': f && f.width && f.height ? f.width / f.height : 16 / 9 } as React.CSSProperties}>
               {insertAt === i && <div className="ed-insert" />}
               <Clip id={id} open={id === openId} picked={picked === i} skin={skinOf(i)} onAsset={onAsset}
                 onDragStart={(e) => { e.dataTransfer.setData('text/timeline-index', String(i)); e.dataTransfer.effectAllowed = 'move' }}
                 onClick={() => onPick(i)} onContextMenu={(e) => onMenu(e, id)}
                 onKeyDown={(e) => { if (e.key === 'Delete' || e.key === 'Backspace') { e.stopPropagation(); remove(i) } }}>
-                <div className="ed-clip-img" style={{ aspectRatio: f ? `${f.width} / ${f.height}` : '16 / 9' }}>
+                <div className="ed-clip-img">
                   {f?.thumb && <img src={f.thumb} alt="" draggable={false} />}
                 </div>
                 <figcaption><b>{i + 1}</b> <span>{f?.name ?? '(missing)'}</span>

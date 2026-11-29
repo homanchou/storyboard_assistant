@@ -330,6 +330,7 @@ export class View3D {
     this.scene.add(this.sky, this.camera)
     this.overlay.add(this.box)
     this.box.visible = false
+    ;(this.box.material as THREE.Material).depthTest = false // (over the sets: the scene's depth is there for the stand-ins)
     this.gizmo = new TransformControls(this.camera, canvas)
     this.gizmo.setSpace('local')
     this.gizmo.addEventListener('change', () => this.draw())
@@ -440,7 +441,8 @@ export class View3D {
     for (const { key, obj } of list) {
       obj.userData.actor = true
       obj.userData.key = key
-      obj.visible = false // (shown while it is selected: its picture is the frame's layer)
+      // (always shown, in 3D: part of the scene as the camera moves, hidden where a set is nearer; the frame's own
+      // picture of it is drawn from the frame's camera)
       obj.traverse((o) => {
         if ((o as THREE.Mesh).material) for (const m of mats(o as THREE.Mesh)) { m.transparent = true; m.opacity = Math.min(m.opacity, 0.75); m.depthWrite = false }
       })
@@ -466,7 +468,6 @@ export class View3D {
   selectKey(key: string | null) {
     const o = key === null ? null : this.actors.children.find((c) => c.userData.key === key) ?? this.piece(key)
     if (o === this.selected) return
-    for (const c of this.actors.children) c.visible = c === o
     this.select(o)
   }
   /** How far in front of the shot's camera a piece's middle is (m; null when it is not in front). */
@@ -771,7 +772,15 @@ export class View3D {
     this.styled(this.rt, this.fillRt, null, this.camera)
     const r = this.renderer
     r.autoClear = false
+    const stands = this.layers.some((m) => m.visible && m.userData.stands)
     if (this.layers.length) this.drawLayers()
+    if (!stands && this.actors.children.length) { // the scene's depth (the floor left out), so the sets hide the stand-ins behind them
+      r.clearDepth()
+      this.floorless.uniforms.floorTop.value = this.groundHi + Math.max(0.05, this.gridStep * 0.05)
+      this.scene.overrideMaterial = this.floorless
+      r.render(this.scene, this.camera)
+      this.scene.overrideMaterial = null
+    }
     this.placeShotRig()
     r.render(this.overlay, this.camera)
     r.autoClear = true
@@ -1005,13 +1014,14 @@ export class View3D {
   static gesture(nav: NavStyle, e: { button: number; altKey: boolean; shiftKey: boolean; ctrlKey: boolean; metaKey: boolean }):
     'tumble' | 'pan' | 'dolly' | 'pick' | null {
     if (nav === 'maya') {
-      if (e.button === 0) return e.altKey ? 'tumble' : 'pick' // (a left drag that moves tumbles too)
+      // (a left drag that moves tumbles too; no middle or right button: Alt+Shift+left pans, Alt+Ctrl+left dollies)
+      if (e.button === 0) return e.altKey ? (e.shiftKey ? 'pan' : e.ctrlKey || e.metaKey ? 'dolly' : 'tumble') : 'pick'
       if (e.button === 1) return 'pan'
       if (e.button === 2) return 'dolly'
       return null
     }
     if (e.button === 1) return e.shiftKey ? 'pan' : e.ctrlKey || e.metaKey ? 'dolly' : 'tumble'
-    if (e.button === 0) return e.altKey ? (e.shiftKey ? 'pan' : e.ctrlKey ? 'dolly' : 'tumble') : 'pick'
+    if (e.button === 0) return e.altKey ? (e.shiftKey ? 'pan' : e.ctrlKey || e.metaKey ? 'dolly' : 'tumble') : 'pick' // (Emulate 3 Button Mouse)
     return null
   }
 
