@@ -314,6 +314,10 @@ export class View3D {
   private size = { w: 1, h: 1 }
   private queued = 0
   private dragging = false // the gizmo is being dragged
+  // the camera tool: the frame's characters and props as stand-ins over the view (picked and moved with the gizmo; their
+  // pictures, cut by the sets, are the frame's layers), keyed by their layers like the set pieces
+  private actors = new THREE.Group()
+  onPlaced: (key: string, pos: V3, yaw: number) => void = () => {}
 
   constructor(canvas: HTMLCanvasElement) {
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: false, preserveDrawingBuffer: true })
@@ -331,9 +335,18 @@ export class View3D {
     this.gizmo.addEventListener('change', () => this.draw())
     this.gizmo.addEventListener('dragging-changed', (e) => {
       this.dragging = !!(e as unknown as { value: boolean }).value
-      if (!this.dragging) { this.updateBox(); this.onChange() }
+      if (!this.dragging) {
+        this.updateBox()
+        const o = this.selected, key = o ? keyOf(o) : null
+        if (o && key !== null) {
+          const f = new THREE.Vector3(0, 0, 1).applyQuaternion(o.quaternion)
+          this.onPlaced(key, o.position.toArray() as V3, Math.atan2(f.x, f.z))
+        }
+        this.onChange()
+      }
     })
     this.overlay.add(this.gizmo.getHelper())
+    this.overlay.add(this.actors)
     this.rt = makeTarget(2, 2)
     this.fillRt = new THREE.WebGLRenderTarget(2, 2)
     this.quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), new THREE.ShaderMaterial({
@@ -419,6 +432,43 @@ export class View3D {
     this.draw()
   }
   piece(key: string) { return this.root?.children.find((c) => c.userData.piece === key) ?? null }
+  /** The characters' and props' stand-ins (the camera tool), each at its place; the selected one stays selected. */
+  setActors(list: { key: string; obj: THREE.Object3D }[]) {
+    const keep = this.selected?.userData.actor ? this.selected.userData.key as string : null
+    if (keep !== null) this.select(null)
+    for (const c of [...this.actors.children]) { this.actors.remove(c); disposeTree(c) }
+    for (const { key, obj } of list) {
+      obj.userData.actor = true
+      obj.userData.key = key
+      obj.visible = false // (shown while it is selected: its picture is the frame's layer)
+      obj.traverse((o) => {
+        if ((o as THREE.Mesh).material) for (const m of mats(o as THREE.Mesh)) { m.transparent = true; m.opacity = Math.min(m.opacity, 0.75); m.depthWrite = false }
+      })
+      this.actors.add(obj)
+    }
+    if (keep !== null) this.selectKey(keep)
+    this.draw()
+  }
+  /** The set piece or stand-in under a point of the view (css px): its key (its layer), or null. */
+  pickKey(x: number, y: number) {
+    const ray = new THREE.Raycaster()
+    ray.setFromCamera(new THREE.Vector2((x / this.size.w) * 2 - 1, -(y / this.size.h) * 2 + 1), this.camera)
+    const hits = [...(this.root ? ray.intersectObject(this.root, true).filter((h) => isShown(h.object)) : []), ...ray.intersectObject(this.actors, true)]
+    hits.sort((a, b) => a.distance - b.distance)
+    for (const h of hits) {
+      let o: THREE.Object3D | null = h.object
+      while (o && keyOf(o) === null) o = o.parent
+      if (o) return keyOf(o)
+    }
+    return null
+  }
+  /** The set piece or stand-in with this key selected (the gizmo on it), or none. */
+  selectKey(key: string | null) {
+    const o = key === null ? null : this.actors.children.find((c) => c.userData.key === key) ?? this.piece(key)
+    if (o === this.selected) return
+    for (const c of this.actors.children) c.visible = c === o
+    this.select(o)
+  }
   /** How far in front of the shot's camera a piece's middle is (m; null when it is not in front). */
   pieceDepth(key: string) {
     const p = this.piece(key)
@@ -966,7 +1016,12 @@ export class View3D {
   }
 
   /** The gizmo is under the pointer (its own drag comes first). */
-  overGizmo() { return !!this.selected && this.gizmo.axis !== null }
+  overGizmo(x?: number, y?: number) {
+    if (!this.selected) return false
+    // (its hover is brought up to date at the point first: a click with no move over the view keeps an old one)
+    if (x !== undefined && y !== undefined) this.gizmo.pointerHover({ x: (x / this.size.w) * 2 - 1, y: -(y / this.size.h) * 2 + 1, button: 0 } as unknown as PointerEvent) // (the types say an event; it takes a point)
+    return this.gizmo.axis !== null
+  }
 
   drag(mode: 'tumble' | 'pan' | 'dolly', dx: number, dy: number) {
     const r = this.rig
@@ -1023,11 +1078,24 @@ export class View3D {
     this.selected = o
     if (o) this.gizmo.attach(o)
     else this.gizmo.detach()
+    this.constrain()
     this.updateBox()
     this.draw()
     this.onChange()
   }
-  setGizmo(mode: GizmoMode) { this.gizmo.setMode(mode); this.draw() }
+  setGizmo(mode: GizmoMode) { this.gizmo.setMode(mode); this.constrain(); this.draw() }
+  /** A set piece moves anywhere and turns about the upright; a stand-in slides on the floor and turns. Neither scales
+   *  (a set's size is its asset's, a prop's is typed). */
+  private constrain() {
+    const o = this.selected, whole = !!o && keyOf(o) !== null, flat = !!o?.userData.actor
+    if (whole && this.gizmo.mode === 'scale') this.gizmo.setMode('translate')
+    const turn = this.gizmo.mode === 'rotate'
+    this.gizmo.showX = !(whole && turn)
+    this.gizmo.showZ = !(whole && turn)
+    this.gizmo.showY = !(flat && !turn)
+    this.gizmo.setSpace(whole && !turn ? 'world' : 'local')
+  }
+  get gizmoMode() { return this.gizmo.mode as GizmoMode }
   private updateBox() {
     const o = this.selected
     this.box.visible = !!o
@@ -1158,6 +1226,10 @@ export class View3D {
 }
 
 /** An object by its path under `base` (child indices). */
+/** The key of a set piece (its group) or a stand-in: its layer's id; null for anything else. */
+const keyOf = (o: THREE.Object3D): string | null =>
+  o.userData.actor ? o.userData.key as string : typeof o.userData.piece === 'string' ? o.userData.piece as string : null
+
 function byPathIn(base: THREE.Object3D, path: string): THREE.Object3D | null {
   let x: THREE.Object3D | undefined = base
   for (const i of path.split('/').filter(Boolean).map(Number)) x = x?.children[i]

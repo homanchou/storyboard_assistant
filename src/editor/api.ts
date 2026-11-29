@@ -30,9 +30,9 @@ export type CharSpec = { height: number; color: string; heads: number; shoulders
 export type Stance = 'stand' | 'sit' | 'kneel' | 'crouch' | 'floor'
 /** A character in a frame: its stand-in (a copy of the asset's, as it was when placed or last updated), how it stands,
  *  and where its feet are on the floor of the frame's scene (m, the scene's world). */
-export type SmartChar = { kind: 'char'; asset: string; spec: CharSpec; stance: Stance; pos: V3 }
+export type SmartChar = { kind: 'char'; asset: string; spec: CharSpec; stance: Stance; pos: V3; yaw?: number } // (yaw: turned, radians; none: facing the camera)
 /** A prop: a placeholder box standing on the scene's floor (w, d, h in m), to draw a thing on at its place in the set. */
-export type SmartProp = { kind: 'prop'; asset: ''; size: V3; pos: V3 }
+export type SmartProp = { kind: 'prop'; asset: ''; size: V3; pos: V3; yaw?: number }
 /** A set piece in a frame: a 3D asset standing in the frame's world, its floor at pos (m), turned by yaw (radians),
  *  with its objects' edits and lights (paths and keys as in its own file). */
 export type SmartSet = { kind: 'set'; asset: string; pos: V3; yaw: number; edits: SceneEdits; lights: Record<string, boolean> }

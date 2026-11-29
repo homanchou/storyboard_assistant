@@ -239,7 +239,7 @@ export default function Workspace(props: Props) {
     }
     const l = active()!
     if (l.scene) return p.current.onStatus(SCENE_NO_DRAW)
-    if (l.smart?.kind === 'set') return // (a set piece moves in 3D: its panel, later the gizmo)
+    if (l.smart?.kind === 'set') return // (a set piece moves in 3D: the camera tool's gizmo, or its panel)
     if (isAnchor(l)) hit = { kind: 'move' } // (a character or prop only moves on the floor: its size comes from the camera)
     p.current.onBeforeChange(isAnchor(l) ? `Move ${l.name}` : 'Transform')
     if (hit.kind === 'move') drag.current = { kind: 'move', layer: l, start: f, m0: [...l.matrix] }

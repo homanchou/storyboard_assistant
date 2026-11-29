@@ -18,7 +18,7 @@ import ProjectDialog, { type ProjectChanges } from './ProjectDialog'
 import ModelScaleDialog from './ModelScaleDialog'
 import AssetWindow, { type WindowOpen } from './AssetWindow'
 import { bake, poseOf } from './cards'
-import SceneEditor, { piecesKey, piecesOf, shootSets, type Shot } from './SceneEditor'
+import SceneEditor, { piecesKey, piecesLoadKey, piecesOf, shootSets, type Shot } from './SceneEditor'
 import CharacterDialog from './CharacterDialog'
 import { CHAR_COLORS, DEFAULT_CHAR, STANCES, feetAt, floorAhead, floorAt, charDepth, gridGlb, renderAnchor, toneFill } from './character'
 import { editDist, fmtDist, parseDist, setUnits, unitLabel, units } from './units'
@@ -1255,9 +1255,8 @@ export default function Editor() {
       d.layers.push(l)
       d.activeId = l.id
       setStage(null)
-      setTool('move')
       changed(l)
-      setStatus(`${a.name} stands ${fmtDist(r.depth)} from the camera. Drag it to move it on the floor; draw on it to sketch them`)
+      setStatus(`${a.name} stands ${fmtDist(r.depth)} from the camera. Move or turn them with the gizmo; draw on them to sketch them`)
     } catch (e) { setStatus(`Could not add ${a.name}: ${(e as Error).message}`) }
   }
   /** A prop: a see-through box on the floor (straight ahead), to draw a thing on where it stands in the set. */
@@ -1278,9 +1277,8 @@ export default function Editor() {
       d.layers.push(l)
       d.activeId = l.id
       setStage(null)
-      setTool('move')
       changed(l)
-      setStatus(`${l.name} is ${fmtDist(r.depth)} from the camera. Drag it to move it on the floor; set its size under Layers; draw on it`)
+      setStatus(`${l.name} is ${fmtDist(r.depth)} from the camera. Move or turn it with the gizmo; set its size under Layers; draw on it`)
     } catch (e) { setStatus(`Could not add a prop: ${(e as Error).message}`) }
   }
   const setPropSize = (l: Layer, i: number, m: number) => {
@@ -1313,6 +1311,24 @@ export default function Editor() {
     const F2 = feetAt(l.smart, pose, d), k = z0 / (l.depth ?? z0)
     const T = mul(translate(F2.x, F2.y), mul([k, 0, 0, k, 0, 0], translate(-F0.x, -F0.y)))
     for (const c of kidsOf(d, l)) { c.matrix = mul(T, c.matrix); c.bounds = null }
+    changed(l)
+    setStatus(`${l.name} is now ${fmtDist(l.depth ?? 0)} from the camera`)
+  }
+  /** A character (a prop) moved or turned in 3D (the camera tool's gizmo): its layers go along, as when dragged. */
+  const placeAnchor = (l: Layer, pos: V3, yaw: number) => {
+    const d = docRef.current
+    const sm = d && sceneOf(d)?.smart
+    if (!d || (l.smart?.kind !== 'char' && l.smart?.kind !== 'prop') || sm?.kind !== '3d') return
+    pushUndo(`Move ${l.name}`)
+    const pose = poseOf(sm)
+    const F0 = feetAt(l.smart, pose, d), z0 = l.depth ?? 1
+    l.smart = { ...l.smart, pos: [pos[0], l.smart.pos[1], pos[2]], yaw }
+    redrawChar(d, l)
+    const F2 = feetAt(l.smart, pose, d), k = z0 / (l.depth ?? z0)
+    if (F0.z > 0 && F2.z > 0) {
+      const T = mul(translate(F2.x, F2.y), mul([k, 0, 0, k, 0, 0], translate(-F0.x, -F0.y)))
+      for (const c of kidsOf(d, l)) { c.matrix = mul(T, c.matrix); c.bounds = null }
+    }
     changed(l)
     setStatus(`${l.name} is now ${fmtDist(l.depth ?? 0)} from the camera`)
   }
@@ -1495,7 +1511,7 @@ export default function Editor() {
   /** A click on a smart layer opens its asset again, as the layer was made: a placed picture in the asset window, the
    *  smart scene in the scene editor (live). */
   const openSmart = (l: Layer) => {
-    if (isGroup(l)) { closeWin(); setStage(null); if (isAnchor(l)) setTool('move'); return } // (moved right in the frame, or in its panel)
+    if (isGroup(l)) { closeWin(); setStage(null); setTool('camera'); return } // (moved in 3D: the camera tool's gizmo)
     if (l.scene) { closeWin(); setPicking(false); return setTool('camera') }
     const sm = l.smart!
     const a = sm.kind === '3d' ? null : assetsRef.current.find((x) => x.id === sm.asset)
@@ -1753,7 +1769,7 @@ export default function Editor() {
   const sceneStage = (() => {
     if (tool === 'camera' && doc?.kind === 'frames') {
       const sc = sceneOf(doc)
-      return sc?.smart?.kind === '3d' ? { key: `f:${doc.id}:${piecesKey(piecesOf(doc), assets)}`, asset: null, live: { doc, version }, start: sc.smart } : null
+      return sc?.smart?.kind === '3d' ? { key: `f:${doc.id}:${piecesLoadKey(piecesOf(doc), assets)}`, asset: null, live: { doc, version }, start: sc.smart } : null
     }
     if (stage?.kind !== 'asset') return null
     const a = assets.find((x) => x.id === stage.assetId)
@@ -1763,7 +1779,8 @@ export default function Editor() {
   // a drawn layer became the active one (picked, added, pasted): the drawing tools come back
   useEffect(() => {
     if (stage && active && !active.scene) setStage(null)
-    if (tool === 'camera' && active && !active.scene) setTool('move')
+    if (tool === 'camera' && active && !active.scene && !isGroup(active)) setTool('move')
+    if (tool !== 'camera' && active && isGroup(active) && doc?.kind === 'frames' && sceneOf(doc)?.smart?.kind === '3d' && !stage) setTool('camera')
   }, [doc?.activeId]) // eslint-disable-line react-hooks/exhaustive-deps
   // the camera tool on a frame with no 3D world yet: it gets the floor
   useEffect(() => {
@@ -1832,6 +1849,9 @@ export default function Editor() {
           openFrame={!sceneStage.live && doc?.kind === 'frames' ? short(doc.name, 22) : null}
           onCommit={(s) => sceneCommit(sceneStage.live!.doc.id, s)} onNewFrame={(s) => sceneNewFrame(s, sceneStage.live?.doc)}
           onUseInFrame={() => { const a = sceneStage.asset; setStage(null); if (a) addSet(a) }}
+          selected={sceneStage.live && active && isGroup(active) ? active.id : null}
+          onPick={(key) => { const d = docRef.current, l = key ? d?.layers.find((x) => x.id === key) : null; if (d && l && d.activeId !== l.id) { d.activeId = l.id; bump() } else if (d && !key && active && isGroup(active)) { d.activeId = sceneOf(d)?.id ?? d.activeId; bump() } }}
+          onPlace={(key, pos, yaw) => { const l = docRef.current?.layers.find((x) => x.id === key); if (!l) return; if (l.smart?.kind === 'set') placeSet(l, pos, yaw); else placeAnchor(l, pos, yaw) }}
           onSaveModel={saveModel} onStatus={setStatus} onClose={() => { setStage(null); if (tool === 'camera') setTool('move') }} />
       ) : <>
         <aside className="ed-tools">
@@ -1981,7 +2001,7 @@ export default function Editor() {
                 {ch && sm ? (
                   <div className="ch-panel">
                     <p className="ed-hint">{active === ch
-                      ? <>{ch.name}: {fmtDist(sm.spec.height)} tall, standing {fmtDist(ch.depth ?? 0)} from the camera. Drag it in the frame to move it on the floor; draw on it to sketch them.</>
+                      ? <>{ch.name}: {fmtDist(sm.spec.height)} tall, standing {fmtDist(ch.depth ?? 0)} from the camera. Move or turn them with the gizmo in the view; draw on them to sketch them.</>
                       : <>Inside {ch.name}, {fmtDist(ch.depth ?? 0)} from the camera: it goes where {ch.name} goes.</>}</p>
                     <div className="ed-seg ch-stances" role="group" aria-label="Stance">
                       {STANCES.map((s) => <button key={s.id} className={sm.stance === s.id ? 'on' : ''} title={s.hint} onClick={() => setStance(ch, s.id)}>{s.label}</button>)}
@@ -1996,7 +2016,7 @@ export default function Editor() {
                 ) : ch && pr ? (
                   <div className="ch-panel">
                     <p className="ed-hint">{active === ch
-                      ? <>{ch.name}, {fmtDist(ch.depth ?? 0)} from the camera. Drag it in the frame to move it on the floor; draw on it.</>
+                      ? <>{ch.name}, {fmtDist(ch.depth ?? 0)} from the camera. Move or turn it with the gizmo in the view; draw on it.</>
                       : <>Inside {ch.name}, {fmtDist(ch.depth ?? 0)} from the camera: it goes where {ch.name} goes.</>}</p>
                     <div className="ch-size">
                       {(['Width', 'Depth', 'Height'] as const).map((label, i) => (
@@ -2308,9 +2328,9 @@ function LayerRow({ layer, active, live, dropMark, pegsOff, onSelect, onToggle, 
         : <span onDoubleClick={() => setEditing(true)}>{layer.name}</span>}
       {!layer.scene && !layer.parent && layer.depth !== undefined && <span className="ed-layer-depth" title="Its depth: the smart scene covers it where the scene is nearer">{fmtDist(layer.depth, 1)}</span>}
       {layer.smart && <span className={`ed-layer-smart k${layer.smart.kind}`} title={layer.scene
-        ? 'Smart scene: click to edit it' : layer.smart.kind === 'char' ? 'Character: drag it in the frame to move it on the floor; draw on it to sketch'
-        : layer.smart.kind === 'prop' ? 'Prop: drag it in the frame to move it on the floor; draw on it'
-        : layer.smart.kind === 'set' ? 'Set piece: place it in its panel; draw on it'
+        ? 'The frame\'s 3D view: click for the camera' : layer.smart.kind === 'char' ? 'Character: click to move or turn them in 3D; draw on them to sketch'
+        : layer.smart.kind === 'prop' ? 'Prop: click to move or turn it in 3D; draw on it'
+        : layer.smart.kind === 'set' ? 'Set piece: click to move or turn it in 3D (or type its place in its panel); draw on it'
         : 'Placed picture: click to place it again'}>{layer.smart.kind === '3d' ? '3D' : layer.smart.kind === 'char' ? 'Char' : layer.smart.kind === 'prop' ? 'Prop' : layer.smart.kind === 'set' ? 'Set' : '2D'}</span>}
     </li>
   )

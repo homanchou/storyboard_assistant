@@ -16,6 +16,8 @@ import { View3D, normStyle, toneSteps, DEFAULT_STYLE, type GizmoMode, type NavSt
 import { borderIn, store, useSize, clamp } from './AssetWindow'
 import { alphaBox, isAnchor, sceneOf, shown, DEFAULT_DEPTH, type FrameDoc } from './doc'
 import { plant, poseOf } from './cards'
+import { standIn } from './character'
+import * as THREE from 'three'
 import type { Asset, SceneEdits, Smart3D, SmartSet, StyleJson, V3 } from './api'
 
 const NAV = 'storyboard.nav3d'
@@ -30,6 +32,10 @@ export type Shot = { canvas: HTMLCanvasElement; zbuf: Float32Array; smart: Smart
   set?: { asset: string; edits: SceneEdits; lights: Record<string, boolean> }
   depths?: Record<string, number> } // (each set piece's middle's distance from the camera, m, by its layer)
 
+/** A camera as compared for changes (whatever order its fields were saved in). */
+const sig = (s: Smart3D) => JSON.stringify([s.rig.yaw, s.rig.pitch, s.rig.dist, s.rig.target, { ...NO_MOVE, ...s.moves }, s.lens,
+  Object.entries(normStyle(s.style)).sort(([a], [b]) => a.localeCompare(b)), s.ground ?? 0].map((v) => (typeof v === 'number' ? Math.round(v * 1e5) / 1e5 : v)))
+
 const depthsOf = (x: View3D, pieces: SetPiece[]) => {
   const out: Record<string, number> = {}
   for (const p of pieces) { const z = x.pieceDepth(p.key); if (z !== null) out[p.key] = Math.round(z * 100) / 100 }
@@ -40,7 +46,10 @@ const depthsOf = (x: View3D, pieces: SetPiece[]) => {
 export type SetPiece = { key: string; smart: SmartSet; visible: boolean }
 export const piecesOf = (d: FrameDoc): SetPiece[] =>
   d.layers.flatMap((l) => (l.smart?.kind === 'set' ? [{ key: l.id, smart: l.smart, visible: l.visible }] : []))
-/** What the 3D view of a frame's sets depends on (it is built again when this changes). */
+/** What a live view of a frame's sets is loaded from (places are not: they are set in place). */
+export const piecesLoadKey = (ps: SetPiece[], assets: Asset[]) =>
+  JSON.stringify(ps.filter((p) => p.visible).map((p) => [p.key, p.smart.asset, p.smart.edits, p.smart.lights, assets.find((a) => a.id === p.smart.asset)?.scale ?? 1]))
+/** What a picture of a frame's sets depends on. */
 export const piecesKey = (ps: SetPiece[], assets: Asset[]) =>
   JSON.stringify(ps.filter((p) => p.visible).map((p) => [p.key, p.smart, assets.find((a) => a.id === p.smart.asset)?.scale ?? 1]))
 
@@ -99,6 +108,9 @@ type Props = {
   onCommit: (s: Shot) => void // (live) the frame's camera or look changed
   onNewFrame: (s: Shot) => void
   onUseInFrame: () => void // (not live) the asset into the open frame, as a set piece
+  selected?: string | null // (live) the set piece, character or prop (its layer) with the gizmo on it
+  onPick?: (key: string | null) => void // (live) a set piece or stand-in clicked in the view (null: nothing there)
+  onPlace?: (key: string, pos: V3, yaw: number) => void // (live) one moved or turned with the gizmo
   onSaveModel: (name: string, glb: ArrayBuffer) => Promise<void>
   onStatus: (s: string) => void
   onClose: () => void
@@ -160,7 +172,7 @@ export default function SceneEditor(props: Props) {
 
   // live: a moment after the last change (and not while a button is held), the frame gets the new view (its drawn
   // layers redrawn for it: everything moves with the camera)
-  const committed = useRef(start ? JSON.stringify(start) : '')
+  const committed = useRef(start ? sig(start) : '')
   const timer = useRef(0)
   const held = useRef(false)
   const schedule = () => {
@@ -172,7 +184,7 @@ export default function SceneEditor(props: Props) {
     if (held.current) return schedule()
     const m = meta()
     if (!m || cur.current.state !== 'ready') return
-    const json = JSON.stringify(m)
+    const json = sig(m)
     if (json === committed.current) return
     committed.current = json
     const s = shot()
@@ -182,7 +194,7 @@ export default function SceneEditor(props: Props) {
   const revert = () => {
     const x = v.current, st = cur.current.props.start
     if (!x || !st) return
-    committed.current = JSON.stringify(st)
+    committed.current = sig(st)
     x.setRig(st.rig)
     setMoves({ ...NO_MOVE, ...st.moves })
     setLens(st.lens)
@@ -201,6 +213,7 @@ export default function SceneEditor(props: Props) {
     view3.aspect = frame.width / frame.height
     view3.setSize(view.current!.clientWidth, view.current!.clientHeight)
     view3.onChange = () => { tick((n) => n + 1); schedule() }
+    view3.onPlaced = (key, pos, yaw) => cur.current.props.onPlace?.(key, pos, yaw)
     let stop = false
     ;(async () => {
       try {
@@ -235,9 +248,38 @@ export default function SceneEditor(props: Props) {
   useEffect(() => {
     const x = v.current
     if (!live || !start || !x || state !== 'ready') return
-    if (JSON.stringify(start) === committed.current) return
+    if (sig(start) === committed.current) return
     revert()
   }, [start, state]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  // live: the sets where the frame has them (moved in their panels, or undone), its characters and props as stand-ins,
+  // the gizmo on the selected one
+  useEffect(() => {
+    const x = v.current
+    if (!x || !live || state !== 'ready') return
+    const d = live.doc, sm = sceneOf(d)?.smart
+    const ps = piecesOf(d), now = JSON.stringify(ps.map((p) => [p.key, p.smart.pos, p.smart.yaw]))
+    let moved = now !== placed.current // (moved with the gizmo: in place already, but the floor is found again)
+    placed.current = now
+    for (const p of ps) {
+      const o = x.piece(p.key)
+      if (!o) continue
+      const f = new THREE.Vector3(0, 0, 1).applyQuaternion(o.quaternion)
+      if (o.position.distanceTo(new THREE.Vector3(...p.smart.pos)) > 1e-4 || Math.abs(Math.atan2(f.x, f.z) - p.smart.yaw) > 1e-4) {
+        x.placePiece(p.key, p.smart.pos, p.smart.yaw)
+        moved = true
+      }
+    }
+    if (moved) x.refresh()
+    if (sm?.kind === '3d') {
+      const pose = poseOf(sm)
+      x.setActors(d.layers.flatMap((l) => (shown(l) && (l.smart?.kind === 'char' || l.smart?.kind === 'prop') ? [{ key: l.id, obj: standIn(l.smart, pose) }] : [])))
+    }
+    x.selectKey(props.selected ?? null)
+    tick((n) => n + 1)
+  }, [live?.version, live?.doc, state, props.selected]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  const placed = useRef('')
 
   // the frame's drawn layers over the view, each cut (on the GPU, as the camera moves) where the scene is nearer
   const b = borderIn(size.w, size.h, frame.width / frame.height)
@@ -246,7 +288,7 @@ export default function SceneEditor(props: Props) {
     if (!x) return
     const d = live?.doc
     const sm = d && sceneOf(d)?.smart, pose = sm?.kind === '3d' ? poseOf(sm) : null
-    x.setLayers(!d || !showLayers ? [] : d.layers.filter((l) => shown(l) && !l.scene).map((l) => {
+    x.setLayers(!d || !showLayers ? [] : d.layers.filter((l) => shown(l) && !l.scene && l.id !== props.selected).map((l) => {
       // a picture on a card in the world, at its depth as the frame's camera sees it: a moved camera sees it in perspective
       const st = pose ? plant(l, pose, d, l.depth ?? DEFAULT_DEPTH) : null
       if (st) return { card: st, opacity: l.opacity, front: l.depth === undefined }
@@ -259,12 +301,13 @@ export default function SceneEditor(props: Props) {
       g.drawImage(l.canvas, 0, 0)
       return { canvas: c, depth: l.depth, opacity: l.opacity }
     }), d?.height ?? frame.height)
-  }, [live?.version, live?.doc, showLayers, state]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [live?.version, live?.doc, showLayers, state, props.selected]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // the mouse
   const down = (e: React.PointerEvent<HTMLDivElement>) => {
     const x = v.current
-    if (!x || state !== 'ready' || x.overGizmo()) return
+    const vr = e.currentTarget.getBoundingClientRect()
+    if (!x || state !== 'ready' || x.overGizmo(e.clientX - vr.left, e.clientY - vr.top)) return
     let mode = View3D.gesture(nav, e)
     if (!mode) return
     e.preventDefault()
@@ -287,9 +330,12 @@ export default function SceneEditor(props: Props) {
       window.removeEventListener('pointerup', up)
       held.current = false
       if (mode === 'pick' && !moved) {
-        const o = x.pick(x0 - r.left, y0 - r.top)
-        x.select(o)
-        if (o) setTab('objects')
+        if (live) cur.current.props.onPick?.(x.pickKey(x0 - r.left, y0 - r.top))
+        else {
+          const o = x.pick(x0 - r.left, y0 - r.top)
+          x.select(o)
+          if (o) setTab('objects')
+        }
       }
       tick((n) => n + 1)
       if (moved) schedule()
@@ -312,8 +358,8 @@ export default function SceneEditor(props: Props) {
       if (modes[k]) { setGizmo(modes[k]); x.setGizmo(modes[k]) }
       else if (k === 'f' || k === '.') x.home(x.selected)
       else if (k === 'home') x.home()
-      else if ((k === 'h' || k === 'delete') && x.selected) { x.setHidden(x.selected, true); x.select(null) }
-      else if (k === 'escape') x.select(null)
+      else if ((k === 'h' || k === 'delete') && x.selected && !cur.current.props.live) { x.setHidden(x.selected, true); x.select(null) }
+      else if (k === 'escape') { if (cur.current.props.live) cur.current.props.onPick?.(null); else x.select(null) }
       else done = false
       if (done) { e.preventDefault(); e.stopImmediatePropagation(); schedule() }
     }
@@ -369,6 +415,17 @@ export default function SceneEditor(props: Props) {
               <div className="m3-primes">{PRIMES.map((mm) => <button key={mm} className={lens === mm ? 'on' : ''} onClick={() => setLens(mm)}>{mm}</button>)}</div>
             </div>
             <button className="ed-btn" onClick={() => x?.home()} disabled={state !== 'ready'}><RotateCcw size={14} /> Frame everything (Home)</button>
+            {live && (sel ? (
+              <div className="aw-sel">
+                <b>{live.doc.layers.find((l) => l.id === props.selected)?.name ?? 'Selected'}</b>
+                <div className="aw-gizmo">
+                  {([['translate', <Move3d size={14} key="m" />, `Move (${nav === 'maya' ? 'W' : 'G'})`], ['rotate', <Rotate3d size={14} key="r" />, `Turn (${nav === 'maya' ? 'E' : 'R'})`]] as const).map(([m, icon, label]) => (
+                    <button key={m} className={`ed-btn ${x?.gizmoMode === m ? 'on' : ''}`} onClick={() => { setGizmo(m); x!.setGizmo(m) }}>{icon} {label}</button>
+                  ))}
+                </div>
+                <p className="ed-hint">{sel.userData.actor ? 'Slides on the floor and turns. Its layers go with it.' : 'Moves anywhere (up and down too) and turns. Its layers go with it.'} Esc lets go.</p>
+              </div>
+            ) : <p className="ed-hint">Click a set piece, character or prop in the view (or its layer) to move or turn it.</p>)}
           </>}
 
           {tab === 'objects' && !live && <>

@@ -102,6 +102,15 @@ function lit(scene: THREE.Scene, cam: THREE.Camera, at: THREE.Vector3) {
   scene.add(key, key.target)
 }
 
+/** A character's or a prop's stand-in where it stands: its origin at its feet (the middle of its base), turned by its
+ *  yaw (facing the camera when it has none). */
+export function standIn(sm: SmartChar | SmartProp, cam: Pose) {
+  const g = sm.kind === 'char' ? peg(sm.spec, sm.stance) : propBox(sm)
+  g.position.set(...sm.pos)
+  g.rotation.y = sm.yaw ?? Math.atan2(cam.position.x - sm.pos[0], cam.position.z - sm.pos[2])
+  return g
+}
+
 /** The stand-in as the frame's camera sees it (frame size, clear around it), and how far from the camera it stands
  *  (m along the view: the scene hides it where the scene is nearer). */
 export function renderChar(sm: SmartChar, cam: Pose, f: Frame) {
@@ -110,9 +119,7 @@ export function renderChar(sm: SmartChar, cam: Pose, f: Frame) {
   camera.quaternion.copy(cam.quaternion)
   camera.updateMatrixWorld()
   const scene = new THREE.Scene()
-  const g = peg(sm.spec, sm.stance)
-  g.position.set(...sm.pos)
-  g.rotation.y = Math.atan2(cam.position.x - sm.pos[0], cam.position.z - sm.pos[2]) // (facing the camera)
+  const g = standIn(sm, cam)
   scene.add(g)
   lit(scene, camera, g.position)
   const r = renderer(f.width, f.height)
@@ -153,9 +160,7 @@ export function renderAnchor(sm: SmartChar | SmartProp, cam: Pose, f: Frame) {
   camera.quaternion.copy(cam.quaternion)
   camera.updateMatrixWorld()
   const scene = new THREE.Scene()
-  const g = propBox(sm)
-  g.position.set(...sm.pos)
-  g.rotation.y = Math.atan2(cam.position.x - sm.pos[0], cam.position.z - sm.pos[2])
+  const g = standIn(sm, cam)
   scene.add(g)
   lit(scene, camera, g.position)
   const r = renderer(f.width, f.height)
