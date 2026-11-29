@@ -12,7 +12,7 @@ import { useEffect, useRef, useState } from 'react'
 import { Box, Camera, ChevronLeft, ChevronRight, Loader2, Pause, Play, X } from 'lucide-react'
 import type { Asset, Project, Smart3D } from './api'
 import { composite, ctx2d, sceneOf, shown, DEFAULT_DEPTH, type FrameDoc } from './doc'
-import { plant, poseOf, type Pose } from './cards'
+import { plant, planeOf, poseOf, type Pose } from './cards'
 import { View3D, normStyle, type LiveLayer, type NavStyle } from './view3d'
 import { loadSets, piecesKey, piecesOf, type SetPiece } from './SceneEditor'
 import { store, useSize } from './AssetWindow'
@@ -73,7 +73,7 @@ export default function Preview({ project, assets, getDoc, startAt, mode: mode0,
           const cards: LiveLayer[] = []
           if (pose) for (const l of d.layers) {
             if (l.scene || !shown(l, d.layers) || l.smart?.kind === 'set') continue
-            const c = plant(l, pose, d, l.depth ?? DEFAULT_DEPTH)
+            const c = plant(l, pose, d, l.depth ?? DEFAULT_DEPTH, planeOf(d.layers, l, pose))
             if (c) cards.push({ card: c, opacity: l.opacity, front: l.depth === undefined })
           }
           const text = project.frames.find((f) => f.id === id)?.text ?? {}

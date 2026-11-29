@@ -474,6 +474,10 @@ export class EditorStore {
       if (typeof l.parent === 'string' && l.parent) layer.parent = safeName(l.parent) // (drawn inside a character layer)
       if (typeof l.of === 'string' && l.of) layer.of = safeName(l.of) // (made from that layer: its tone fill)
       if (typeof l.standIn === 'boolean') layer.standIn = l.standIn // (a smart layer's own picture shown)
+      const v3 = (a) => Array.isArray(a) && a.length === 3 && a.every((x) => typeof x === 'number' && Number.isFinite(x))
+      if (l.plane === 'view') layer.plane = 'view' // (a drawn layer: what it lies on in the world)
+      else if (l.plane && v3(l.plane.o) && v3(l.plane.n) && ['upright', 'floor', 'wall', 'ceiling', 'surface'].includes(l.plane.on))
+        layer.plane = { o: l.plane.o, n: l.plane.n, on: l.plane.on }
       return layer
     })
     const keep = new Set(layers.flatMap((l) => [l.file, l.zfile])) // (a .src.png of the earlier standing layers goes)

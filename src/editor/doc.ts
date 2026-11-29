@@ -2,8 +2,10 @@
  * The open frame: layers with their own pixels (a canvas) and a 2D transform (frame px = matrix * layer px),
  * like a Photoshop layer after free transform, but the transform stays editable.
  */
-import type { SmartMeta } from './api'
+import type { SmartMeta, V3 } from './api'
 export type Mat = [number, number, number, number, number, number]
+/** What a drawn layer lies on in the world (picked from the scene, or upright): a point and the way it faces (m). */
+export type DrawPlane = { o: V3; n: V3; on: 'upright' | 'floor' | 'wall' | 'ceiling' | 'surface' }
 export type Pt = { x: number; y: number }
 
 export type Layer = {
@@ -25,6 +27,8 @@ export type Layer = {
   of?: string // made from this (drawn) layer: its tone fill, kept right under it and shown inside it in Layers
   standIn?: boolean // (a character, prop or set piece) false: its own picture (stand-in, box, 3D model) is hidden; its eye
   // (visible) is its folder's: it hides the folder, drawings and all
+  plane?: DrawPlane | 'view' // (a drawn layer) what it lies on in the world when the camera moves; 'view': square to the
+  // view at its depth; none: that, or inside a character or a prop, upright through its feet (cards.ts planeOf)
 }
 
 export type FrameDoc = {

@@ -120,7 +120,7 @@ The tabs sit at the top, in this order, after the project menu. They replace tod
 - **Top bar:** the Image menu (adjustments and filters) shows only in this tab.
 - **Bottom:** the timeline, with onion skins and Insert tween.
 
-### Bulk (was Preview): work on every frame at once (as built)
+### Animatic (was Preview, then Bulk): work on every frame at once (as built)
 - **The list:** every shot on the timeline, each with its picture, its dialogue and its action, typed straight in.
   - "Only shots without dialogue" keeps the shots that had none when it was ticked.
   - Clicking a picture opens that frame in Storyboarding.

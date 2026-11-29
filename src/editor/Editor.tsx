@@ -10,10 +10,11 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { PersonStanding, Layers3, Box, Brush as BrushIcon, ChevronDown as Caret, Copy, Eraser, Eye, EyeOff, FilePlus2, Film, FolderOpen, ImagePlus, Lasso, LogOut, MousePointer2,
   Info, Plus, RectangleHorizontal, Settings, Ruler, Redo2, RotateCcw, SunMedium, Trash2, Undo2, Wand2, Sparkles, X, ArrowLeftRight, ChevronUp, ChevronDown, Loader2,
-  Image as ImageIcon, Crosshair, Play, UserPlus, PaintBucket, Video, Archive } from 'lucide-react'
+  Image as ImageIcon, Crosshair, Play, UserPlus, PaintBucket, Video, Archive, Grid3x3 } from 'lucide-react'
 import AdjustPanel, { ADJUSTMENTS, type AdjKind, type Preview, type Target } from './Adjust'
 import { api, readFileAsDataUrl, type SceneObject, type Asset, type DocKind, type FrameInfo, type FrameJson, type FrameText, type LayerJson, type Project, type Smart3D, type SmartMeta, type CharSpec, type SmartChar, type SmartProp, type SmartSet, type Stance, type V3 } from './api'
 import ShotList from './ShotList'
+import InlineName from './InlineName'
 import { DuplicateIcon } from './icons'
 import { isObject, objectOf, sharedSigs, takeShared } from './objects'
 import { refit, type Shape } from './FrameShape'
@@ -21,7 +22,7 @@ import ProjectDialog, { type ProjectChanges } from './ProjectDialog'
 import ModelScaleDialog from './ModelScaleDialog'
 import ArchiveDialog from './ArchiveDialog'
 import AssetWindow, { type WindowOpen } from './AssetWindow'
-import { bake, poseOf } from './cards'
+import { bake, movePlane, onPlaneAt, planeGrid, planeOf, poseOf, project as toPx, unproject, uprightAt } from './cards'
 import SceneEditor, { piecesKey, piecesOf, shootSets, type Shot } from './SceneEditor'
 import CharacterDialog from './CharacterDialog'
 import { CHAR_COLORS, DEFAULT_CHAR, STANCES, feetAt, floorAhead, floorAt, charDepth, gridGlb, renderAnchor, toneFill } from './character'
@@ -38,7 +39,7 @@ import Filters from './Filters'
 import { shown,
   cloneLayer, composite, ctx2d, IDENTITY, imageData, loadImage, newCanvas, newLayer,
   polygonPath, uid, alphaBox, cloneCanvas, sceneOf, DEFAULT_DEPTH, encodeZ, decodeZ, sceneDepthAt, toFrameCanvas, type FrameDoc, type Layer, type Pt,
-  apply, isAnchor, isGroup, mul, translate,
+  apply, isAnchor, isGroup, mul, translate, alphaAt, contentBounds, type DrawPlane,
 } from './doc'
 import Workspace, { isPaintTool, type Tool } from './Workspace'
 import { fromRedraw, inkOnly, ONION_NEXT, ONION_PREV, paperClear, redrawSize, sameCamera, toRedraw, tweenShot } from './tween'
@@ -100,7 +101,8 @@ export default function Editor() {
   const [win, setWin] = useState<WindowOpen | null>(null)
   // the smart scene editor in place of the drawing tools and the frame: a frame's scene (live) or a 3D asset on its own
   const [stage, setStage] = useState<{ kind: 'frame'; docId: string } | { kind: 'asset'; assetId: string } | null>(null)
-  const [picking, setPicking] = useState(false) // the next click in the frame sets the active layer's depth
+  // the next click in the frame sets the active layer's depth, or its drawing plane (and depth)
+  const [picking, setPicking] = useState<false | 'depth' | 'plane'>(false)
   const [winFocus, setWinFocus] = useState(false) // the pointer went down in it last: its keys, not the storyboard's
   const closeWin = useCallback(() => { setWin(null); setWinFocus(false) }, [])
   const [pasteTo, setPasteTo] = useState<PasteTo>('layers')
@@ -184,7 +186,7 @@ export default function Editor() {
           const group = l.smart?.kind === 'char' || l.smart?.kind === 'prop' || l.smart?.kind === 'set'
           const old = group && l.standIn === undefined && !l.visible // (before folders: its eye hid only its own picture)
           return { id: l.id, name: l.name, visible: l.scene === true || l.visible || old, opacity: l.opacity, matrix: l.matrix ?? [...IDENTITY], canvas, dirty: false, // (the 3D view always shows: hide its sets instead)
-            note: l.note, smart: l.smart, depth: l.depth, parent: l.parent, of: l.of, ...(l.scene === true ? { scene: true, zbuf } : {}),
+            note: l.note, smart: l.smart, depth: l.depth, parent: l.parent, of: l.of, plane: l.plane, ...(l.scene === true ? { scene: true, zbuf } : {}),
             ...(group ? { standIn: old ? false : l.standIn !== false } : {}) } as Layer
         }))
         if (kind === 'frames') toScene(layers)
@@ -1208,7 +1210,7 @@ export default function Editor() {
           const frame = { width: d.width, height: d.height }
           for (const l of d.layers) {
             if (l.scene || isAnchor(l) || l.smart?.kind === 'set') continue
-            const b = bake(l, poseOf(sa), poseOf(now), frame, l.depth ?? DEFAULT_DEPTH)
+            const b = bake(l, poseOf(sa), poseOf(now), frame, l.depth ?? DEFAULT_DEPTH, planeOf(d.layers, l, poseOf(sa)))
             if (b) Object.assign(l, { canvas: b.canvas, matrix: b.matrix, depth: Math.round(b.depth * 100) / 100, dirty: true, bounds: null })
           }
           Object.assign(sc, { canvas: r.canvas, zbuf: r.zbuf, smart: now, matrix: [...IDENTITY], dirty: true, bounds: null, note: r.name })
@@ -1458,6 +1460,12 @@ export default function Editor() {
     return floorAt(c.pose, d, d.width / 2, d.height * 0.82, c.ground) ?? ahead
   }
   const kidsOf = (d: FrameDoc, c: Layer) => d.layers.filter((k) => k.parent === c.id)
+  /** The planes picked for the layers inside g go along with it: from `from` to `to`, turned `turn` (radians). */
+  const carryPlanes = (d: FrameDoc, g: Layer, from: V3, to: V3, turn: number) => {
+    for (const k of kidsOf(d, g)) if (k.plane && k.plane !== 'view') k.plane = movePlane(k.plane, from, to, turn)
+  }
+  /** Which way a character or a prop faces (radians): its yaw, else toward the camera. */
+  const yawOf = (sm: { pos: V3; yaw?: number }, pose: ReturnType<typeof poseOf>) => sm.yaw ?? Math.atan2(pose.position.x - sm.pos[0], pose.position.z - sm.pos[2])
   /** The character or prop a layer is (or is drawn inside). */
   const anchorOf = (d: FrameDoc, l: Layer) => (isGroup(l) ? l : l.parent ? d.layers.find((x) => x.id === l.parent && isGroup(x)) ?? null : null)
   /** Each character's layers right above it, in their order; a layer whose character is gone is on its own again. */
@@ -1588,8 +1596,9 @@ export default function Editor() {
       changed(l, false)
       return setStatus(`No floor there (it is above the horizon): ${l.name} stays where it was`)
     }
-    const z0 = l.depth ?? 1
+    const z0 = l.depth ?? 1, was = l.smart.pos
     l.smart = { ...l.smart, pos: inFront(d, pose, { ...l.smart, pos }) }
+    carryPlanes(d, l, was, l.smart.pos, 0)
     redrawChar(d, l)
     const F2 = feetAt(l.smart, pose, d), k = z0 / (l.depth ?? z0)
     const T = mul(translate(F2.x, F2.y), mul([k, 0, 0, k, 0, 0], translate(-F0.x, -F0.y)))
@@ -1604,8 +1613,9 @@ export default function Editor() {
     if (!d || (l.smart?.kind !== 'char' && l.smart?.kind !== 'prop') || sm?.kind !== '3d') return
     pushUndo(`Move ${l.name}`)
     const pose = poseOf(sm)
-    const F0 = feetAt(l.smart, pose, d), z0 = l.depth ?? 1
+    const F0 = feetAt(l.smart, pose, d), z0 = l.depth ?? 1, was = l.smart.pos, turn = yaw - yawOf(l.smart, pose)
     l.smart = { ...l.smart, pos: [pos[0], l.smart.pos[1], pos[2]], yaw }
+    carryPlanes(d, l, was, l.smart.pos, turn)
     redrawChar(d, l)
     const F2 = feetAt(l.smart, pose, d), k = z0 / (l.depth ?? z0)
     if (F0.z > 0 && F2.z > 0) {
@@ -1650,7 +1660,7 @@ export default function Editor() {
       const frame = { width: d.width, height: d.height }
       for (const l of d.layers) {
         if (l.scene || isAnchor(l) || l.smart?.kind === 'set') continue
-        const b = bake(l, poseOf(was), poseOf(s.smart), frame, l.depth ?? DEFAULT_DEPTH)
+        const b = bake(l, poseOf(was), poseOf(s.smart), frame, l.depth ?? DEFAULT_DEPTH, planeOf(d.layers, l, poseOf(was)))
         if (b) Object.assign(l, { canvas: b.canvas, matrix: b.matrix, depth: Math.round(b.depth * 100) / 100 })
         else Object.assign(l, { canvas: newCanvas(d.width, d.height), matrix: [...IDENTITY] })
         l.dirty = true
@@ -1703,8 +1713,9 @@ export default function Editor() {
     if (!d || l.smart?.kind !== 'set') return
     const c = await sceneCam(d)
     pushUndo(`Move ${l.name}`)
-    const old = l.smart.pos
+    const old = l.smart.pos, turn = yaw - (l.smart.yaw ?? 0)
     l.smart = { ...l.smart, pos, yaw }
+    carryPlanes(d, l, old, pos, turn)
     if (c) {
       const F0 = feetAt({ pos: old }, c.pose, d), F2 = feetAt({ pos }, c.pose, d)
       if (F0.z > 0 && F2.z > 0) {
@@ -1947,6 +1958,80 @@ export default function Editor() {
     const pic = thumb ? composite(d, { background: '#ffffff', scale: Math.min(1, 320 / d.width) }).toDataURL('image/jpeg', 0.85) : undefined
     await api.saveFrame(p.slug, body, pic, d.kind).catch(() => d.layers.forEach((l) => (l.dirty = true)))
   }
+  /** The layer drawing goes on now: the active one (a character's, prop's or set's: its top drawing layer). */
+  const drawTarget = () => {
+    const l = active
+    if (!l || l.scene) return null
+    return isGroup(l) ? drawOn(l) : l
+  }
+  /** The drawing plane picker (P): the next click in the frame gives the layer drawn on what it lies on there, and its
+   *  depth: a stand-in (upright with it), something of the scene (that surface: a wall, a table top…) or the floor.
+   *  Then back to drawing. */
+  const pickPlaneAt = (at: Pt) => {
+    setPicking(false)
+    if (!isPaintTool(tool)) setTool('brush')
+    const d = docRef.current, sm = d && sceneOf(d)?.smart
+    if (!d || sm?.kind !== '3d') return
+    const l = drawTarget()
+    if (!l) return
+    const pose = poseOf(sm), f = { width: d.width, height: d.height }, name = `"${short(l.name, 24)}"`
+    const inAnchor = !!l.parent && d.layers.some((x) => x.id === l.parent && isAnchor(x)) // (its depth is its character's)
+    const put = (plane: DrawPlane | 'view' | undefined, depth: number | null, text: string) => {
+      pushUndo('Drawing plane')
+      l.plane = plane
+      if (depth !== null && !inAnchor) l.depth = Math.round(depth * 100) / 100
+      changed(l, false)
+      setStatus(text)
+    }
+    // a stand-in there: upright with it
+    const who = [...d.layers].reverse().find((a) => isAnchor(a) && shown(a, d.layers) && alphaAt(a, at) > 24)
+    if (who?.smart?.kind === 'char' || who?.smart?.kind === 'prop') {
+      return put(l.parent === who.id ? undefined : uprightAt(who.smart.pos, pose), who.depth ?? null,
+        `${name} now stands upright with ${who.name}: it stays upright, square to the floor, when the camera moves`)
+    }
+    // something of the scene: its surface there (its slope from the distances around the point)
+    const z = sceneDepthAt(d, at)
+    if (z !== null) {
+      const P = (x: number, y: number) => { const q = sceneDepthAt(d, { x, y }); return q === null || Math.abs(q - z) > z * 0.08 ? null : unproject(pose, f, x, y, q) }
+      const c = unproject(pose, f, at.x, at.y, z), k = 10
+      const xa = P(at.x + k, at.y) ?? c, xb = P(at.x - k, at.y) ?? c, ya = P(at.x, at.y + k) ?? c, yb = P(at.x, at.y - k) ?? c
+      const n = xa.clone().sub(xb).cross(ya.clone().sub(yb))
+      if (n.lengthSq() > 1e-10) {
+        n.normalize()
+        if (n.dot(pose.position.clone().sub(c)) < 0) n.negate()
+        let on: DrawPlane['on'] = 'surface'
+        if (n.y > 0.9) { n.set(0, 1, 0); on = 'floor' } else if (n.y < -0.9) { n.set(0, -1, 0); on = 'ceiling' } else if (Math.abs(n.y) < 0.2) { n.y = 0; n.normalize(); on = 'wall' }
+        return put({ o: c.toArray() as V3, n: n.toArray() as V3, on }, z * 0.98,
+          `${name} is now drawn on ${on === 'surface' ? 'that surface' : `the ${on}`} you clicked, ${fmtDist(z)} away: it stays on it when the camera moves`)
+      }
+    }
+    // the floor
+    const g = floorAt(pose, d, at.x, at.y, sm.ground ?? 0)
+    if (g) {
+      const plane: DrawPlane = { o: g, n: [0, 1, 0], on: 'floor' }
+      const hit = onPlaneAt(plane, pose, f, at.x, at.y)
+      return put(plane, hit ? toPx(pose, f, hit).z : null, `${name} is now drawn on the floor: it stays on it when the camera moves`)
+    }
+    setStatus('Nothing there to draw on: click a stand-in, the set or the floor (P again: cancel)')
+  }
+  /** The layer's plane set from its panel: square to the view, or upright (with its character, or at its depth). */
+  const setPlane = (l: Layer, m: 'view' | 'upright') => {
+    const d = docRef.current, sm = d && sceneOf(d)?.smart
+    if (!d || sm?.kind !== '3d') return
+    const pose = poseOf(sm)
+    const inAnchor = !!l.parent && d.layers.some((x) => x.id === l.parent && isAnchor(x))
+    pushUndo('Drawing plane')
+    if (m === 'view') l.plane = 'view'
+    else if (inAnchor) l.plane = undefined
+    else {
+      const b = alphaBox(l.canvas) ? contentBounds(l) : null
+      const c = b ? apply(l.matrix, { x: b.x + b.w / 2, y: b.y + b.h }) : { x: d.width / 2, y: d.height / 2 } // (its foot)
+      l.plane = uprightAt(unproject(pose, d, c.x, c.y, l.depth ?? DEFAULT_DEPTH).toArray() as V3, pose)
+    }
+    changed(l, false)
+    setStatus(m === 'view' ? `"${short(l.name, 24)}" faces the camera: it turns with it when the camera moves`
+      : `"${short(l.name, 24)}" stands upright: square to the floor when the camera moves`)
+  }
   /** Pick a depth from the scene: the next click in the frame. */
   const pickDepthAt = (at: Pt) => {
     setPicking(false)
@@ -1986,6 +2071,18 @@ export default function Editor() {
     setStatus(`Saved "${name}" as a new 3D asset`)
   }
 
+  /** A timeline frame renamed in place (the open one: as renameFrame). */
+  const renameFrameId = async (id: string, name: string) => {
+    const p = projectRef.current
+    if (!p || !name.trim()) return
+    if (docRef.current?.id === id) return renameFrame(name)
+    try { setProject(await api.renameFrame(p.slug, id, name.trim())) } catch (e) { setStatus(`Could not rename: ${(e as Error).message}`) }
+  }
+  const renameAsset = async (id: string, name: string) => {
+    const p = projectRef.current
+    if (!p) return
+    try { setAssets(await api.renameAsset(p.slug, id, name)) } catch (e) { setStatus(`Could not rename: ${(e as Error).message}`) }
+  }
   const renameFrame = async (name: string) => {
     const p = projectRef.current, d = docRef.current
     if (!p || !d || !name.trim() || name === d.name) return
@@ -2048,6 +2145,15 @@ export default function Editor() {
     if (j >= 0 && j < list.length) pickAsset(list[j].id)
   }
 
+  /** P: the plane picker, and back to the brush. */
+  const togglePlanePick = () => {
+    if (picking === 'plane') { setPicking(false); if (!isPaintTool(tool)) setTool('brush'); return setStatus('Back to drawing') }
+    if (tab !== 'board' || !doc) return
+    if (sceneOf(doc)?.smart?.kind !== '3d') return setStatus('Drawing planes need a 3D scene: drag a set, a character or a prop onto the frame')
+    if (!active || active.scene) return setStatus('Pick a layer to draw on first')
+    setPicking('plane')
+    setStatus('Click what to draw on: a stand-in (upright with it), a wall, furniture or the floor. P: back to the brush')
+  }
   // --- keyboard ----------------------------------------------------------------------------------------------------------
   const keys = useRef<(e: KeyboardEvent) => void>(() => {})
   keys.current = (e: KeyboardEvent) => {
@@ -2087,6 +2193,7 @@ export default function Editor() {
     else if (k === 'e') setTool('eraser')
     else if (k === 'o') setTool(tool === 'dodge' ? 'burn' : 'dodge')
     else if (k === 'l') setTool('lasso')
+    else if (k === 'p') togglePlanePick()
     else if (k === 'x') { setFg(bg); setBg(fg) }
     else if (k === 'd') { setFg('#1a1a1a'); setBg('#ffffff') }
     else if (k === '[' || k === ']') {
@@ -2117,6 +2224,16 @@ export default function Editor() {
     return a?.model ? { key: `a:${a.id}`, asset: a, live: null, start: null } : null
   })()
   const hasScene = !!sceneOf(doc)
+  // the drawing plane's grid over the frame: while drawing on a layer that has one, and while picking one
+  const guide = useMemo(() => {
+    if (!doc || !active || active.scene || tab !== 'board' || (picking !== 'plane' && !isPaintTool(tool))) return null
+    const sm = sceneOf(doc)?.smart
+    if (sm?.kind !== '3d') return null
+    const l = isGroup(active) ? doc.layers.filter((k) => k.parent === active.id && k.note !== 'tone fill').pop() ?? active : active
+    const pose = poseOf(sm)
+    const pl = isGroup(l) && isAnchor(l) && l.smart && 'pos' in l.smart ? uprightAt(l.smart.pos, pose) : planeOf(doc.layers, l, pose)
+    return pl ? { lines: planeGrid(pl, pose, doc, sm.ground ?? 0), strong: picking === 'plane' } : null
+  }, [doc, active, version, picking, tool, tab]) // eslint-disable-line react-hooks/exhaustive-deps
   // The workspace follows the layer picked (in Layers, in the view, added or pasted): a set piece, character or prop is
   // 3D Scout's, a drawn layer (or a placed picture) Storyboarding's. Not when another frame opened: the workspace stays.
   // Preview never switches.
@@ -2217,7 +2334,7 @@ export default function Editor() {
         <nav className="ed-tabs" role="tablist" aria-label="Workspace">
           {([['scout', <Box size={14} key="s" />, '3D Scout', 'Lay out the 3D scene of each frame: sets, characters, props and the camera; import and manage assets (Ctrl+1)'],
             ['board', <BrushIcon size={14} key="b" />, 'Storyboarding', 'Draw on each frame: pen, eraser, dodge and burn, lasso (Ctrl+2)'],
-            ['preview', <Layers3 size={14} key="p" />, 'Bulk', 'Work on every frame at once: dialogue, action and timing for each, play, export (Ctrl+3)']] as const).map(([t, icon, label, hint]) => (
+            ['preview', <Layers3 size={14} key="p" />, 'Animatic', 'Work on every frame at once: dialogue, action and timing for each, play, export (Ctrl+3)']] as const).map(([t, icon, label, hint]) => (
             <button key={t} role="tab" aria-selected={tab === t} className={`ed-tab ${tab === t ? 'on' : ''}`} onClick={() => setTab(t)} title={hint}>{icon} {label}</button>
           ))}
         </nav>
@@ -2226,8 +2343,6 @@ export default function Editor() {
           Image <Caret size={13} />
         </button>}
         <span className="ed-sep" />
-        {doc && <input className="ed-frame-name" key={doc.id} defaultValue={doc.name} onBlur={(e) => renameFrame(e.target.value)}
-          onKeyDown={(e) => { if (e.key === 'Enter') (e.target as HTMLInputElement).blur() }} title="Frame name" />}
         <button className="ed-icon" onClick={undo} disabled={!undoStack.current.length} title="Undo (Ctrl+Z)"><Undo2 size={16} /></button>
         <button className="ed-icon" onClick={redo} disabled={!redoStack.current.length} title="Redo (Ctrl+Shift+Z)"><Redo2 size={16} /></button>
         <span className="ed-status">{busy ? '' : status}</span>
@@ -2258,7 +2373,7 @@ export default function Editor() {
           </div>
         </aside>
         <main className="ed-main pv-main">
-          <ShotList project={project} openId={doc?.id ?? null} onText={setFrameText} onOpen={(id) => { setTab('board'); pickFrame(id) }}
+          <ShotList project={project} openId={doc?.id ?? null} onText={setFrameText} onOpen={(id) => { setTab('board'); pickFrame(id) }} onRename={renameFrameId}
             onDuration={setDuration} pics={standIns === 'frame' ? undefined : bare} />
         </main>
       </> : sceneStage ? (
@@ -2280,6 +2395,7 @@ export default function Editor() {
             <ToolButton on={tool === 'dodge'} onClick={() => setTool('dodge')} label="Dodge: lighten (O)"><SunDim size={18} /></ToolButton>
             <ToolButton on={tool === 'burn'} onClick={() => setTool('burn')} label="Burn: darken (O)"><Flame size={18} /></ToolButton>
             <ToolButton on={tool === 'lasso'} onClick={() => setTool('lasso')} label="Lasso (L)"><Lasso size={18} /></ToolButton>
+            <ToolButton on={picking === 'plane'} onClick={togglePlanePick} label="Drawing plane: click a stand-in, a wall or the floor to draw on it (P; P again: back to the brush)"><Grid3x3 size={18} /></ToolButton>
           </div>
           <div className="ed-options">
             {isPaintTool(tool) && <BrushOptions tool={tool} tools={brushTools} color={fg} selection={!!selection} onStatus={setStatus} />}
@@ -2336,7 +2452,8 @@ export default function Editor() {
             onStatus={setStatus}
             onDropAsset={addAssetLayer}
             preview={null}
-            onPickPoint={picking ? pickDepthAt : null}
+            onPickPoint={picking === 'depth' ? pickDepthAt : picking === 'plane' ? pickPlaneAt : null}
+            guide={guide}
             onion={skins}
           />
         </main>
@@ -2420,6 +2537,13 @@ export default function Editor() {
               <div className="ed-opacity">
                 <Slider label="Opacity" value={Math.round(active.opacity * 100)} min={0} max={100} unit="%"
                   onChange={(v) => { active.opacity = v / 100; changed(active, false) }} />
+                {doc && !isGroup(active) && (() => {
+                  const sm3 = sceneOf(doc)?.smart
+                  if (sm3?.kind !== '3d') return null
+                  const pl = planeOf(doc.layers, active, poseOf(sm3))
+                  return <PlaneBox plane={pl} inside={ch && isAnchor(ch) ? ch.name : null} picking={picking === 'plane'}
+                    onPick={togglePlanePick} onSet={(m) => setPlane(active, m)} />
+                })()}
                 {ch && sm ? (
                   <div className="ch-panel">
                     <p className="ed-hint">{active === ch
@@ -2445,10 +2569,10 @@ export default function Editor() {
                     <p className="ed-hint">{active === ch
                       ? <>{ch.name}, a set piece. Move or turn it with the gizmo in the view. Its layers start at {fmtDist(ch.depth ?? DEFAULT_DEPTH)} from the camera (the middle of the set); each can have its own depth.</>
                       : <>Inside {ch.name}: it goes where {ch.name} goes.</>}</p>
-                    {active !== ch && hasScene && <DepthBox key={active.id} value={active.depth} picking={picking} onPick={() => setPicking((x) => !x)}
+                    {active !== ch && hasScene && <DepthBox key={active.id} value={active.depth} picking={picking === 'depth'} onPick={() => setPicking((x) => (x === 'depth' ? false : 'depth'))}
                       onStart={() => pushUndo('Layer depth')} onChange={(m) => setDepth(active, m)} />}
                   </div>
-                ) : hasScene && <DepthBox key={active.id} value={active.depth} picking={picking} onPick={() => setPicking((x) => !x)}
+                ) : hasScene && <DepthBox key={active.id} value={active.depth} picking={picking === 'depth'} onPick={() => setPicking((x) => (x === 'depth' ? false : 'depth'))}
                   onStart={() => pushUndo('Layer depth')} onChange={(m) => setDepth(active, m)} />}
               </div>
             )
@@ -2458,11 +2582,11 @@ export default function Editor() {
         {tab === 'scout' && <>
           <Splitter axis="y" className="ed-split-assets" value={assetsH} min={90} max={() => window.innerHeight - 300} def={240} sign={-1} onChange={setAssetsH} />
           <AssetsPanel assets={assets} openId={win?.asset.id ?? null} picked={nav?.where === 'assets' ? nav.id : null}
-            onPick={pickAsset} onImport={importAssets} onMenu={assetMenu} onNewChar={newCharacter} />
+            onPick={pickAsset} onImport={importAssets} onMenu={assetMenu} onNewChar={newCharacter} onRename={renameAsset} />
         </>}
       </aside>}
 
-      <Timeline project={project} openId={doc?.id} picked={nav?.where === 'timeline' ? nav.index : null} onPick={pickTimeline} onAsset={addAssetToFrame}
+      <Timeline onRename={renameFrameId} project={project} openId={doc?.id} picked={nav?.where === 'timeline' ? nav.index : null} onPick={pickTimeline} onAsset={addAssetToFrame}
         onChange={(t) => { setTimeline(t); if (nav?.where === 'timeline') setNav(null) }} onAddFrame={addToTimeline} onArchive={archiveFrame}
         onMenu={frameMenu} onDuration={setDuration} onPlay={playTimeline} drawing={tab === 'board'}
         onion={onion} onOnion={setOnion} onTween={tweenMenu}
@@ -2620,8 +2744,8 @@ function ContextMenu({ menu, onClose }: { menu: Menu; onClose: () => void }) {
 
 /** The project's assets as a table: each a 2D picture or a 3D file. A click opens it in the asset window; a 2D one
  *  can also be dragged onto a frame as it is. */
-function AssetsPanel({ assets, openId, picked, onPick, onImport, onMenu, onNewChar }: {
-  assets: Asset[]; openId: string | null; picked: string | null; onPick: (id: string) => void
+function AssetsPanel({ assets, openId, picked, onPick, onImport, onMenu, onNewChar, onRename }: {
+  assets: Asset[]; openId: string | null; picked: string | null; onPick: (id: string) => void; onRename: (id: string, name: string) => void
   onImport: (f: FileList | File[]) => void; onMenu: (e: React.MouseEvent, a: Asset) => void; onNewChar: () => void
 }) {
   const [over, setOver] = useState(false)
@@ -2646,7 +2770,7 @@ function AssetsPanel({ assets, openId, picked, onPick, onImport, onMenu, onNewCh
             onDragStart={(e) => { e.dataTransfer.setData('text/asset-id', a.id); e.dataTransfer.effectAllowed = 'copy' }}
             onClick={() => onPick(a.id)} onContextMenu={(e) => onMenu(e, a)}>
             <div className="ed-asset-img"><img src={a.url} alt="" draggable={false} /></div>
-            <span className="ed-asset-name">{a.name}</span>
+            <InlineName className="ed-asset-name" name={a.name} onRename={(n) => onRename(a.id, n)} />
             <span className={`ed-asset-kind ${a.character ? 'kc' : a.model ? 'k3' : 'k2'}`}>{a.character ? 'Char' : a.model ? '3D' : '2D'}</span>
           </div>
         ))}
@@ -2809,7 +2933,8 @@ function OnionCount({ value, onChange, label }: { value: number; onChange: (n: n
 }
 type OnionState = { prev: boolean; next: boolean; opacity: number; before: number; after: number } // (before, after: how many frames each way)
 function Timeline({ project, openId, picked, onPick, onChange, onAddFrame, onArchive, onMenu, onDuration, onPlay, drawing, onAsset, onion, onOnion, onTween,
-  onNew, onImport, dupName, onDuplicate, onDelete, onArchived }: {
+  onNew, onImport, dupName, onDuplicate, onDelete, onArchived, onRename }: {
+  onRename: (id: string, name: string) => void
   onion: OnionState; onOnion: (o: Partial<OnionState>) => void; onTween: (e: React.MouseEvent) => void
   onArchive: (id: string) => void; onNew: () => void; onImport: (f: FileList | File[]) => void
   dupName: string | null; onDuplicate: () => void; onDelete: () => void; onArchived: () => void
@@ -2904,7 +3029,7 @@ function Timeline({ project, openId, picked, onPick, onChange, onAddFrame, onArc
                 <div className="ed-clip-img">
                   {f?.thumb && <img src={f.thumb} alt="" draggable={false} />}
                 </div>
-                <figcaption><b>{i + 1}</b> <span>{f?.name ?? '(missing)'}</span>
+                <figcaption><b>{i + 1}</b> {f ? <InlineName name={f.name} onRename={(n) => onRename(id, n)} title={`${f.name} (double-click to rename)`} /> : <span>(missing)</span>}
                   <Duration seconds={project?.durations[id] ?? 2} onChange={(s) => onDuration(id, s)} /></figcaption>
                 <button className="ed-clip-x" onClick={(e) => { e.stopPropagation(); remove(i) }} title="Archive: off the timeline (Archived… brings it back)"><X size={11} /></button>
               </Clip>
@@ -2975,7 +3100,7 @@ function flashPanel(to: PasteTo) {
 /** A layer that is plain white paper all over (a new frame's Background): a 3D background goes above it. */
 /** A layer as the project keeps it: its pixels only when they changed (the scene's distances with its picture). */
 function layerJson(l: Layer): LayerJson {
-  return { id: l.id, name: l.name, visible: l.visible, opacity: l.opacity, matrix: l.matrix, note: l.note, smart: l.smart, depth: l.depth, parent: l.parent, of: l.of,
+  return { id: l.id, name: l.name, visible: l.visible, opacity: l.opacity, matrix: l.matrix, note: l.note, smart: l.smart, depth: l.depth, parent: l.parent, of: l.of, plane: l.plane,
     ...(isGroup(l) ? { standIn: l.standIn !== false } : {}),
     image: l.dirty ? l.canvas.toDataURL('image/png') : undefined,
     ...(l.scene ? { scene: true, zimage: l.dirty && l.zbuf ? encodeZ(l.zbuf, l.canvas.width, l.canvas.height) : undefined } : {}),
@@ -3016,6 +3141,28 @@ function defaultDepth(sc: Layer) {
 /** A drawn layer's depth (shown in the project's units): type it, or drag across the box to move the layer nearer
  *  (left) or farther (right); the crosshair takes it from the scene (the next click in the frame). Empty: in front of
  *  everything. */
+const PLANE_LABEL = { upright: 'Upright', floor: 'Floor', wall: 'Wall', ceiling: 'Ceiling', surface: 'Surface' } as const
+/** A drawn layer's plane: what it lies on in the world when the camera moves. */
+function PlaneBox({ plane, inside, picking, onPick, onSet }: {
+  plane: DrawPlane | null; inside: string | null; picking: boolean; onPick: () => void; onSet: (m: 'view' | 'upright') => void
+}) {
+  const on = plane?.on ?? 'view'
+  return (
+    <div className="ed-plane">
+      <span title="What the layer lies on in the world: when the camera moves, its drawing is seen on it in perspective">Plane</span>
+      <div className="ed-seg" role="radiogroup" aria-label="Drawing plane">
+        <button role="radio" aria-checked={on === 'view'} className={on === 'view' ? 'on' : ''} onClick={() => onSet('view')}
+          title="Square to the camera at the layer's depth: it turns to face a moved camera">Facing camera</button>
+        <button role="radio" aria-checked={on === 'upright'} className={on === 'upright' ? 'on' : ''} onClick={() => onSet('upright')}
+          title={inside ? `Upright through ${inside}'s feet, square to the floor: it doesn't lean back when the camera looks down` : 'Upright at its depth, square to the floor: it doesn\'t lean back when the camera looks down'}>Upright</button>
+        {plane && plane.on !== 'upright' && <button role="radio" aria-checked className="on" onClick={onPick} title="Picked in the frame (click to pick again)">{PLANE_LABEL[plane.on]}</button>}
+      </div>
+      <button className={`ed-icon ${picking ? 'on' : ''}`} onClick={onPick}
+        title={picking ? 'Click in the frame: a stand-in, a wall, furniture or the floor (P: cancel)' : 'Pick the plane in the frame (P): a stand-in, a wall, furniture or the floor'}>
+        <Grid3x3 size={14} /></button>
+    </div>
+  )
+}
 function DepthBox({ value, picking, onPick, onStart, onChange }: {
   value: number | undefined; picking: boolean; onPick: () => void; onStart: () => void; onChange: (m: number | undefined) => void
 }) {

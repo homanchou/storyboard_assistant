@@ -6,7 +6,7 @@
  * left as it was.
  */
 import * as THREE from 'three'
-import { alphaBox, apply, contentBounds, ctx2d, newCanvas, type Layer, type Mat } from './doc'
+import { alphaBox, apply, contentBounds, ctx2d, isAnchor, newCanvas, type DrawPlane, type Layer, type Mat, type Pt } from './doc'
 import type { Smart3D, V3 } from './api'
 import { inverse3, warpBy } from './warp'
 
@@ -57,11 +57,105 @@ export function project(p: Pose, f: Frame, w: THREE.Vector3) {
   return { x: ((v.x / z / tx + 1) / 2) * f.width, y: ((1 - v.y / z / ty) / 2) * f.height, z }
 }
 
-/** The layer's card as the camera `p` sees it: square to the view, `depth` m in front of it; null when nothing is
- *  drawn. */
-export function plant(l: Layer, p: Pose, f: Frame, depth: number): Card | null {
+// --- drawing planes: what a drawn layer lies on in the world ---------------------------------------------------------
+const UP = new THREE.Vector3(0, 1, 0)
+/** An upright plane through world point o, turned to face the camera (square to the floor, not leaning back with a
+ *  camera that looks down). */
+export function uprightAt(at: V3, p: Pose): DrawPlane {
+  const o = vec(at), n = p.position.clone().sub(o)
+  n.y = 0
+  if (n.lengthSq() < 1e-8) n.set(0, 0, 1)
+  n.normalize()
+  return { o: o.toArray() as V3, n: n.toArray() as V3, on: 'upright' }
+}
+/** The plane a drawn layer lies on, seen from camera p: its own, its tone fill's layer's, or (inside a character or a
+ *  prop) upright through the stand-in's feet; null: square to the view at its depth. */
+export function planeOf(layers: Layer[], l: Layer, p: Pose): DrawPlane | null {
+  if (l.plane === 'view') return null
+  if (l.plane) return l.plane
+  if (l.of) { const s = layers.find((x) => x.id === l.of); return s && s !== l ? planeOf(layers, s, p) : null }
+  const a = l.parent ? layers.find((x) => x.id === l.parent) : undefined
+  if (a && isAnchor(a) && a.smart && 'pos' in a.smart) return uprightAt(a.smart.pos, p)
+  return null
+}
+/** Two directions along the plane: u across (right as the camera sees it), v down. */
+function planeAxes(pl: DrawPlane, p: Pose) {
+  const n = vec(pl.n).normalize()
+  let u = UP.clone().cross(n)
+  if (u.lengthSq() < 1e-6) u = new THREE.Vector3(1, 0, 0).applyQuaternion(p.quaternion).projectOnPlane(n) // (a floor)
+  u.normalize()
+  if (u.dot(new THREE.Vector3(1, 0, 0).applyQuaternion(p.quaternion)) < 0) u.negate()
+  const v = u.clone().cross(n).normalize()
+  if (v.dot(new THREE.Vector3(0, -1, 0).applyQuaternion(p.quaternion)) < 0) v.negate()
+  return { n, u, v }
+}
+/** Where the camera's ray through frame point (x, y) meets the plane; null: it doesn't (in front, within 500 m). */
+export function onPlaneAt(pl: DrawPlane, p: Pose, f: Frame, x: number, y: number) {
+  const n = vec(pl.n), d = unproject(p, f, x, y, 1).sub(p.position)
+  const den = d.dot(n)
+  if (Math.abs(den) < 1e-9) return null
+  const t = vec(pl.o).sub(p.position).dot(n) / den
+  if (t <= 0 || t * d.length() > 500) return null
+  return p.position.clone().addScaledVector(d, t)
+}
+/** The plane moved with what it is drawn on: from `from` to `to`, turned `turn` radians about the vertical. */
+export function movePlane(pl: DrawPlane, from: V3, to: V3, turn: number): DrawPlane {
+  const q = new THREE.Quaternion().setFromAxisAngle(UP, turn)
+  return { ...pl, o: vec(pl.o).sub(vec(from)).applyQuaternion(q).add(vec(to)).toArray() as V3, n: vec(pl.n).applyQuaternion(q).toArray() as V3 }
+}
+/** The plane's grid as camera p sees it (frame px): lines half a metre apart around its point (an upright plane: a
+ *  person's width and height above its feet), none below the floor (at height `ground`). */
+export function planeGrid(pl: DrawPlane, p: Pose, f: Frame, ground = 0): Pt[][] {
+  const { u, v } = planeAxes(pl, p), o = vec(pl.o)
+  const up = pl.on === 'upright'
+  const [a0, a1, b0] = up ? [-1, 1, -2.5] : [-4, 4, -4]
+  const down = -v.y // (how far down a step along v goes)
+  const b1 = up ? 0 : down > 0.3 ? Math.max(0, Math.min(4, (o.y - ground) / down)) : 4
+  const lines: Pt[][] = []
+  const line = (pa: [number, number], pb: [number, number]) => {
+    let run: Pt[] = []
+    for (let i = 0; i <= 24; i++) {
+      const t = i / 24, a = pa[0] + (pb[0] - pa[0]) * t, b = pa[1] + (pb[1] - pa[1]) * t
+      const q = project(p, f, o.clone().addScaledVector(u, a).addScaledVector(v, b))
+      if (q.z > 0.05) run.push({ x: q.x, y: q.y })
+      else { if (run.length > 1) lines.push(run); run = [] }
+    }
+    if (run.length > 1) lines.push(run)
+  }
+  for (let a = a0; a <= a1 + 1e-6; a += 0.5) line([a, b0], [a, b1])
+  for (let b = b0; b <= b1 + 1e-6; b += 0.5) line([a0, b], [a1, b])
+  return lines
+}
+/** The layer's card on plane pl, as camera p sees it: the frame's picture of it straightened onto a rectangle of the
+ *  plane; null when part of it misses the plane (above a floor's horizon, say). */
+function planeCard(card: { canvas: HTMLCanvasElement; box: { x: number; y: number; w: number; h: number } }, pl: DrawPlane, p: Pose, f: Frame): Card | null {
+  const { x, y, w, h } = card.box
+  const { u, v } = planeAxes(pl, p), o = vec(pl.o)
+  const hits = [[x, y], [x + w, y], [x + w, y + h], [x, y + h]].map(([px, py]) => onPlaneAt(pl, p, f, px, py))
+  if (hits.some((q) => !q)) return null
+  const ab = hits.map((q) => { const r = q!.clone().sub(o); return [r.dot(u), r.dot(v)] })
+  const a0 = Math.min(...ab.map((q) => q[0])), a1 = Math.max(...ab.map((q) => q[0]))
+  const b0 = Math.min(...ab.map((q) => q[1])), b1 = Math.max(...ab.map((q) => q[1]))
+  if (a1 - a0 < 1e-4 || b1 - b0 < 1e-4 || (a1 - a0) * (b1 - b0) > 20000) return null
+  const at = (a: number, b: number) => o.clone().addScaledVector(u, a).addScaledVector(v, b).toArray() as V3
+  const corners = [at(a0, b0), at(a1, b0), at(a1, b1), at(a0, b1)]
+  const S = Math.min(MAX_SIDE, Math.round(1.5 * Math.max(card.canvas.width, card.canvas.height)))
+  const ar = (a1 - a0) / (b1 - b0)
+  const PW = Math.max(1, ar >= 1 ? S : Math.round(S * ar)), PH = Math.max(1, ar >= 1 ? Math.round(S / ar) : S)
+  const M = toFrame({ corners, src: card.canvas }, p, f) // (the rectangle's 0..1 -> frame px)
+  const A = [1 / w, 0, -x / w, 0, 1 / h, -y / h, 0, 0, 1] // (frame px -> the picture's 0..1)
+  const H = mul3(mul3(A, M), [1 / PW, 0, 0, 0, 1 / PH, 0, 0, 0, 1])
+  if (!H.every(Number.isFinite)) return null
+  const src = warpBy(card.canvas, H, PW, PH)
+  return alphaBox(src) ? { corners, src } : null
+}
+
+/** The layer's card as the camera `p` sees it: on its plane (planeOf) when it has one, else square to the view,
+ *  `depth` m in front of it; null when nothing is drawn. */
+export function plant(l: Layer, p: Pose, f: Frame, depth: number, plane?: DrawPlane | null): Card | null {
   const card = cardOf(l)
   if (!card) return null
+  if (plane) { const c = planeCard(card, plane, p, f); if (c) return c }
   const { x, y, w, h } = card.box
   const corners = [[x, y], [x + w, y], [x + w, y + h], [x, y + h]].map(([px, py]) => unproject(p, f, px, py, depth).toArray() as V3)
   return { corners, src: card.canvas }
@@ -89,8 +183,8 @@ function toFrame(s: Card, p: Pose, f: Frame) {
  * outside the new frame, up to a frame's width and height beyond each edge, so a later frame panning back finds it.
  * Null: nothing drawn, or the card is behind the new camera.
  */
-export function bake(l: Layer, from: Pose, to: Pose, f: Frame, depth: number): { canvas: HTMLCanvasElement; matrix: Mat; depth: number } | null {
-  const s = plant(l, from, f, depth)
+export function bake(l: Layer, from: Pose, to: Pose, f: Frame, depth: number, plane?: DrawPlane | null): { canvas: HTMLCanvasElement; matrix: Mat; depth: number } | null {
+  const s = plant(l, from, f, depth, plane)
   if (!s) return null
   const pts = s.corners.map((q) => project(to, f, vec(q)))
   if (pts.every((q) => q.z < 0.01)) return null

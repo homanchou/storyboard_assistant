@@ -16,7 +16,7 @@ import { CameraControls, NO_MOVE, type CamMoves } from './camMoves'
 import { View3D, normStyle, toneSteps, DEFAULT_STYLE, type GizmoMode, type NavStyle, type SceneNode } from './view3d'
 import { borderIn, store, useSize, clamp } from './AssetWindow'
 import { alphaBox, isAnchor, sceneOf, shown, DEFAULT_DEPTH, type FrameDoc } from './doc'
-import { plant, poseOf } from './cards'
+import { plant, planeOf, poseOf } from './cards'
 import { standIn } from './character'
 import * as THREE from 'three'
 import type { Clip, Asset, SceneEdits, Smart3D, SmartSet, StyleJson, V3 } from './api'
@@ -343,7 +343,7 @@ export default function SceneEditor(props: Props) {
     // a flat copy of them turned with the camera)
     x.setLayers(!d ? [] : d.layers.filter((l) => shown(l, d.layers) && !l.scene && !isAnchor(l) && l.smart?.kind !== 'set' && l.id !== props.selected).map((l) => {
       // a picture on a card in the world, at its depth as the frame's camera sees it: a moved camera sees it in perspective
-      const st = pose ? plant(l, pose, d, l.depth ?? DEFAULT_DEPTH) : null
+      const st = pose ? plant(l, pose, d, l.depth ?? DEFAULT_DEPTH, planeOf(d.layers, l, pose)) : null
       if (st) return { card: st, opacity: l.opacity, front: l.depth === undefined }
       const c = document.createElement('canvas')
       c.width = d.width

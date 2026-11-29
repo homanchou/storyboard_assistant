@@ -5,9 +5,11 @@
  */
 import { useEffect, useState } from 'react'
 import type { FrameText, Project } from './api'
+import InlineName from './InlineName'
 
-export default function ShotList({ project, openId, onText, onOpen, onDuration, pics }: {
+export default function ShotList({ project, openId, onText, onOpen, onDuration, pics, onRename }: {
   project: Project
+  onRename: (id: string, name: string) => void
   openId: string | null
   onText: (id: string, text: FrameText) => void
   onOpen: (id: string) => void // (to draw on it)
@@ -42,7 +44,7 @@ export default function ShotList({ project, openId, onText, onOpen, onDuration, 
                 <button className="sl-thumb" style={{ aspectRatio: ratio }} onClick={() => onOpen(f.id)} title={`Draw on “${f.name}” (Storyboarding)`}>
                   {(pics ? pics[f.id] : f.thumb) && <img src={pics ? pics[f.id] : f.thumb!} alt="" draggable={false} />}
                 </button>
-                <span><b>{n}</b> {f.name}</span>
+                <span><b>{n}</b> <InlineName name={f.name} onRename={(name) => onRename(f.id, name)} /></span>
                 <Length seconds={project.durations[f.id] ?? 2} onChange={(v) => onDuration(f.id, v)} />
               </div>
               <label>Dialogue

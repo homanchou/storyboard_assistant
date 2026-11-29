@@ -45,6 +45,8 @@ type Props = {
   onPickPoint?: ((at: Pt) => void) | null
   /** onion skins: timeline neighbours' drawings (frame size, already tinted), shown over the frame at `opacity` */
   onion?: { skins: { canvas: HTMLCanvasElement; alpha: number }[]; opacity: number } | null // (alpha: each one's share, the further the less)
+  /** the drawing plane's grid (frame px polylines); strong: while picking one */
+  guide?: { lines: Pt[][]; strong: boolean } | null
   /** painting on a character layer: the layer inside it to draw on (made if need be), or null */
   onDrawOn?: (character: Layer) => Layer | null
 }
@@ -138,7 +140,7 @@ export default function Workspace(props: Props) {
     return () => ro.disconnect()
   }, [])
   useEffect(fit, [props.doc?.id, props.doc?.width, props.doc?.height, props.fitSignal])
-  useEffect(() => { need.current = true }, [props.version, props.selection, props.tool, props.doc?.activeId, props.brush.size, props.preview, props.onion])
+  useEffect(() => { need.current = true }, [props.version, props.selection, props.tool, props.doc?.activeId, props.brush.size, props.preview, props.onion, props.guide])
   const picking = !!props.onPickPoint
   useEffect(() => { setCursor(picking ? 'crosshair' : 'default') }, [picking])
 
@@ -396,6 +398,16 @@ export default function Workspace(props: Props) {
       for (const l of doc.layers) {
         if (!shown(l, doc.layers)) continue
         drawLayer(x, doc, l, pv?.layerId === l.id ? pv : l) // (cut where the smart scene stands in front of it)
+      }
+      const guide = p.current.guide
+      if (guide?.lines.length) {
+        x.save()
+        x.lineWidth = 1 / v.z
+        x.strokeStyle = guide.strong ? 'rgba(61,165,255,.75)' : 'rgba(61,165,255,.3)'
+        x.beginPath()
+        for (const ln of guide.lines) ln.forEach((q, i) => (i ? x.lineTo(q.x, q.y) : x.moveTo(q.x, q.y)))
+        x.stroke()
+        x.restore()
       }
       const onion = p.current.onion
       if (onion?.skins.length) { // (over everything, see-through: the neighbours' poses to draw between)
