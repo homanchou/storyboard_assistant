@@ -535,19 +535,50 @@ export class View3D {
    *  faces up. */
   private findGround(obj: THREE.Object3D, b: THREE.Box3, step: number) {
     obj.updateMatrixWorld(true)
-    const ray = new THREE.Raycaster(), N = 15, spots: number[][] = []
-    const down = new THREE.Vector3(0, -1, 0), n = new THREE.Vector3()
-    for (let i = 0; i < N; i++) for (let j = 0; j < N; j++) {
-      const x = THREE.MathUtils.lerp(b.min.x, b.max.x, (i + 0.5) / N), z = THREE.MathUtils.lerp(b.min.z, b.max.z, (j + 0.5) / N)
-      ray.set(new THREE.Vector3(x, b.max.y + 1, z), down)
-      const ups: number[] = []
-      for (const h of ray.intersectObject(obj, true)) {
-        if (!h.face || !isShown(h.object)) continue
-        n.copy(h.face.normal).transformDirection(h.object.matrixWorld)
-        if (n.y > 0.7) ups.push(h.point.y)
+    // What a 15 × 15 grid of rays straight down would hit facing up, found in one pass over the triangles (each into
+    // the grid spots under it) instead of every ray against every triangle: a big set took seconds that way.
+    const N = 15, cells: number[][] = Array.from({ length: N * N }, () => [])
+    const sx = (b.max.x - b.min.x) / N, sz = (b.max.z - b.min.z) / N
+    const gx = (i: number) => b.min.x + (i + 0.5) * sx, gz = (j: number) => b.min.z + (j + 0.5) * sz
+    const A = new THREE.Vector3(), B = new THREE.Vector3(), C = new THREE.Vector3(), e1 = new THREE.Vector3(), e2 = new THREE.Vector3(), nn = new THREE.Vector3()
+    const world = new THREE.Matrix4(), inst = new THREE.Matrix4()
+    const tri = (a: THREE.Vector3, bb: THREE.Vector3, c: THREE.Vector3) => {
+      nn.crossVectors(e1.subVectors(bb, a), e2.subVectors(c, a))
+      const len = nn.length()
+      if (len < 1e-12 || nn.y / len <= 0.7) return // (facing up only, as the rays counted)
+      const i0 = Math.max(0, Math.ceil((Math.min(a.x, bb.x, c.x) - b.min.x) / sx - 0.5)), i1 = Math.min(N - 1, Math.floor((Math.max(a.x, bb.x, c.x) - b.min.x) / sx - 0.5))
+      const j0 = Math.max(0, Math.ceil((Math.min(a.z, bb.z, c.z) - b.min.z) / sz - 0.5)), j1 = Math.min(N - 1, Math.floor((Math.max(a.z, bb.z, c.z) - b.min.z) / sz - 0.5))
+      if (i0 > i1 || j0 > j1) return
+      const d = (bb.z - c.z) * (a.x - c.x) + (c.x - bb.x) * (a.z - c.z)
+      if (Math.abs(d) < 1e-15) return
+      for (let i = i0; i <= i1; i++) for (let j = j0; j <= j1; j++) {
+        const x = gx(i), z = gz(j)
+        const u = ((bb.z - c.z) * (x - c.x) + (c.x - bb.x) * (z - c.z)) / d
+        const v = ((c.z - a.z) * (x - c.x) + (a.x - c.x) * (z - c.z)) / d
+        if (u < -1e-9 || v < -1e-9 || u + v > 1 + 1e-9) continue
+        cells[i * N + j].push(u * a.y + v * bb.y + (1 - u - v) * c.y)
       }
-      if (ups.length) spots.push(ups)
     }
+    obj.traverse((o) => {
+      const m = o as THREE.Mesh
+      if (!m.isMesh || !isShown(m)) return
+      const pos = m.geometry.attributes.position as THREE.BufferAttribute | undefined
+      if (!pos) return
+      const idx = m.geometry.index, count = idx ? idx.count : pos.count
+      const im = (m as THREE.InstancedMesh).isInstancedMesh ? m as THREE.InstancedMesh : null
+      for (let k = 0; k < (im ? im.count : 1); k++) {
+        world.copy(m.matrixWorld)
+        if (im) world.multiply((im.getMatrixAt(k, inst), inst))
+        for (let t = 0; t + 2 < count; t += 3) {
+          const ia = idx ? idx.getX(t) : t, ib = idx ? idx.getX(t + 1) : t + 1, ic = idx ? idx.getX(t + 2) : t + 2
+          A.fromBufferAttribute(pos, ia).applyMatrix4(world)
+          B.fromBufferAttribute(pos, ib).applyMatrix4(world)
+          C.fromBufferAttribute(pos, ic).applyMatrix4(world)
+          tri(A, B, C)
+        }
+      }
+    })
+    const spots = cells.filter((u) => u.length)
     if (!spots.length) return { y: b.min.y, lo: b.min.y, hi: b.min.y }
     const pick = (a: number[], f: number) => a[Math.min(a.length - 1, Math.floor(a.length * f))]
     const base = pick(spots.map((u) => Math.min(...u)).sort((p, q) => p - q), 0.5)

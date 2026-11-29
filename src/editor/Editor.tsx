@@ -20,7 +20,7 @@ import ModelScaleDialog from './ModelScaleDialog'
 import ArchiveDialog from './ArchiveDialog'
 import AssetWindow, { type WindowOpen } from './AssetWindow'
 import { bake, poseOf } from './cards'
-import SceneEditor, { piecesKey, piecesLoadKey, piecesOf, shootSets, type Shot } from './SceneEditor'
+import SceneEditor, { piecesKey, piecesOf, shootSets, type Shot } from './SceneEditor'
 import CharacterDialog from './CharacterDialog'
 import { CHAR_COLORS, DEFAULT_CHAR, STANCES, feetAt, floorAhead, floorAt, charDepth, gridGlb, renderAnchor, toneFill } from './character'
 import { editDist, fmtDist, parseDist, setUnits, unitLabel, units } from './units'
@@ -1682,7 +1682,7 @@ export default function Editor() {
     if (i < 0 || i >= t.length) return
     setNav({ where: 'timeline', index: i })
     openFrame(t[i])
-    document.querySelectorAll('.ed-clip')[i]?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+    document.querySelectorAll('.ed-strip .ed-clip')[i]?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
   }
   /** A frame opened: picked on the timeline when it is on it. */
   const pickFrame = (id: string) => {
@@ -1769,7 +1769,9 @@ export default function Editor() {
   const sceneStage = (() => {
     if (tool === 'camera' && doc?.kind === 'frames') {
       const sc = sceneOf(doc)
-      return sc?.smart?.kind === '3d' ? { key: `f:${doc.id}:${piecesLoadKey(piecesOf(doc), assets)}`, asset: null, live: { doc, version }, start: sc.smart } : null
+      // (one view for every frame: another frame opened goes into it, its sets loaded only when they differ, so going
+      // along the timeline with the camera tool open is instant)
+      return sc?.smart?.kind === '3d' ? { key: 'live', asset: null, live: { doc, version }, start: sc.smart } : null
     }
     if (stage?.kind !== 'asset') return null
     const a = assets.find((x) => x.id === stage.assetId)

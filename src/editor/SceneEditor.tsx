@@ -185,6 +185,7 @@ export default function SceneEditor(props: Props) {
     timer.current = window.setTimeout(commit, 300)
   }
   const commit = () => {
+    if (switching.current) return // (the view still shows the frame left: nothing of it goes into the one opened)
     if (held.current) return schedule()
     const m = meta()
     if (!m || cur.current.state !== 'ready') return
@@ -206,6 +207,35 @@ export default function SceneEditor(props: Props) {
     tick((n) => n + 1)
   }
   useEffect(() => () => window.clearTimeout(timer.current), [])
+
+  // live: another frame opened (the view is kept for it: going along the timeline is instant). Its sets are loaded only
+  // when they differ from the ones in the view; then the view takes its camera.
+  const docId = live?.doc.id
+  const loadKey = live ? piecesLoadKey(piecesOf(live.doc), props.assets) : ''
+  const shownDoc = useRef(docId)
+  const switching = useRef(false)
+  if (shownDoc.current !== docId) { shownDoc.current = docId; switching.current = true; window.clearTimeout(timer.current) }
+  const loaded = useRef(loadKey)
+  if (loaded.current !== loadKey) switching.current = true // (sets coming in: no shot of the view until they are)
+  useEffect(() => {
+    const x = v.current
+    if (!x || !live || state !== 'ready') return
+    let stop = false
+    ;(async () => {
+      if (loaded.current !== loadKey) {
+        loaded.current = loadKey
+        try { await loadSets(x, piecesOf(cur.current.props.live!.doc), cur.current.props.assets) } catch (e) { props.onStatus(`Could not load the sets: ${(e as Error).message}`) }
+        if (stop) return
+        placed.current = ''
+        x.selectKey(null)
+        x.selectKey(cur.current.props.selected ?? null)
+      }
+      if (stop) return
+      switching.current = false
+      revert()
+    })()
+    return () => { stop = true }
+  }, [docId, loadKey, state]) // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     // A canvas (and so a GL context) of its own for each view: two views sharing one context (StrictMode makes the view
