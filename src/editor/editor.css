@@ -1051,3 +1051,9 @@ body.ed-resizing-y, body.ed-resizing-y * { cursor: row-resize !important; user-s
 /* Layers: a tone fill, inside the layer it was made from */
 .ed-layer.tone { padding-left: 22px; }
 .ed-layer.nested.tone { padding-left: 38px; }
+
+/* Bulk: the stand-ins switch */
+.pv-si { display: flex; flex-direction: column; gap: 4px; margin: 4px 0; }
+.pv-si > span { font-size: 11px; font-weight: 600; color: var(--ed-dim); text-transform: uppercase; letter-spacing: .04em; }
+.pv-si .ed-seg button { padding: 5px 2px; font-size: 11.5px; }
+.pv-si .ed-hint { display: block; margin: 0; }

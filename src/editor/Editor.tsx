@@ -68,7 +68,14 @@ type Menu = { x: number; y: number; title?: string; items: MenuItem[] }
 
 
 const TAB_KEY = 'storyboard.tab' // (+ '.' + project: the workspace last used in it)
-const STANDINS_KEY = 'storyboard.standins' // (+ '.' + project: Preview's stand-ins switch)
+const STANDINS_KEY = 'storyboard.standins' // (+ '.' + project: Bulk's stand-ins switch)
+/** The stand-ins in playback, exports and Bulk's pictures: as each frame has them (its eye), all shown, or none. */
+type StandIns = 'frame' | 'show' | 'hide'
+const STANDIN_MODES: [StandIns, string, string][] = [
+  ['frame', 'Per frame', 'Each stand-in shows or hides as its eye is set in its frame'],
+  ['show', 'Always', 'Every character and prop stand-in shows, even where its eye is off'],
+  ['hide', 'Never', 'No stand-in shows: only what is drawn on them'],
+]
 type WorkTab = 'scout' | 'board' | 'preview'
 const PREVIEW_MODE = 'storyboard.preview' // (the Preview mode used last: the timeline's Play button opens it)
 
@@ -122,7 +129,7 @@ export default function Editor() {
   // the three workspaces: 3D Scout (the 3D scene and its camera), Storyboarding (drawing), Preview (the timeline played)
   const [tab, setTabState] = useState<WorkTab>('board')
   const [player, setPlayer] = useState<number | null>(null) // the timeline played (from this shot), over the editor
-  const [standIns, setStandInsState] = useState(true) // (Preview: the stand-ins in playback and exports)
+  const [standIns, setStandInsState] = useState<StandIns>('frame') // (Bulk: the stand-ins in playback and exports)
   const closeMenu = useCallback(() => setMenu(null), [])
   const [delAsk, setDelAsk] = useState<Asset | null>(null)
   const [ask, setAsk] = useState<Ask | null>(null)
@@ -785,31 +792,32 @@ export default function Editor() {
     if (!slug) return
     const t = store.get(`${TAB_KEY}.${slug}`) as WorkTab | null
     setTabState(t === 'scout' || t === 'preview' ? t : 'board')
-    setStandInsState(store.get(`${STANDINS_KEY}.${slug}`) !== '0')
+    const si = store.get(`${STANDINS_KEY}.${slug}`)
+    setStandInsState(si === '0' || si === 'hide' ? 'hide' : si === 'show' ? 'show' : 'frame') // ('1' and '0': the old on/off switch)
   }, [project?.slug])
-  const setStandIns = (on: boolean) => {
+  const setStandIns = (on: StandIns) => {
     setStandInsState(on)
     const slug = projectRef.current?.slug
-    if (slug) store.set(`${STANDINS_KEY}.${slug}`, on ? '1' : '0')
+    if (slug) store.set(`${STANDINS_KEY}.${slug}`, on)
   }
   // Bulk with the stand-ins off: each shot's picture drawn without them (the saved thumbnails have them)
   const [bare, setBare] = useState<Record<string, string>>({})
   const bareKey = project ? project.timeline.map((id) => `${id}:${project.frames.find((f) => f.id === id)?.updated ?? ''}`).join() : ''
   useEffect(() => {
-    if (tab !== 'preview' || standIns || !projectRef.current) return
+    if (tab !== 'preview' || standIns === 'frame' || !projectRef.current) return
     let stop = false
     ;(async () => {
       const p = projectRef.current!
       for (const id of p.timeline) {
         if (stop) return
         const f = p.frames.find((x) => x.id === id)
-        const k = `${id}:${f?.updated ?? ''}`
+        const k = `${standIns}:${id}:${f?.updated ?? ''}`
         if (bareCache.current.has(k)) continue
         try {
           const d = await playDoc(id)
           bareCache.current.set(k, composite(d, { background: '#ffffff', scale: Math.min(1, 320 / d.width) }).toDataURL('image/jpeg', 0.85))
         } catch { continue }
-        if (!stop) setBare(Object.fromEntries(p.timeline.flatMap((t) => { const u = p.frames.find((x) => x.id === t)?.updated ?? ''; const v = bareCache.current.get(`${t}:${u}`); return v ? [[t, v]] : [] })))
+        if (!stop) setBare(Object.fromEntries(p.timeline.flatMap((t) => { const u = p.frames.find((x) => x.id === t)?.updated ?? ''; const v = bareCache.current.get(`${standIns}:${t}:${u}`); return v ? [[t, v]] : [] })))
       }
     })()
     return () => { stop = true }
@@ -822,7 +830,7 @@ export default function Editor() {
     const p = projectRef.current!
     if (docRef.current?.id === id) await flushSave()
     const d = await loadDoc(p.slug, id)
-    return standIns ? d : { ...d, layers: d.layers.map((l) => (isAnchor(l) ? { ...l, visible: false } : l)) }
+    return standIns === 'frame' ? d : { ...d, layers: d.layers.map((l) => (isAnchor(l) ? { ...l, visible: standIns === 'show' } : l)) }
   }
   const imageMenu = (e: React.MouseEvent) => {
     const r = (e.currentTarget as HTMLElement).getBoundingClientRect()
@@ -842,17 +850,17 @@ export default function Editor() {
   const isDrawn = (l: Layer) => !l.smart && !l.scene && !l.of
   /** The shapes a stroke layer's lines close, filled in its character's colour on a layer of its own right under it
    *  (inside it in Layers); done again, the fill is redone. */
-  const autoTone = (l: Layer) => {
-    const d = docRef.current
-    const c = d && anchorOf(d, l)
-    if (!d || c?.smart?.kind !== 'char') return setStatus('Auto-fill character tone works on a layer drawn inside a character')
-    if (!alphaBox(l.canvas)) return setStatus(`"${l.name}" has no lines yet: the fill follows them`)
+  /** Layer l's tone fill (made, or redone) in frame d; `undo` is called just before d changes. */
+  const toneFor = (d: FrameDoc, l: Layer, undo?: () => void): Layer | 'no character' | 'no lines' | 'no shape' => {
+    const c = anchorOf(d, l)
+    if (c?.smart?.kind !== 'char') return 'no character'
+    if (!alphaBox(l.canvas)) return 'no lines'
     const flat = newCanvas(d.width, d.height), x = ctx2d(flat)
     x.setTransform(...l.matrix)
     x.drawImage(l.canvas, 0, 0)
     const fill = toneFill(flat, c.smart.spec.color)
-    if (!fill) return setStatus('The lines close no shape to fill (small gaps are bridged; close bigger ones and try again)')
-    pushUndo('Auto-fill character tone')
+    if (!fill) return 'no shape'
+    undo?.()
     let t = d.layers.find((k) => k.of === l.id)
     if (t) Object.assign(t, { canvas: fill, matrix: [...IDENTITY], dirty: true, bounds: null })
     else {
@@ -860,8 +868,46 @@ export default function Editor() {
       d.layers.splice(d.layers.indexOf(l), 0, t)
     }
     keepTones(d)
+    return t
+  }
+  const autoTone = (l: Layer) => {
+    const d = docRef.current
+    if (!d) return
+    const t = toneFor(d, l, () => pushUndo('Auto-fill character tone'))
+    if (t === 'no character') return setStatus('Auto-fill character tone works on a layer drawn inside a character')
+    if (t === 'no lines') return setStatus(`"${l.name}" has no lines yet: the fill follows them`)
+    if (t === 'no shape') return setStatus('The lines close no shape to fill (small gaps are bridged; close bigger ones and try again)')
     changed(t)
-    setStatus(`Filled the shapes "${l.name}" closes in ${c.name}'s colour, on "${t.name}" under it. Do it again after more drawing to redo it`)
+    setStatus(`Filled the shapes "${l.name}" closes in ${anchorOf(d, l)?.name}'s colour, on "${t.name}" under it. Do it again after more drawing to redo it`)
+  }
+  /** Bulk: every stroke layer inside a character, in every timeline frame, that has no tone fill yet gets one. The
+   *  open frame's are one undo step; the other frames are saved straight away. */
+  const fillMissingTones = async () => {
+    const p = projectRef.current
+    if (!p?.timeline.length) return
+    await flushSave()
+    let frames = 0, fills = 0, open = false
+    try {
+      for (let i = 0; i < p.timeline.length; i++) {
+        const id = p.timeline[i]
+        setBusy(`Auto-filling tones: frame ${i + 1} of ${p.timeline.length}`)
+        const here = docRef.current?.id === id
+        const d = here ? docRef.current! : await loadDoc(p.slug, id)
+        let n = 0, step = false
+        for (const l of d.layers.filter((x) => isDrawn(x) && !d.layers.some((t) => t.of === x.id))) {
+          const t = toneFor(d, l, here && !step ? () => { step = true; pushUndo('Auto-fill missing tones') } : undefined)
+          if (typeof t !== 'string') n++
+        }
+        if (!n) continue
+        frames++; fills += n
+        if (here) { open = true; changed() } else await saveOther(d, true)
+      }
+      const fresh = await api.project(p.slug)
+      projectRef.current = fresh
+      setProject(fresh)
+      if (open) bump()
+      setStatus(fills ? `Auto-filled ${fills} tone${fills === 1 ? '' : 's'} in ${frames} frame${frames === 1 ? '' : 's'}` : 'Every drawing inside a character has its tone fill already (or closes no shape)')
+    } catch (e) { setStatus(`Auto-fill stopped: ${(e as Error).message}`) } finally { setBusy('') }
   }
   /** Every frame to a new shape: its artwork scaled to fit and centred (bars, never cropping), saved, with thumbnails. */
   const applyShape = async (s: Shape, progress: (done: number) => void) => {
@@ -2181,16 +2227,25 @@ export default function Editor() {
             <h4>All frames</h4>
             <button className="ed-btn primary" onClick={playTimeline} disabled={!project.timeline.length}
               title="Play the timeline from the open shot: an animatic, or previz through the 3D sets"><Play size={14} /> Play</button>
-            <label className="m3-check" title="The characters' and props' stand-ins as they play and in exports (on: each as its eye in its frame; off: none)">
-              <input type="checkbox" checked={standIns} onChange={(e) => setStandIns(e.target.checked)} /> Show stand-ins</label>
-            <p className="ed-hint">In playback and in exports. Off: no character's or prop's stand-in shows (the drawings on them do).</p>
+            <div className="pv-si">
+              <span title="The 3D stand-ins of the characters and props: in playback, exports and the pictures here">Stand-ins</span>
+              <div className="ed-seg" role="radiogroup" aria-label="Stand-ins">
+                {STANDIN_MODES.map(([m, label, hint]) => (
+                  <button key={m} role="radio" aria-checked={standIns === m} className={standIns === m ? 'on' : ''} title={hint} onClick={() => setStandIns(m)}>{label}</button>
+                ))}
+              </div>
+              <p className="ed-hint">{STANDIN_MODES.find(([m]) => m === standIns)?.[2]}. The drawings on them always show.</p>
+            </div>
+            <button className="ed-btn" onClick={fillMissingTones} disabled={!project.timeline.length}
+              title="In every timeline frame, each stroke layer drawn inside a character that has no tone fill yet gets one (Auto-fill character tone)">
+              <PaintBucket size={14} /> Auto-fill missing tones</button>
             <button className="ed-btn" onClick={() => setExporting(true)} disabled={!project.timeline.length}
               title="Export an animatic movie or image files into the project's outputs folder"><Film size={14} /> Export…</button>
           </div>
         </aside>
         <main className="ed-main pv-main">
           <ShotList project={project} openId={doc?.id ?? null} onText={setFrameText} onOpen={(id) => { setTab('board'); pickFrame(id) }}
-            onDuration={setDuration} pics={standIns ? undefined : bare} />
+            onDuration={setDuration} pics={standIns === 'frame' ? undefined : bare} />
         </main>
       </> : sceneStage ? (
         <SceneEditor key={sceneStage.key} asset={sceneStage.asset} assets={assets} live={sceneStage.live} start={sceneStage.start} preload={projectSets}
@@ -2448,7 +2503,7 @@ export default function Editor() {
         width={project.frameWidth} height={project.frameHeight} frames={project.frames.length}
         onSave={saveProject} onReveal={() => api.reveal(project.slug)} onClose={() => setProjDlg(false)} />}
 
-      {player !== null && <Player key={standIns ? 1 : 0} project={project} assets={assetsRef.current} startAt={player} playSignal={1}
+      {player !== null && <Player key={standIns} project={project} assets={assetsRef.current} startAt={player} playSignal={1}
         mode={(store.get(PREVIEW_MODE) as PreviewMode) || 'animatic'} onMode={(m) => store.set(PREVIEW_MODE, m)} onClose={() => setPlayer(null)} getDoc={playDoc} />}
       {exporting && <ExportDialog project={project} onClose={() => setExporting(false)} getDoc={playDoc} />}
       {delAsk && (
