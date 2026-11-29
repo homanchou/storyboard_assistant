@@ -1083,3 +1083,18 @@ input.inline-name { font: inherit; min-width: 0; width: 100%; padding: 1px 4px; 
 /* Project settings: the beta switches */
 .pj-beta { display: flex; flex-direction: column; gap: 4px; }
 .pj-beta em { font-style: normal; font-weight: 400; color: var(--ed-dim, #8a8f98); margin-left: 6px; }
+
+/* the focal length: a box to type in, with a list of common lengths */
+.m3-focal { gap: 8px; position: relative; }
+.m3-focal-box { display: inline-flex; align-items: center; background: var(--ed-panel-2); border: 1px solid var(--ed-line); border-radius: 4px; color: var(--ed-text); }
+.m3-focal-box:focus-within { border-color: var(--ed-accent); }
+.m3-panel .m3-lens .m3-focal-box input, .m3-lens .m3-focal-box input { width: 48px; background: transparent; border: 0; outline: 0; color: var(--ed-text); font: inherit; padding: 3px 0 3px 6px; text-align: right; }
+.m3-focal-mm { color: var(--ed-text); opacity: .7; padding: 0 2px 0 3px; }
+.m3-focal-drop { display: inline-flex; align-items: center; background: transparent; border: 0; border-left: 1px solid var(--ed-line); color: var(--ed-text); padding: 3px 4px; cursor: pointer; }
+.m3-focal-drop:hover { background: var(--ed-line); }
+.m3-focal-list { position: absolute; top: calc(100% + 2px); left: 0; right: 0; z-index: 30; margin: 0; padding: 3px; list-style: none; background: var(--ed-panel-2); border: 1px solid var(--ed-line); border-radius: 5px; box-shadow: 0 6px 18px rgba(0,0,0,.45); }
+.m3-focal-list li { display: flex; gap: 8px; align-items: baseline; padding: 4px 8px; border-radius: 3px; cursor: pointer; color: var(--ed-text); }
+.m3-focal-list li b { font-weight: 500; min-width: 48px; }
+.m3-focal-list li span { opacity: .65; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.m3-focal-list li:hover { background: var(--ed-line); }
+.m3-focal-list li.on b { color: var(--ed-accent); }

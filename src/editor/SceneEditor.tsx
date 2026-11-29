@@ -611,15 +611,40 @@ function LensInput({ mm, onMm }: { mm: number; onMm: (mm: number) => void }) {
     if (Number.isFinite(n) && n > 0) onMm(Math.min(600, Math.max(8, Math.round(n))))
     else setText(String(Math.round(mm)))
   }
+  const [open, setOpen] = useState(false)
+  const box = useRef<HTMLDivElement>(null)
+  useEffect(() => { // (a click elsewhere closes the list)
+    if (!open) return
+    const off = (e: PointerEvent) => { if (!box.current?.contains(e.target as Node)) setOpen(false) }
+    window.addEventListener('pointerdown', off)
+    return () => window.removeEventListener('pointerdown', off)
+  }, [open])
+  const now = Math.round(mm)
   return (
-    <label className="m3-lens" title="The focal length: short is wide, long is tele (18 to 135 mm are the usual ones). The Zoom pad changes it too">Focal length
-      <input type="text" inputMode="numeric" list="m3-primes" value={text} onChange={(e) => {
-        setText(e.target.value)
-        if ((e.nativeEvent as InputEvent).inputType === 'insertReplacementText' || !(e.nativeEvent as InputEvent).inputType) take(e.target.value) // (picked from the list)
-      }} onBlur={() => take()}
-        onKeyDown={(e) => { if (e.key === 'Enter') { take(); (e.target as HTMLInputElement).blur() } }} /> mm
-      <datalist id="m3-primes">{PRIMES.map((p) => <option key={p} value={p}>{p <= 24 ? 'wide' : p >= 85 ? 'long (portrait, tele)' : p === 50 ? 'normal, close to the eye' : ''}</option>)}</datalist>
-    </label>
+    <div className="m3-lens m3-focal" title="The focal length: short is wide, long is tele (18 to 135 mm are the usual ones). The Zoom pad changes it too">
+      <span>Focal length</span>
+      <div className="m3-focal-box" ref={box}>
+        <input type="text" inputMode="numeric" value={text} aria-label="Focal length (mm)" onChange={(e) => setText(e.target.value)} onBlur={() => take()}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') { take(); (e.target as HTMLInputElement).blur() }
+            if (e.key === 'ArrowDown') { e.preventDefault(); setOpen(true) }
+            if (e.key === 'Escape') setOpen(false)
+          }} />
+        <span className="m3-focal-mm">mm</span>
+        <button type="button" className="m3-focal-drop" aria-label="Common focal lengths" aria-expanded={open} title="Common focal lengths"
+          onClick={() => setOpen((o) => !o)}><ChevronDown size={14} /></button>
+        {open && (
+          <ul className="m3-focal-list" role="listbox">
+            {PRIMES.map((p) => (
+              <li key={p} role="option" aria-selected={p === now} className={p === now ? 'on' : ''}
+                onClick={() => { setOpen(false); setText(String(p)); onMm(p) }}>
+                <b>{p} mm</b><span>{p <= 24 ? 'wide' : p >= 85 ? 'long, tele' : p === 50 ? 'normal, like the eye' : 'a little wide'}</span>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+    </div>
   )
 }
 
