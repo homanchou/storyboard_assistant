@@ -51,13 +51,16 @@ export const piecesLoadKey = (ps: SetPiece[], assets: Asset[]) =>
 export const piecesKey = (ps: SetPiece[], assets: Asset[]) =>
   JSON.stringify(ps.filter((p) => p.visible).map((p) => [p.key, p.smart, assets.find((a) => a.id === p.smart.asset)?.scale ?? 1]))
 
-/** A frame's shown set pieces into a view, each where it stands. */
+/** What a set piece is loaded from (a new model or scale is another file). */
+const fileKey = (a: Asset) => `${a.id}|${a.model}|${a.scale ?? 1}`
+/** A frame's shown set pieces into a view, each where it stands. The view's pieces are kept loaded for this: a piece
+ *  of the same file is placed again, not loaded again. */
 export async function loadSets(x: View3D, pieces: SetPiece[], assets: Asset[]) {
-  x.clearPieces()
+  x.parkPieces()
   for (const p of pieces) {
     const a = assets.find((y) => y.id === p.smart.asset)
     if (!p.visible || !a?.model) continue
-    await x.addPiece(p.key, (await glbOf(a)).slice(0), a.scale)
+    if (!x.usePiece(p.key, fileKey(a))) await x.addPiece(p.key, (await glbOf(a)).slice(0), a.scale, fileKey(a))
     x.placePiece(p.key, p.smart.pos, p.smart.yaw)
     x.applyPieceEdits(p.key, p.smart.edits ?? {}, p.smart.lights)
   }
@@ -100,6 +103,7 @@ type Props = {
   assets: Asset[]
   /** live: the frame whose scene this is (every change goes into it); else the asset on its own */
   live: { doc: FrameDoc; version: number } | null
+  preload?: Asset[] // (live) the project's other sets: loaded in the background, so frames that have them open at once
   start: Smart3D | null // the scene as it is (live: kept up to date, so an undo shows here too)
   frame: { width: number; height: number }
   openFrame: string | null // (not live) the open frame's name: the asset can be added to it
@@ -263,6 +267,21 @@ export default function SceneEditor(props: Props) {
   }, []) // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => { v.current?.setSize(size.w, size.h) }, [size.w, size.h])
+  // live: the project's other sets loaded in the background (kept out of the scene), one after another
+  const preloadKey = (props.preload ?? []).filter((a) => a.model).map(fileKey).join()
+  useEffect(() => {
+    const x = v.current
+    if (!x || !live || state !== 'ready' || !preloadKey) return
+    let stop = false
+    ;(async () => {
+      for (const a of props.preload ?? []) {
+        if (stop || v.current !== x) return
+        if (!a.model || x.hasFile(fileKey(a))) continue
+        try { await x.addPiece('', (await glbOf(a)).slice(0), a.scale, fileKey(a), true) } catch { /* (it loads when a frame needs it) */ }
+      }
+    })()
+    return () => { stop = true }
+  }, [preloadKey, state]) // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     const x = v.current
     if (!x) return

@@ -378,6 +378,8 @@ export class View3D {
     this.turner.detach()
     this.turner.dispose()
     if (this.root) disposeTree(this.root)
+    for (const l of this.pool.values()) l.forEach(disposeTree)
+    this.pool.clear()
     this.rt.dispose()
     this.fillRt.dispose()
     this.normRt.dispose()
@@ -403,7 +405,7 @@ export class View3D {
 
   /** A set piece among others (a frame's sets): the file at `scale`, its floor lifted to height 0, keyed by `key`
    *  (its layer). Place it with placePiece; refresh() when all are in. */
-  async addPiece(key: string, data: ArrayBuffer, scale = 1) {
+  async addPiece(key: string, data: ArrayBuffer, scale = 1, file = '', park = false) {
     const gltf = await new GLTFLoader().parseAsync(data, '')
     // Blender writes its lights' watts as photometric units (× 683 lm/W), for viewers with a camera exposure; lit
     // as-is here they burn everything white. Back to Blender's own scale, so the file looks as it did in Blender.
@@ -412,11 +414,12 @@ export class View3D {
     if (!this.root) { this.root = new THREE.Group(); this.scene.add(this.root) }
     const piece = new THREE.Group(), lift = new THREE.Group()
     piece.userData.piece = key
+    piece.userData.file = file // (what it was loaded from: parked, it serves any frame's piece of that file)
     lift.userData.lift = true
     piece.scale.setScalar(scale > 0 ? scale : 1)
     lift.add(gltf.scene)
     piece.add(lift)
-    this.root.add(piece)
+    if (!park) this.root.add(piece)
     gltf.scene.traverse((o) => {
       o.userData.orig = { pos: o.position.toArray(), quat: o.quaternion.toArray(), scale: o.scale.toArray(), visible: o.visible }
       const m = o as THREE.Mesh
@@ -432,7 +435,53 @@ export class View3D {
       const y = Math.max(sz.x, sz.z) < 4 ? b.min.y : this.findGround(gltf.scene, b, stepFor(b)).y
       lift.position.y = -y / piece.scale.y
     }
+    if (park) this.pooled(file).push(piece)
     return piece
+  }
+  private pool = new Map<string, THREE.Object3D[]>() // set pieces out of the scene, still loaded, by their file
+  private pooled(file: string) {
+    let l = this.pool.get(file)
+    if (!l) this.pool.set(file, (l = []))
+    return l
+  }
+  /** Every set piece out of the scene but kept loaded, by its file, for the next frame's pieces (usePiece): going
+   *  from frame to frame only places, shows and hides them. */
+  parkPieces() {
+    this.selected = null
+    this.gizmo.detach()
+    this.turner.detach()
+    for (const p of [...(this.root?.children ?? [])]) {
+      this.root!.remove(p)
+      if (p.userData.file) this.pooled(p.userData.file).push(p)
+      else disposeTree(p)
+    }
+    for (const s of this.segments) s.mat.dispose()
+    this.segments = []
+  }
+  /** A parked piece of this file back in the scene as `key`, as the file has it (no edits, its lights and glows on);
+   *  false when none is parked. */
+  usePiece(key: string, file: string) {
+    const p = this.pool.get(file)?.pop()
+    if (!p) return false
+    if (!this.root) { this.root = new THREE.Group(); this.scene.add(this.root) }
+    this.root.add(p)
+    p.userData.piece = key
+    p.traverse((o) => {
+      const orig = o.userData.orig
+      if (orig) { o.position.fromArray(orig.pos); o.quaternion.fromArray(orig.quat); o.scale.fromArray(orig.scale); o.visible = orig.visible }
+      const lk = o.userData.lightKey as string | undefined
+      if (lk) o.userData.lightKey = `${key}${lk.slice(lk.indexOf(':'))}`
+      const m = o as THREE.Mesh
+      if (!m.isMesh) return
+      for (const x of mats(m) as THREE.MeshStandardMaterial[]) if (x.userData.glow && !x.userData.glow.on) { x.userData.glow.on = true; x.emissive.setHex(x.userData.glow.color) }
+      if (m.userData.ownMats) mats(m).forEach((q, i) => { q.opacity = m.userData.baseOpacity[i] ?? 1; q.transparent = q.opacity < 1; q.needsUpdate = true })
+    })
+    p.traverse((o) => { if (o.userData.opacity != null) o.userData.opacity = 1 })
+    return true
+  }
+  /** Whether a piece of this file is loaded (in the scene or parked). */
+  hasFile(file: string) {
+    return !!this.pool.get(file)?.length || !!this.root?.children.some((c) => c.userData.file === file)
   }
   /** A set piece's place: its floor at pos (m), turned by yaw (radians) about its own origin. */
   placePiece(key: string, pos: V3, yaw: number) {
@@ -495,6 +544,8 @@ export class View3D {
   private fileOf(piece: THREE.Object3D | null | undefined) { return piece?.children[0]?.children[0] ?? null }
   clearPieces() {
     if (this.root) { this.scene.remove(this.root); disposeTree(this.root) }
+    for (const l of this.pool.values()) l.forEach(disposeTree)
+    this.pool.clear()
     this.root = null
     for (const s of this.segments) s.mat.dispose()
     this.segments = []

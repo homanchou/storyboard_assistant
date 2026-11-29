@@ -7,7 +7,7 @@
  *           and comes back from Archived…)
  * Frames are saved to the project folder as they change (server/editor-store.mjs).
  */
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Box, Brush as BrushIcon, ChevronDown as Caret, Copy, Eraser, Eye, EyeOff, FilePlus2, Film, FolderOpen, ImagePlus, Lasso, LogOut, MousePointer2,
   Info, Plus, RectangleHorizontal, Settings, Ruler, Redo2, RotateCcw, SunMedium, Trash2, Undo2, Wand2, Sparkles, X, ArrowLeftRight, ChevronUp, ChevronDown, Loader2,
   Image as ImageIcon, Crosshair, Play, UserPlus, PaintBucket, Video, Archive } from 'lucide-react'
@@ -62,7 +62,7 @@ const isPlain = (l: Layer, w: number, h: number) =>
   l.visible && l.opacity === 1 && l.canvas.width === w && l.canvas.height === h && l.matrix.every((v, i) => v === IDENTITY[i])
 
 /** A question before something that cannot simply be taken back (or that changes other frames): its choices. */
-type Ask = { title: string; text: string; buttons: { label: string; run: () => void; primary?: boolean; danger?: boolean }[] }
+type Ask = { title: string; text: string; dismiss?: () => void; buttons: { label: string; run: () => void; primary?: boolean; danger?: boolean }[] }
 type MenuItem = { label: string; icon?: React.ReactNode; run: () => void; danger?: boolean; disabled?: boolean }
 type Menu = { x: number; y: number; title?: string; items: MenuItem[] }
 
@@ -72,6 +72,13 @@ const STANDINS_KEY = 'storyboard.standins' // (+ '.' + project: Preview's stand-
 type WorkTab = 'scout' | 'board' | 'preview'
 const PREVIEW_MODE = 'storyboard.preview' // (the Preview mode used last: the timeline's Play button opens it)
 
+/** The angle halfway between two (radians), the short way round. */
+const midAngle = (a: number, b: number) => {
+  let d = (b - a) % (2 * Math.PI)
+  if (d > Math.PI) d -= 2 * Math.PI
+  if (d < -Math.PI) d += 2 * Math.PI
+  return a + d / 2
+}
 export default function Editor() {
   // --- project ----------------------------------------------------------------------------------------
   const [project, setProject] = useState<Project | null>(null)
@@ -298,7 +305,7 @@ export default function Editor() {
         const base = sharedBase.current.get(d.id)
         sharedBase.current.set(d.id, sigs)
         const moved = objs.filter((l) => base?.has(objectOf(l)) && base.get(objectOf(l)) !== sigs.get(objectOf(l)))
-        if (moved.length) shareOut(p.slug, d.id, moved)
+        if (moved.length) askShare(p.slug, d.id, moved)
       }
     } catch (e) {
       sent.forEach((l) => (l.dirty = true))
@@ -339,6 +346,45 @@ export default function Editor() {
       setProject(fresh)
       setStatus(`${layers.map((l) => l.name).join(', ')}: changed in ${frames} other frame${frames === 1 ? '' : 's'} too (the same ${layers.length === 1 ? 'object' : 'objects'} there)`)
     }).catch((e) => setStatus(`Could not update the other frames: ${(e as Error).message}`))
+  }
+  /** A shared part changed in frame `from`: in every frame that has the object, or only this one (it becomes an
+   *  object of its own)? Asked once for the changes made while the question is open. */
+  const shareAsk = useRef<{ slug: string; from: string; layers: Map<string, Layer> } | null>(null)
+  const askShare = async (slug: string, from: string, layers: Layer[]) => {
+    const all = await api.objects(slug).catch(() => [] as SceneObject[])
+    const others = (l: Layer) => new Set(all.find((o) => o.id === objectOf(l))?.frames.map((f) => f.frame).filter((f) => f !== from)).size
+    layers = layers.filter((l) => others(l) > 0)
+    if (!layers.length) return
+    const q = shareAsk.current?.slug === slug && shareAsk.current.from === from ? shareAsk.current : { slug, from, layers: new Map<string, Layer>() }
+    for (const l of layers) q.layers.set(l.id, l)
+    shareAsk.current = q
+    const ls = [...q.layers.values()], n = Math.max(...ls.map(others)), names = ls.map((l) => l.name).join(', ')
+    const what = ls.length === 1 ? (ls[0].smart?.kind === 'set' ? 'set piece' : ls[0].smart?.kind === 'char' ? 'character' : 'prop') : 'objects'
+    const own = () => {
+      if (shareAsk.current !== q) return
+      shareAsk.current = null
+      ownObjects(slug, from, ls)
+    }
+    setAsk({ title: `Change ${names} in the other frames too?`,
+      text: `${names} ${ls.length === 1 ? 'is' : 'are'} in ${n} other frame${n === 1 ? '' : 's'}. Change ${ls.length === 1 ? 'it' : 'them'} there too (those frames are redrawn), `
+        + `or only here: this frame's ${what} becomes a new one of ${ls.length === 1 ? 'its' : 'their'} own.`,
+      dismiss: own,
+      buttons: [
+        { label: `Change in all ${n + 1} frames`, primary: true, run: () => { if (shareAsk.current !== q) return; shareAsk.current = null; shareOut(slug, from, ls) } },
+        { label: 'Only this frame', run: own },
+      ] })
+  }
+  /** These objects in frame `from` made objects of their own (their change stays in that frame). */
+  const ownObjects = async (slug: string, from: string, ls: Layer[]) => {
+    const d = await loadDoc(slug, from)
+    for (const src of ls) {
+      const l = d.layers.find((x) => x.id === src.id)
+      if (l && isObject(l)) l.smart = { ...l.smart, object: `${objectOf(l)}-${uid()}` }
+    }
+    sharedBase.current.set(d.id, sharedSigs(d.layers))
+    if (docRef.current === d) changed()
+    else await saveOther(d, false)
+    setStatus(`${ls.map((l) => l.name).join(', ')}: changed in this frame only (${ls.length === 1 ? 'a new object' : 'new objects'} of ${ls.length === 1 ? 'its' : 'their'} own)`)
   }
   const saveRef = useRef(saveNow)
   saveRef.current = saveNow
@@ -1008,12 +1054,25 @@ export default function Editor() {
       const copy = await api.duplicateFrame(p.slug, aId)
       const d = await loadDoc(p.slug, copy.id)
       d.name = `${short(A.name.replace(/ (copy|tween)( \d+)?$/, ''), 30)} tween`
-      // the camera halfway, when both frames look into the same 3D set from different places
+      // each set piece, character and prop that both frames have halfway between its two places (the same object in
+      // both: objects.ts), and the camera halfway
       const sc = sceneOf(d), sa = sceneOf(A)?.smart, sb = sceneOf(B)?.smart
-      let moved = false
-      if (sc && sa?.kind === '3d' && sb?.kind === '3d' && piecesKey(piecesOf(A), assetsRef.current) === piecesKey(piecesOf(B), assetsRef.current) && !sameCamera(sa, sb)) {
+      let moved = false, objs = 0
+      if (sc && sa?.kind === '3d' && sb?.kind === '3d') {
+        const inB = new Map(B.layers.filter(isObject).map((l) => [objectOf(l), l]))
+        for (const l of d.layers) {
+          const o = isObject(l) ? inB.get(objectOf(l)) : undefined
+          if (!o || !isObject(l) || o.smart.kind !== l.smart.kind) continue
+          const a = l.smart, b = o.smart
+          const pos = a.pos.map((v, k) => (v + b.pos[k]) / 2) as V3, yaw = midAngle(a.yaw ?? 0, b.yaw ?? 0)
+          if (pos.every((v, k) => Math.abs(v - a.pos[k]) < 1e-4) && Math.abs(yaw - (a.yaw ?? 0)) < 1e-4) continue
+          l.smart = { ...a, pos, yaw } as typeof a
+          objs++
+        }
+      }
+      if (sc && sa?.kind === '3d' && sb?.kind === '3d' && (objs || !sameCamera(sa, sb))) {
         {
-          const mid = tweenShot(sa, sb)
+          const mid = sameCamera(sa, sb) ? sa : tweenShot(sa, sb)
           const r = await shootSets(piecesOf(d), assetsRef.current, mid, sc.canvas.width, sc.canvas.height)
           const now: Smart3D = r.smart
           const frame = { width: d.width, height: d.height }
@@ -1054,7 +1113,7 @@ export default function Editor() {
       await openFrame(copy.id, p.slug)
       scheduleSave()
       setStatus(`"${short(d.name, 30)}" is between "${short(A.name, 20)}" and "${short(B.name, 20)}": draw on "Tween"; the onion skins show them`
-        + `${moved ? ', the camera is halfway' : ''}${guide ? (ai === 'redraw' ? ', "AI redraw" is a new middle drawing to fix up' : ', "AI guide" is a rough middle to draw over') : ''}`
+        + `${moved ? `, ${objs ? `${objs} object${objs === 1 ? '' : 's'} ${sameCamera(sceneOf(A)!.smart as Smart3D, sceneOf(B)!.smart as Smart3D) ? '' : 'and the camera '}halfway` : 'the camera is halfway'}` : ''}${guide ? (ai === 'redraw' ? ', "AI redraw" is a new middle drawing to fix up' : ', "AI guide" is a rough middle to draw over') : ''}`
         + '. Their drawn layers are kept, hidden')
     } catch (e) {
       setStatus(`Could not make the tween: ${(e as Error).message}`)
@@ -1585,12 +1644,13 @@ export default function Editor() {
     const src = (here >= 0 ? on.filter((f) => at(f) < here).sort((a, b) => at(b) - at(a))[0] ?? on.filter((f) => at(f) > here).sort((a, b) => at(a) - at(b))[0] : undefined)
       ?? on[0] ?? o.frames[0]
     if (!src) return
+    const freeId = (id: string) => (d.layers.some((l) => l.id === id) ? uid() : id)
     try {
       if (!(await ensureStage(d))) return
       const smart = { ...src.smart, object: o.id } as SmartChar | SmartProp | SmartSet
       if (smart.kind === 'set') {
         pushUndo(`Show ${o.name}`)
-        const l: Layer = { id: uid(), name: o.name, visible: true, opacity: 1, matrix: [...IDENTITY], canvas: newCanvas(d.width, d.height), dirty: true, note: 'set', smart }
+        const l: Layer = { id: freeId(src.layer), name: o.name, visible: true, opacity: 1, matrix: [...IDENTITY], canvas: newCanvas(d.width, d.height), dirty: true, note: 'set', smart }
         const last = d.layers.reduce((n, x, i) => (x.scene || x.smart?.kind === 'set' || (x.parent && d.layers.find((y) => y.id === x.parent)?.smart?.kind === 'set') ? i : n), 0)
         d.layers.splice(last + 1, 0, l)
         groupKids(d)
@@ -1602,7 +1662,7 @@ export default function Editor() {
         if (!c || docRef.current !== d) return
         const r = renderAnchor(smart, c.pose, d)
         pushUndo(`Show ${o.name}`)
-        const l: Layer = { id: uid(), name: o.name, visible: true, opacity: 1, matrix: [...IDENTITY], canvas: r.canvas, dirty: true,
+        const l: Layer = { id: freeId(src.layer), name: o.name, visible: true, opacity: 1, matrix: [...IDENTITY], canvas: r.canvas, dirty: true,
           note: smart.kind === 'char' ? 'character' : 'prop', smart, depth: r.depth }
         d.layers.push(l)
         d.activeId = l.id
@@ -2028,6 +2088,8 @@ export default function Editor() {
     api.objects(slug).then((o) => { if (!gone) setObjects(o) }).catch(() => {})
     return () => { gone = true }
   }, [tab, project?.slug, framesKey])
+  const projectSets = useMemo(() => [...new Set(objects.flatMap((o) => o.frames.map((f) => (f.smart.kind === 'set' ? f.smart.asset : ''))))]
+    .flatMap((id) => assets.filter((a) => a.id === id)), [objects, assets])
   const others = doc?.kind === 'frames' ? objects.filter((o) => !doc.layers.some((l) => isObject(l) && objectOf(l) === o.id)) : []
   // the panels' sizes (each edge between them can be dragged)
   const [toolsW, setToolsW] = usePanelSize('storyboard.size.tools', 176, 150, 360)
@@ -2108,7 +2170,7 @@ export default function Editor() {
           <ShotList project={project} openId={doc?.id ?? null} onText={setFrameText} onOpen={(id) => { setTab('board'); pickFrame(id) }} />
         </main>
       </> : sceneStage ? (
-        <SceneEditor key={sceneStage.key} asset={sceneStage.asset} assets={assets} live={sceneStage.live} start={sceneStage.start}
+        <SceneEditor key={sceneStage.key} asset={sceneStage.asset} assets={assets} live={sceneStage.live} start={sceneStage.start} preload={projectSets}
           frame={{ width: project.frameWidth, height: project.frameHeight }}
           openFrame={!sceneStage.live && doc?.kind === 'frames' ? short(doc.name, 22) : null}
           onCommit={(s) => sceneCommit(sceneStage.live!.doc.id, s)} onNewFrame={(s) => sceneNewFrame(s, sceneStage.live?.doc)}
@@ -2401,8 +2463,8 @@ export default function Editor() {
       )}
 
       {ask && (
-        <div className="ed-modal" onMouseDown={(e) => { if (e.target === e.currentTarget) setAsk(null) }}>
-          <div className="ed-dialog" onKeyDown={(e) => { if (e.key === 'Escape') setAsk(null) }}>
+        <div className="ed-modal" onMouseDown={(e) => { if (e.target === e.currentTarget) { setAsk(null); ask.dismiss?.() } }}>
+          <div className="ed-dialog" onKeyDown={(e) => { if (e.key === 'Escape') { setAsk(null); ask.dismiss?.() } }}>
             <h3>{ask.title}</h3>
             <p>{ask.text}</p>
             <div className="ed-dialog-btns">

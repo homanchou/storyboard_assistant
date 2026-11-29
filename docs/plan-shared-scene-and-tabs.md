@@ -80,8 +80,15 @@ Drawn layers stay per frame, as now. That includes the ones inside a character o
 - **3D Scout Layers:**
   - "In other frames" lists the project's objects that this frame lacks. An object's eye brings it in where it stands in the nearest earlier frame, else the nearest later one.
   - "Delete from every frame…" appears on a picked set, character or prop.
-- **Undo:** a shared change is undone in the open frame only. Undoing it saves again, which shares the old value back out.
-- **Not done yet:** step 4 (the live view keeping every set loaded) and step 5 (tweens by identity).
+- **A shared change asks first:** "Change in all N frames" redraws and saves the other frames; "Only this frame" (or closing the question) makes this frame's copy a new object of its own.
+- **Undo:** a shared change is undone in the open frame only. Undoing it saves again, which asks again.
+
+### As built (steps 4–5)
+- **Sets stay loaded:**
+  - The live 3D view keeps every set piece it has loaded, parked out of the scene by its file.
+  - Opening another frame takes the pieces from there and only places them, applies their edits and shows them. It doesn't load the file again.
+  - The project's other sets are loaded in the background when 3D Scout opens.
+- **Tweens by identity:** Insert tween puts each set piece, character and prop that both frames have halfway between its two places and turns, matched by object. The camera goes halfway when it moved. This works whether or not the camera moved.
 
 ---
 
