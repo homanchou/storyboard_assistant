@@ -96,8 +96,8 @@ export const api = {
   recent: () => call<RecentProject[]>('GET', '/api/ed/recent'),
   forgetRecent: (id: string) => call<RecentProject[]>('POST', '/api/ed/recent/forget', { id }),
   /** A new project folder `name` inside `parent`, with its <name>.sba project file. */
-  createProject: (parent: string, name: string, size?: { width: number; height: number }) =>
-    call<ProjectInfo>('POST', '/api/ed/projects', { parent, name, ...size }),
+  createProject: (parent: string, name: string, size?: { width: number; height: number }, units?: Units) =>
+    call<ProjectInfo>('POST', '/api/ed/projects', { parent, name, ...size, units }),
   setUnits: (slug: string, units: Units) => call<ProjectInfo>('PUT', '/api/ed/project/units', { slug, units }),
   setFrameSize: (slug: string, width: number, height: number) => call<ProjectInfo>('PUT', '/api/ed/project/frame-size', { slug, width, height }),
   /** Open a .sba project file (or a folder holding one). */

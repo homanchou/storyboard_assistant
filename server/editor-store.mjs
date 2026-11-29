@@ -256,7 +256,7 @@ export class EditorStore {
   }
 
   /** A new project: <parent>/<name>/<name>.sba plus its folders. */
-  createProject({ parent, name, width, height }) {
+  createProject({ parent, name, width, height, units }) {
     const title = String(name || '').trim()
     const base = fileSafe(title)
     if (!base) throw new Error('Give the project a name')
@@ -269,7 +269,7 @@ export class EditorStore {
     fs.mkdirSync(home, { recursive: true })
     const p = this.load(path.join(home, base + EXT))
     p.set('title', title)
-    p.set('units', 'ft') // (new projects measure in feet and inches; Project settings changes it)
+    p.set('units', units === 'm' ? 'm' : 'ft') // (feet and inches unless metres were picked; Project settings changes it)
     if (Number(width) > 0 && Number(height) > 0) {
       p.set('frame_width', String(Math.round(Number(width))))
       p.set('frame_height', String(Math.round(Number(height))))

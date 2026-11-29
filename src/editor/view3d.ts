@@ -434,17 +434,17 @@ export class View3D {
   }
   piece(key: string) { return this.root?.children.find((c) => c.userData.piece === key) ?? null }
   /** The characters' and props' stand-ins (the camera tool), each at its place; the selected one stays selected. */
-  setActors(list: { key: string; obj: THREE.Object3D }[]) {
+  setActors(list: { key: string; obj: THREE.Object3D; opacity?: number }[]) {
     const keep = this.selected?.userData.actor ? this.selected.userData.key as string : null
     if (keep !== null) this.select(null)
     for (const c of [...this.actors.children]) { this.actors.remove(c); disposeTree(c) }
-    for (const { key, obj } of list) {
+    for (const { key, obj, opacity = 1 } of list) {
       obj.userData.actor = true
       obj.userData.key = key
       // (always shown, in 3D: part of the scene as the camera moves, hidden where a set is nearer; the frame's own
       // picture of it is drawn from the frame's camera)
       obj.traverse((o) => {
-        if ((o as THREE.Mesh).material) for (const m of mats(o as THREE.Mesh)) { m.transparent = true; m.opacity = Math.min(m.opacity, 0.75); m.depthWrite = false }
+        if ((o as THREE.Mesh).material) for (const m of mats(o as THREE.Mesh)) { m.transparent = true; m.opacity = Math.min(m.opacity, 0.85) * opacity; m.depthWrite = false } // (its layer's opacity)
       })
       this.actors.add(obj)
     }

@@ -114,6 +114,9 @@ type Props = {
   /** (live) the frame's 3D view (its sets and floor, under the drawings) shows in the frame; flipped from the panel */
   sceneShown?: boolean
   onSceneShown?: () => void
+  /** (live) the stand-ins shown at all (the project's setting: off hides every one, everywhere) */
+  pegsShown?: boolean
+  onPegs?: () => void
   onSaveModel: (name: string, glb: ArrayBuffer) => Promise<void>
   onStatus: (s: string) => void
   onClose: () => void
@@ -307,7 +310,7 @@ export default function SceneEditor(props: Props) {
     if (moved) x.refresh()
     if (sm?.kind === '3d') {
       const pose = poseOf(sm)
-      x.setActors(d.layers.flatMap((l) => (shown(l) && (l.smart?.kind === 'char' || l.smart?.kind === 'prop') ? [{ key: l.id, obj: standIn(l.smart, pose) }] : [])))
+      x.setActors(d.layers.flatMap((l) => (shown(l) && (l.smart?.kind === 'char' || l.smart?.kind === 'prop') ? [{ key: l.id, obj: standIn(l.smart, pose), opacity: l.opacity }] : [])))
     }
     x.selectKey(props.selected ?? null)
     tick((n) => n + 1)
@@ -487,17 +490,9 @@ export default function SceneEditor(props: Props) {
               <div className="m3-primes">{PRIMES.map((mm) => <button key={mm} className={lens === mm ? 'on' : ''} onClick={() => setLens(mm)}>{mm}</button>)}</div>
             </div>
             <button className="ed-btn" onClick={() => x?.home()} disabled={state !== 'ready'}><RotateCcw size={14} /> Frame everything (Home)</button>
-            {live && (sel ? (
-              <div className="aw-sel">
-                <b>{live.doc.layers.find((l) => l.id === props.selected)?.name ?? 'Selected'}</b>
-                <div className="aw-gizmo">
-                  {([['translate', <Move3d size={14} key="m" />, `Move (${nav === 'maya' ? 'W' : 'G'})`], ['rotate', <Rotate3d size={14} key="r" />, `Turn (${nav === 'maya' ? 'E' : 'R'})`]] as const).map(([m, icon, label]) => (
-                    <button key={m} className={`ed-btn ${x?.gizmoMode === m ? 'on' : ''}`} onClick={() => { setGizmo(m); x!.setGizmo(m) }}>{icon} {label}</button>
-                  ))}
-                </div>
-                <p className="ed-hint">{sel.userData.actor ? 'Slides on the floor and turns. Its layers go with it.' : 'Moves anywhere (up and down too) and turns. Its layers go with it.'} Esc lets go.</p>
-              </div>
-            ) : <p className="ed-hint">Click a set piece, character or prop in the view (or its layer) to move or turn it.</p>)}
+            {live && <p className="ed-hint">{sel
+              ? `${live.doc.layers.find((l) => l.id === props.selected)?.name ?? 'It'}: drag its arrows in the view to move it, ${nav === 'maya' ? 'E' : 'R'} to turn it (${nav === 'maya' ? 'W' : 'G'}: move again). Its layers go with it. Esc lets go.`
+              : 'Click a set piece, character or prop in the view (or its layer) to move or turn it.'}</p>}
           </>}
 
           {tab === 'objects' && !live && <>
@@ -545,6 +540,8 @@ export default function SceneEditor(props: Props) {
           {live ? <>
             <label className="m3-check" title="The sets and the floor as this camera sees them, under the frame's drawings (hidden: the drawings on their own; the 3D world stays)">
               <input type="checkbox" checked={props.sceneShown ?? true} onChange={() => props.onSceneShown?.()} /> Show the 3D view in the frame</label>
+            <label className="m3-check" title="The characters' and props' stand-ins, in every frame, the player and exports (off: all hidden; on: each as its eye in Layers says)">
+              <input type="checkbox" checked={props.pegsShown ?? true} onChange={() => props.onPegs?.()} /> Show stand-ins (all frames)</label>
             <label className="m3-check" title="The frame's drawings over this live view, each at its depth">
               <input type="checkbox" checked={showLayers} onChange={(e) => setShowLayers(e.target.checked)} /> Show the drawn layers here</label>
             <p className="ed-hint">The frame's camera, for all its sets, characters and props. Changes go straight into this frame, drawings and all (Ctrl+Z undoes them): duplicate the frame first to try a view out.</p>

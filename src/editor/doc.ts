@@ -50,7 +50,8 @@ export const isAnchor = (l: Layer) => l.smart?.kind === 'char' || l.smart?.kind 
 /** A smart layer that groups the layers drawn inside it: a character, a prop or a set piece. */
 export const isGroup = (l: Layer) => isAnchor(l) || l.smart?.kind === 'set'
 /** Whether a layer shows: its eye, except a stand-in (character or prop) when they are all on or all off. */
-export const shown = (l: Layer) => (isAnchor(l) ? pegMode === 'on' || (pegMode === 'frame' && l.visible) : l.visible)
+/** (Stand-ins: each its own eye, unless they are all hidden; the old "all on" is each its own eye now.) */
+export const shown = (l: Layer) => (isAnchor(l) ? pegMode !== 'off' && l.visible : l.visible)
 export const dom = (m: Mat) => new DOMMatrix(m)
 export const toMat = (d: DOMMatrix): Mat => [d.a, d.b, d.c, d.d, d.e, d.f]
 export const apply = (m: Mat, p: Pt): Pt => ({ x: m[0] * p.x + m[2] * p.y + m[4], y: m[1] * p.x + m[3] * p.y + m[5] })

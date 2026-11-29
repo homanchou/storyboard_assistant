@@ -3,10 +3,11 @@
  * with its project file (<name>.sba) inside; everything the project makes or brings in lives in that folder.
  * The browser cannot show the system's file dialog, so folders are browsed through the local service.
  */
-import { SHAPES, ShapePicker, type Shape } from './FrameShape'
+import { SHAPES, type Shape } from './FrameShape'
+import { ProjectFields } from './ProjectDialog'
 import { useCallback, useEffect, useState } from 'react'
 import { AlertTriangle, ArrowUp, Clapperboard, FileBox, Folder, FolderOpen, FolderPlus, HardDrive, Loader2, Plus, X } from 'lucide-react'
-import { api, type DirListing, type ProjectInfo, type RecentProject } from './api'
+import { api, type DirListing, type ProjectInfo, type RecentProject, type Units } from './api'
 
 const LAST_DIR = 'storyboard.lastDir'
 const remembered = () => { try { return localStorage.getItem(LAST_DIR) || undefined } catch { return undefined } }
@@ -73,10 +74,10 @@ export default function ProjectPicker({ onOpen, error: outerError }: { onOpen: (
           </div>
         )}
 
-        {mode === 'new' && <NewProject busy={busy} onCancel={() => setMode('home')} onCreate={async (parent, name, size) => {
+        {mode === 'new' && <NewProject busy={busy} onCancel={() => setMode('home')} onCreate={async (parent, name, size, units) => {
           setError('')
           setBusy(true)
-          try { remember(parent); onOpen(await api.createProject(parent, name, size)) } catch (e) { setError((e as Error).message) } finally { setBusy(false) }
+          try { remember(parent); onOpen(await api.createProject(parent, name, size, units)) } catch (e) { setError((e as Error).message) } finally { setBusy(false) }
         }} />}
 
         {mode === 'open' && <OpenProject busy={busy} onCancel={() => setMode('home')} onOpen={(file, dir) => { remember(dir); open(file) }} />}
@@ -86,9 +87,10 @@ export default function ProjectPicker({ onOpen, error: outerError }: { onOpen: (
 }
 
 function NewProject({ busy, onCreate, onCancel }: {
-  busy: boolean; onCreate: (parent: string, name: string, size: { width: number; height: number }) => void; onCancel: () => void
+  busy: boolean; onCreate: (parent: string, name: string, size: { width: number; height: number }, units: Units) => void; onCancel: () => void
 }) {
   const [name, setName] = useState('')
+  const [units, setUnits] = useState<Units>('ft')
   const [shape, setShape] = useState<Shape>(SHAPES[0])
   const size = { width: shape.width, height: shape.height }
   const [dir, setDir] = useState<DirListing | null>(null)
@@ -98,15 +100,8 @@ function NewProject({ busy, onCreate, onCancel }: {
   const taken = !!dir && dir.entries.some((e) => e.dir && e.name.toLowerCase() === clean.toLowerCase())
   return (
     <div className="pp-form">
-      <label className="pp-field">
-        <span>Project name</span>
-        <input autoFocus value={name} onChange={(e) => setName(e.target.value)} placeholder="Cool scene"
-          onKeyDown={(e) => { if (e.key === 'Enter' && dir && clean && !busy) onCreate(dir.path, name.trim(), size) }} />
-      </label>
-      <div className="pp-field">
-        <span>Frame shape (aspect ratio): it can be changed later</span>
-        <ShapePicker value={shape.key} onChange={setShape} disabled={busy} />
-      </div>
+      <ProjectFields name={name} onName={setName} units={units} onUnits={setUnits} shape={shape} onShape={setShape} disabled={busy} placeholder="Cool scene"
+        onEnter={() => { if (dir && clean && !busy) onCreate(dir.path, name.trim(), size, units) }} shapeNote={<em>(all of these can be changed later in Project settings)</em>} />
       <div className="pp-field">
         <span>Location: the project gets its own folder here</span>
         <Browser listing={dir} onListing={setDir} allowNewFolder />
@@ -116,7 +111,7 @@ function NewProject({ busy, onCreate, onCancel }: {
         : 'Name the project and pick where it goes.'}</p>
       <div className="pp-btns">
         <button onClick={onCancel}>Back</button>
-        <button className="primary" disabled={!dir || !clean || busy} onClick={() => dir && onCreate(dir.path, name.trim(), size)}>
+        <button className="primary" disabled={!dir || !clean || busy} onClick={() => dir && onCreate(dir.path, name.trim(), size, units)}>
           {busy ? <Loader2 size={14} className="spin" /> : <Plus size={14} />} Create project
         </button>
       </div>

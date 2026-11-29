@@ -1,27 +1,55 @@
 /**
- * Project settings: the project-wide options in one place (name, frame shape, units, stand-ins, where it is kept).
- * Nothing changes until Save; a new frame shape resizes every frame (FrameShape.tsx says how).
+ * Project settings: the project-wide options in one place (name, units, frame shape, where it is kept). Nothing
+ * changes until Save; a new frame shape resizes every frame (FrameShape.tsx says how). A new project is made with the
+ * same fields (ProjectFields), plus where it goes.
  */
 import { useEffect, useState } from 'react'
 import { FolderOpen, Loader2, X } from 'lucide-react'
 import type { Units } from './api'
-import type { PegMode } from './doc'
 import { SHAPES, ShapePicker, ratioText, shapeOf, type Shape } from './FrameShape'
 
-export type ProjectChanges = { title?: string; units?: Units; pegs?: PegMode; shape?: Shape }
+export type ProjectChanges = { title?: string; units?: Units; shape?: Shape }
+
+const seg = <T extends string>(value: T, set: (v: T) => void, opts: [T, string, string][], disabled?: boolean) => (
+  <div className="ed-seg" role="radiogroup">
+    {opts.map(([v, label, hint]) => (
+      <button key={v} type="button" role="radio" aria-checked={value === v} className={value === v ? 'on' : ''} title={hint} disabled={disabled} onClick={() => set(v)}>{label}</button>
+    ))}
+  </div>
+)
+
+/** A project's name, units and frame shape: the same fields for a new project and in Project settings. */
+export function ProjectFields({ name, onName, units, onUnits, shape, onShape, disabled, onEnter, shapeNote, placeholder }: {
+  name: string; onName: (s: string) => void; units: Units; onUnits: (u: Units) => void; shape: Shape; onShape: (s: Shape) => void
+  disabled?: boolean; onEnter?: () => void; shapeNote?: React.ReactNode; placeholder?: string
+}) {
+  return (
+    <>
+      <label className="pj-row"><span>Name</span>
+        <input autoFocus value={name} disabled={disabled} placeholder={placeholder} onChange={(e) => onName(e.target.value)}
+          onKeyDown={(e) => { if (e.key === 'Enter') onEnter?.() }} /></label>
+      <div className="pj-row"><span>Units</span>
+        {seg(units, onUnits, [['ft', 'Feet & inches', `Heights and distances like 5' 7"`], ['m', 'Metres', 'Heights and distances like 1.70 m']], disabled)}
+      </div>
+      <div className="pj-block">
+        <span>Frame shape {shapeNote}</span>
+        <ShapePicker value={shape.key} onChange={onShape} disabled={disabled} />
+      </div>
+    </>
+  )
+}
 
 type Props = {
-  title: string; file: string; units: Units; pegs: PegMode
+  title: string; file: string; units: Units
   width: number; height: number; frames: number
   onSave: (c: ProjectChanges, progress: (done: number) => void) => Promise<void>
   onReveal: () => void
   onClose: () => void
 }
 
-export default function ProjectDialog({ title: title0, file, units: units0, pegs: pegs0, width, height, frames, onSave, onReveal, onClose }: Props) {
+export default function ProjectDialog({ title: title0, file, units: units0, width, height, frames, onSave, onReveal, onClose }: Props) {
   const [title, setTitle] = useState(title0)
   const [units, setUnits] = useState<Units>(units0)
-  const [pegs, setPegs] = useState<PegMode>(pegs0)
   const [shape, setShape] = useState<Shape>(shapeOf(width, height) ?? SHAPES[0])
   const [done, setDone] = useState<number | null>(null)
   const [error, setError] = useState('')
@@ -36,7 +64,6 @@ export default function ProjectDialog({ title: title0, file, units: units0, pegs
   const changes: ProjectChanges = {}
   if (title.trim() && title.trim() !== title0) changes.title = title.trim()
   if (units !== units0) changes.units = units
-  if (pegs !== pegs0) changes.pegs = pegs
   if (reshape) changes.shape = shape
   const any = Object.keys(changes).length > 0
   const save = async () => {
@@ -45,13 +72,6 @@ export default function ProjectDialog({ title: title0, file, units: units0, pegs
     setDone(0)
     try { await onSave(changes, setDone); onClose() } catch (e) { setError((e as Error).message); setDone(null) }
   }
-  const seg = <T extends string>(value: T, set: (v: T) => void, opts: [T, string, string][]) => (
-    <div className="ed-seg" role="radiogroup">
-      {opts.map(([v, label, hint]) => (
-        <button key={v} role="radio" aria-checked={value === v} className={value === v ? 'on' : ''} title={hint} disabled={busy} onClick={() => set(v)}>{label}</button>
-      ))}
-    </div>
-  )
   return (
     <div className="ed-modal" onMouseDown={(e) => { if (e.target === e.currentTarget && !busy) onClose() }}>
       <div className="ed-dialog pj" role="dialog" aria-label="Project settings">
@@ -59,22 +79,11 @@ export default function ProjectDialog({ title: title0, file, units: units0, pegs
           <h3>Project settings</h3>
           <button className="ed-icon" onClick={onClose} disabled={busy} title="Close (Esc)"><X size={16} /></button>
         </header>
-        <label className="pj-row"><span>Name</span>
-          <input autoFocus value={title} disabled={busy} onChange={(e) => setTitle(e.target.value)}
-            onKeyDown={(e) => { if (e.key === 'Enter') save() }} /></label>
-        <div className="pj-row"><span>Units</span>
-          {seg(units, setUnits, [['ft', 'Feet & inches', `Heights and distances like 5' 7"`], ['m', 'Metres', 'Heights and distances like 1.70 m']])}
-        </div>
-        <div className="pj-row"><span>Stand-ins</span>
-          {seg(pegs, setPegs, [['frame', 'Per frame', "Each frame's own: the eye in Layers"], ['on', 'All on', 'Every character and prop shows'], ['off', 'All off', 'No character or prop shows (in the frames, the player and exports)']])}
-        </div>
-        <div className="pj-block">
-          <span>Frame shape <em>now {ratioText(width, height)} ({width} × {height})</em></span>
-          <ShapePicker value={shape.key} onChange={setShape} disabled={busy} />
-          {reshape && frames > 0 && (
-            <p className="ed-hint">On Save, all {frames} frame{frames === 1 ? '' : 's'} become {shape.width} × {shape.height}. Their artwork is scaled to fit and centred, so nothing is cut off: bars appear {bars}. Undo history is cleared.</p>
-          )}
-        </div>
+        <ProjectFields name={title} onName={setTitle} units={units} onUnits={setUnits} shape={shape} onShape={setShape} disabled={busy} onEnter={save}
+          shapeNote={<em>now {ratioText(width, height)} ({width} × {height})</em>} />
+        {reshape && frames > 0 && (
+          <p className="ed-hint">On Save, all {frames} frame{frames === 1 ? '' : 's'} become {shape.width} × {shape.height}. Their artwork is scaled to fit and centred, so nothing is cut off: bars appear {bars}. Undo history is cleared.</p>
+        )}
         <div className="pj-row pj-file"><span>Kept in</span>
           <code title={file}>{file}</code>
           <button className="ed-btn" onClick={onReveal}><FolderOpen size={14} /> Show</button>

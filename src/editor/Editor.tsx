@@ -829,7 +829,7 @@ export default function Editor() {
   }
 
   /** A copy of a frame, next on the timeline after it (the server stages it there). */
-  const duplicateFrame = async (id: string, open = false) => {
+  const duplicateFrame = async (id: string, open = true) => { // (the copy opens: it is what is worked on next)
     const p = projectRef.current
     if (!p) return
     if (docRef.current?.id === id) await flushSave()
@@ -1653,7 +1653,6 @@ export default function Editor() {
       setProject((x) => x && { ...x, title: info.title })
     }
     if (c.units) await setUnitsPref(c.units)
-    if (c.pegs) { setPegs(c.pegs); setPegMode(c.pegs); bump() }
     if (c.shape) await applyShape(c.shape, progress)
   }
   /** The 3D window's edits as a new 3D asset (the original stays as it was). */
@@ -1789,12 +1788,17 @@ export default function Editor() {
     return a?.model ? { key: `a:${a.id}`, asset: a, live: null, start: null } : null
   })()
   const hasScene = !!sceneOf(doc)
-  // a drawn layer became the active one (picked, added, pasted): the drawing tools come back
+  // a drawn layer became the active one (picked, added, pasted): the drawing tools come back. Not when another frame
+  // opened: the tool stays as it was (the camera tool along the timeline, or the drawing tools).
+  const activeOf = useRef<string | undefined>(undefined)
   useEffect(() => {
+    const sameFrame = activeOf.current === doc?.id
+    activeOf.current = doc?.id
+    if (!sameFrame) return
     if (stage && active && !active.scene) setStage(null)
     if (tool === 'camera' && active && !active.scene && !isGroup(active)) setTool('move')
     if (tool !== 'camera' && active && isGroup(active) && doc?.kind === 'frames' && sceneOf(doc)?.smart?.kind === '3d' && !stage) setTool('camera')
-  }, [doc?.activeId]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [doc?.id, doc?.activeId]) // eslint-disable-line react-hooks/exhaustive-deps
   // the camera tool on a frame with no 3D world yet: it gets the floor
   useEffect(() => {
     const d = docRef.current
@@ -1888,6 +1892,7 @@ export default function Editor() {
           onPlace={(key, pos, yaw) => { const l = docRef.current?.layers.find((x) => x.id === key); if (!l) return; if (l.smart?.kind === 'set') placeSet(l, pos, yaw); else placeAnchor(l, pos, yaw) }}
           sceneShown={sceneStage.live ? sceneOf(sceneStage.live.doc)?.visible ?? true : undefined}
           onSceneShown={() => { const sc = docRef.current && sceneOf(docRef.current); if (sc) toggleVisible(sc) }}
+          pegsShown={pegMode !== 'off'} onPegs={() => { const m = pegMode === 'off' ? 'frame' : 'off'; setPegs(m); setPegMode(m); bump() }}
           onSaveModel={saveModel} onStatus={setStatus} onClose={() => { setStage(null); if (tool === 'camera') setTool('move') }} />
       ) : <>
         <aside className="ed-tools">
@@ -1994,7 +1999,7 @@ export default function Editor() {
           </div>
           <ul className="ed-layer-list">
             {layersTopFirst.map((l) => (
-              <LayerRow key={l.id} layer={l} active={l.id === doc?.activeId} version={version} pegsOff={isAnchor(l) && pegMode !== 'frame'}
+              <LayerRow key={l.id} layer={l} active={l.id === doc?.activeId} version={version} pegsOff={isAnchor(l) && pegMode === 'off'}
                 dropMark={layerDrop?.id === l.id ? (layerDrop.above ? 'above' : 'below') : null}
                 onSelect={() => { setActive(l.id); setPicking(false); if (l.smart) openSmart(l); if (!l.scene) setStage(null) }} onToggle={() => toggleVisible(l)}
                 live={l.scene && sceneStage?.live?.doc === doc}
@@ -2092,16 +2097,6 @@ export default function Editor() {
               </div>
             )
           })()}
-          {doc?.layers.some(isAnchor) && (
-            <div className="ch-pegs">
-              <span title="The stand-ins (characters and props) in every frame: each frame's own (its eye in Layers), all shown, or all hidden (in the frames, the player and exports)">Stand-ins</span>
-              <div className="ed-seg" role="group" aria-label="Stand-ins">
-                {([['frame', 'Per frame'], ['on', 'All on'], ['off', 'All off']] as const).map(([m, label]) => (
-                  <button key={m} className={pegMode === m ? 'on' : ''} onClick={() => { setPegs(m); setPegMode(m); bump() }}>{label}</button>
-                ))}
-              </div>
-            </div>
-          )}
         </section>
         )}
         <Splitter axis="y" className="ed-split-assets" value={assetsH} min={90} max={() => window.innerHeight - 300} def={240} sign={-1} onChange={setAssetsH} />
@@ -2170,7 +2165,7 @@ export default function Editor() {
         }} />}
       {scaleDlg && <ModelScaleDialog asset={scaleDlg.asset} assets={assets} frames={scaleDlg.docs.length} first={scaleDlg.first}
         onSave={(k) => saveScale(scaleDlg.asset, k, scaleDlg.docs)} onClose={() => setScaleDlg(null)} />}
-      {projDlg && <ProjectDialog title={project.title} file={project.file} units={project.units === 'ft' ? 'ft' : 'm'} pegs={pegMode}
+      {projDlg && <ProjectDialog title={project.title} file={project.file} units={project.units === 'ft' ? 'ft' : 'm'}
         width={project.frameWidth} height={project.frameHeight} frames={project.frames.length}
         onSave={saveProject} onReveal={() => api.reveal(project.slug)} onClose={() => setProjDlg(false)} />}
 
@@ -2323,7 +2318,7 @@ function Slider({ label, value, min, max, unit, onChange }: { label: string; val
 
 function LayerRow({ layer, active, live, dropMark, pegsOff, onSelect, onToggle, onRename, onDragOverRow, onDrop, onAsset, onDragEnd }: {
   layer: Layer; active: boolean; version: number; dropMark: 'above' | 'below' | null; onSelect: () => void; onToggle: () => void
-  pegsOff?: boolean // a character whose eye is overruled (stand-ins all on or all off)
+  pegsOff?: boolean // a character or prop whose eye is overruled (stand-ins all hidden)
   live?: boolean // the smart scene, open in the scene editor
   onRename: (n: string) => void; onDragOverRow: (above: boolean) => void; onDrop: (dragId: string) => void
   onAsset: (assetId: string, above: boolean) => void; onDragEnd: () => void
