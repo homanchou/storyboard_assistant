@@ -23,7 +23,7 @@ import ModelScaleDialog from './ModelScaleDialog'
 import ArchiveDialog from './ArchiveDialog'
 import AssetWindow, { type WindowOpen } from './AssetWindow'
 import { bake, planeOf, poseOf } from './cards'
-import SceneEditor, { piecesKey, piecesOf, shootSets, shotOf, stageSets, type Shot } from './SceneEditor'
+import SceneEditor, { piecesKey, piecesOf, shootSets, type SceneBus, type Shot } from './SceneEditor'
 import type { View3D } from './view3d'
 import { betaOn } from './beta'
 import type { CamDragMode } from './Workspace'
@@ -1911,63 +1911,30 @@ export default function Editor() {
     l.depth = m
     changed(l, false)
   }
-  // Beta (altCamera): Alt-drag in the frame moves its camera. The sets are staged once at the drag's start; each step
-  // photographs them and redraws the frame from how it was when the drag began (so nothing is resampled twice). One
-  // undo step; saved when the drag ends.
-  const camDrag = useRef<{
-    d: FrameDoc; x: View3D | null; start: Smart3D; mode: CamDragMode; dx: number; dy: number; busy: boolean; ended: boolean
-    orig: { l: Layer; canvas: HTMLCanvasElement; matrix: Mat; depth?: number }[]
-  } | null>(null)
+  // Beta (altCamera): Alt-drag in the frame moves its camera, in the frame's live 3D view kept under the drawing: it
+  // shows while the drag goes (the drawn layers on it as in 3D Scout); the frame takes the new view when it ends (one
+  // undo step, saved).
+  const sceneBus = useRef<SceneBus | null>(null)
+  const [peek, setPeek] = useState(false)
   const camDragTo = (phase: 'start' | 'move' | 'end', mode: CamDragMode, dx = 0, dy = 0) => {
-    const d = docRef.current
+    const b = sceneBus.current
     if (phase === 'start') {
-      const sm = d && sceneOf(d)?.smart
-      if (!d || sm?.kind !== '3d' || camDrag.current) return
-      pushUndo('Camera')
-      const cd = { d, x: null as View3D | null, start: sm, mode, dx: 0, dy: 0, busy: true, ended: false,
-        orig: d.layers.map((l) => ({ l, canvas: l.canvas, matrix: [...l.matrix] as Mat, depth: l.depth })) }
-      camDrag.current = cd
-      setStatus('Moving the camera…')
-      stageSets(piecesOf(d), assetsRef.current, sm, d.width, d.height).then((x) => {
-        if (camDrag.current !== cd) return x.dispose()
-        cd.x = x
-        cd.busy = false
-        camPump(cd)
-      }, (e: Error) => { camDrag.current = null; setStatus(`Could not move the camera: ${e.message}`) })
-      return
+      if (!b?.ready()) return setStatus('The 3D view is still opening: try again in a moment')
+      b.start()
+      setPeek(true)
+      return setStatus('Moving the camera…')
     }
-    const cd = camDrag.current
-    if (!cd) return
-    if (phase === 'move') { cd.dx += dx; cd.dy += dy; cd.mode = mode } else cd.ended = true
-    camPump(cd)
+    if (!b) return setPeek(false)
+    if (phase === 'move') return b.drag(mode, dx, dy)
+    b.end()
+    // (the drawing back once it is drawn with the new view)
+    requestAnimationFrame(() => requestAnimationFrame(() => setPeek(false)))
+    setStatus('Camera moved (Ctrl+Z: back). Alt-drag: orbit, Alt+Shift: pan, Alt+Ctrl: dolly')
   }
-  const camPump = (cd: NonNullable<typeof camDrag.current>) => {
-    if (cd.busy || !cd.x) return
-    if (cd.dx || cd.dy) {
-      const k = cd.mode === 'pan' ? 64 / cd.d.height : 1 // (the staged view is 64 px tall: a pan's step is per its pixel)
-      cd.x.drag(cd.mode, cd.dx * k, cd.dy * k)
-      cd.dx = cd.dy = 0
-      cd.busy = true
-      requestAnimationFrame(() => {
-        const d = cd.d
-        if (cd.x && docRef.current === d) {
-          const s = shotOf(cd.x, piecesOf(d), d.width, d.height)
-          for (const o of cd.orig) Object.assign(o.l, { canvas: o.canvas, matrix: [...o.matrix], depth: o.depth, dirty: true, bounds: null })
-          const sc = sceneOf(d)
-          if (sc) sc.smart = cd.start
-          applyShot(d, s)
-        }
-        cd.busy = false
-        camPump(cd)
-      })
-      return
-    }
-    if (cd.ended) {
-      cd.x.dispose()
-      camDrag.current = null
-      changed()
-      setStatus('Camera moved (Ctrl+Z: back). Alt-drag: orbit, Alt+Shift: pan, Alt+Ctrl: dolly')
-    }
+  const wsView = useRef<{ x: number; y: number; z: number } | null>(null)
+  const alignScene = () => {
+    const v = wsView.current, d = docRef.current
+    sceneBus.current?.align(v && d ? { x: v.x, y: v.y, w: d.width * v.z } : null)
   }
   /** The camera tool: the frame's camera or look changed (its drawn layers redrawn for it). */
   const sceneCommit = (docId: string, s: Shot) => {
@@ -2221,6 +2188,13 @@ export default function Editor() {
     const a = assets.find((x) => x.id === stage.assetId)
     return a?.model ? { key: `a:${a.id}`, asset: a, live: null, start: null } : null
   })()
+  // Storyboarding (and a frame without the camera tool): the frame's live 3D view kept under the drawing, the same
+  // view as 3D Scout's (so switching is instant, and the scene shows around the frame there too)
+  const liveSmart = doc?.kind === 'frames' ? sceneOf(doc)?.smart : undefined
+  const underStage = !sceneStage && tab !== 'preview' && doc?.kind === 'frames' && liveSmart?.kind === '3d'
+    ? { key: 'live', asset: null, live: { doc, version }, start: liveSmart } : null
+  const scene3d = sceneStage ?? underStage
+  useEffect(alignScene, [!!underStage, doc?.id]) // eslint-disable-line react-hooks/exhaustive-deps
   const hasScene = !!sceneOf(doc)
   // The workspace follows the layer picked (in Layers, in the view, added or pasted): a set piece, character or prop is
   // 3D Scout's, a drawn layer (or a placed picture) Storyboarding's. Not when another frame opened: the workspace stays.
@@ -2283,7 +2257,6 @@ export default function Editor() {
   const projectSets = useMemo(() => [...new Set(objects.flatMap((o) => o.frames.map((f) => (f.smart.kind === 'set' ? f.smart.asset : ''))))]
     .flatMap((id) => assets.filter((a) => a.id === id)), [objects, assets])
   // the panels' sizes (each edge between them can be dragged)
-  const [toolsW, setToolsW] = usePanelSize('storyboard.size.tools', 176, 150, 360)
   const [camW, setCamW] = usePanelSize('storyboard.size.camera', 272, 230, 520)
   const [rightW, setRightW] = usePanelSize('storyboard.size.right', 300, 230, 620)
   const [timelineH, setTimelineH] = usePanelSize('storyboard.size.timeline', 150, 104, 520)
@@ -2306,7 +2279,7 @@ export default function Editor() {
 
   return (
     <div className={`ed paste-${pasteTo} ${clip ? 'has-clip' : ''} ${sceneStage ? 'scene-on' : ''} tab-${tab}`}
-      style={{ '--tools-w': `${sceneStage ? camW : toolsW}px`, '--right-w': `${tab === 'preview' ? 0 : rightW}px`, '--tl-h': `${timelineH}px`, '--notes-h': `${notesH}px`, '--assets-h': `${assetsH}px` } as React.CSSProperties}
+      style={{ '--tools-w': `${camW}px`, '--right-w': `${tab === 'preview' ? 0 : rightW}px`, '--tl-h': `${timelineH}px`, '--notes-h': `${notesH}px`, '--assets-h': `${assetsH}px` } as React.CSSProperties}
       onPointerDownCapture={(e) => {
       const t = e.target as HTMLElement
       if (t.closest('.aw')) return
@@ -2365,17 +2338,17 @@ export default function Editor() {
           <ShotList project={project} openId={doc?.id ?? null} onText={setFrameText} onOpen={(id) => { setTab('board'); pickFrame(id) }} onRename={renameFrameId}
             onDuration={setDuration} pics={standIns === 'frame' ? undefined : bare} />
         </main>
-      </> : sceneStage ? (
-        <SceneEditor key={sceneStage.key} asset={sceneStage.asset} assets={assets} live={sceneStage.live} start={sceneStage.start} preload={projectSets}
+      </> : <>
+        {scene3d && <SceneEditor key={scene3d.key} under={!!underStage} bus={sceneBus} asset={scene3d.asset} assets={assets} live={scene3d.live} start={scene3d.start} preload={projectSets}
           frame={{ width: project.frameWidth, height: project.frameHeight }}
-          openFrame={!sceneStage.live && doc?.kind === 'frames' ? short(doc.name, 22) : null}
-          onCommit={(s) => sceneCommit(sceneStage.live!.doc.id, s)} onNewFrame={(s) => sceneNewFrame(s, sceneStage.live?.doc)}
-          onUseInFrame={() => { const a = sceneStage.asset; setStage(null); if (a) addSet(a) }}
-          selected={sceneStage.live && active && isGroup(active) ? active.id : null}
+          openFrame={!scene3d.live && doc?.kind === 'frames' ? short(doc.name, 22) : null}
+          onCommit={(s) => sceneCommit(scene3d.live!.doc.id, s)} onNewFrame={(s) => sceneNewFrame(s, scene3d.live?.doc)}
+          onUseInFrame={() => { const a = scene3d.asset; setStage(null); if (a) addSet(a) }}
+          selected={scene3d.live && !underStage && active && isGroup(active) ? active.id : null}
           onPick={(key) => { const d = docRef.current, l = key ? d?.layers.find((x) => x.id === key) : null; if (d && l && d.activeId !== l.id) { d.activeId = l.id; bump() } else if (d && !key && active && isGroup(active)) { d.activeId = sceneOf(d)?.id ?? d.activeId; bump() } }}
           onPlace={(key, pos, yaw, tilt) => { const l = docRef.current?.layers.find((x) => x.id === key); if (!l) return; if (l.smart?.kind === 'set') placeSet(l, pos, yaw, tilt); else placeAnchor(l, pos, yaw, tilt) }}
-          onSaveModel={saveModel} onStatus={setStatus} onClose={() => { if (stage) setStage(null); else setTab('board') }} />
-      ) : <>
+          onSaveModel={saveModel} onStatus={setStatus} onClose={() => { if (stage) setStage(null); else setTab('board') }} />}
+        {!sceneStage && <>
         <aside className="ed-tools">
           <div className="ed-toolgrid">
             <ToolButton on={tool === 'move'} onClick={() => setTool('move')} label="Picker: move, scale, rotate, skew (V)"><MousePointer2 size={18} /></ToolButton>
@@ -2422,7 +2395,7 @@ export default function Editor() {
           </div>
         </aside>
 
-        <main className="ed-main">
+        <main className={`ed-main ${underStage ? 'ws-over' : ''} ${peek ? 'peek' : ''}`}>
           <Workspace
             doc={doc}
             version={version}
@@ -2447,8 +2420,11 @@ export default function Editor() {
             onPickPoint={picking === 'depth' ? pickDepthAt : null}
             onCamDrag={hasScene && tab === 'board' && betaOn('altCamera') ? camDragTo : undefined}
             onion={skins}
+            see3d={!!underStage}
+            onView={(v) => { wsView.current = v; alignScene() }}
           />
         </main>
+        </>}
       </>}
 
 
@@ -2547,7 +2523,7 @@ export default function Editor() {
           })()}
         </section>
         )}
-        {tab === 'scout' && <>
+        {<>
           <Splitter axis="y" className="ed-split-assets" value={assetsH} min={90} max={() => window.innerHeight - 300} def={240} sign={-1} onChange={setAssetsH} />
           <AssetsPanel assets={assets} openId={win?.asset.id ?? null} picked={nav?.where === 'assets' ? nav.id : null}
             onPick={pickAsset} onImport={importAssets} onMenu={assetMenu} onNewChar={newCharacter} onRename={renameAsset} />
@@ -2563,8 +2539,7 @@ export default function Editor() {
         onDuplicate={() => doc?.kind === 'frames' && duplicateFrame(doc.id, true).catch((e) => setStatus(`Could not duplicate: ${(e as Error).message}`))}
         onDelete={() => doc?.kind === 'frames' && deleteFrame(doc.id)} onArchived={() => setArchive(true)} />
       {/* (the edges between the panels: grid items over the panels' edges) */}
-      <Splitter axis="x" className="ed-split-tools" value={sceneStage ? camW : toolsW} min={sceneStage ? 230 : 150} max={sceneStage ? 520 : 360}
-        def={sceneStage ? 272 : 176} sign={1} onChange={sceneStage ? setCamW : setToolsW} />
+      <Splitter axis="x" className="ed-split-tools" value={camW} min={150} max={520} def={272} sign={1} onChange={setCamW} />
       {tab !== 'preview' && <Splitter axis="x" className="ed-split-right" value={rightW} min={230} max={620} def={300} sign={-1} onChange={setRightW} />}
       <Splitter axis="y" className="ed-split-timeline" value={timelineH} min={104} max={() => window.innerHeight - 260} def={150} sign={-1} onChange={setTimelineH} />
       {archive && project && (
@@ -2953,7 +2928,7 @@ function Timeline({ project, openId, picked, onPick, onChange, onAddFrame, onArc
             <Archive size={14} /> Archived{archived > 0 ? <em>{archived}</em> : null}</button>
         </span>
         <span className="ed-hint">Click to open · ← → scrub · drag to reorder · Delete archives · click a length to change it</span>
-        {drawing && <span className="ed-onion" title="Onion skins: the frames either side of the open one on the timeline, shown see-through over it (the further, the fainter)">
+        {<span className="ed-onion" style={drawing ? undefined : { visibility: 'hidden' }} title="Onion skins: the frames either side of the open one on the timeline, shown see-through over it (the further, the fainter)">
           <OnionCount value={onion.before} onChange={(n) => onOnion({ before: n, prev: true })} label="Onion skins before" />
           <button className={`ed-btn ed-onion-prev ${onion.prev ? 'on' : ''}`} aria-pressed={onion.prev} onClick={() => onOnion({ prev: !onion.prev })}
             title={`Onion skins of the ${onion.before === 1 ? 'frame' : `${onion.before} frames`} before (red)`}>◀ Onion</button>
@@ -2963,7 +2938,7 @@ function Timeline({ project, openId, picked, onPick, onChange, onAddFrame, onArc
           <input type="range" min={0.1} max={0.8} step={0.05} value={onion.opacity} disabled={!onion.prev && !onion.next}
             onChange={(e) => onOnion({ opacity: Number(e.target.value) })} title={`Onion skin strength: ${Math.round(onion.opacity * 100)}%`} aria-label="Onion skin strength" />
         </span>}
-        {drawing && <button className="ed-btn" onClick={onTween} disabled={at < 0} title="A new frame between the open one and its neighbour, to draw the in-between on">
+        {<button className="ed-btn" style={drawing ? undefined : { visibility: 'hidden' }} onClick={onTween} disabled={at < 0} title="A new frame between the open one and its neighbour, to draw the in-between on">
           <ArrowLeftRight size={14} /> Insert tween
         </button>}
         <button className="ed-btn ed-play" onClick={onPlay} disabled={!timeline.length} title="Play the timeline in Preview (animatic or previz, whichever you used last)">

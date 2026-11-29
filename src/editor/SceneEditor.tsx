@@ -9,7 +9,7 @@
  *   move / turn / scale, opacity; the board look.
  */
 import { editDist, parseDist } from './units'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Box, Brush, Check, ChevronDown, ChevronRight, Eye, EyeOff, FilePlus2, Info, Layers, Lightbulb, LightbulbOff, ListTree,
   Loader2, Move3d, Rotate3d, Save, Scaling, Video, X } from 'lucide-react'
 import { CameraControls, NO_MOVE, type CamMoves } from './camMoves'
@@ -110,7 +110,20 @@ export function shotOf(x: View3D, pieces: SetPiece[], w: number, h: number): Sho
   return { canvas, zbuf, smart, name: `${Math.round(smart.lens * smart.moves.zoom)} mm`, depths: depthsOf(x, pieces) }
 }
 
+/** The live view under Storyboarding's drawing, for it to drive: Alt-drag in the frame moves the camera here (the view
+ *  shows while it goes), the frame takes the new view at the end; and the view kept lined up with the drawing's. */
+export type SceneBus = {
+  ready: () => boolean
+  start: () => void
+  drag: (mode: 'tumble' | 'pan' | 'dolly', dx: number, dy: number) => void // (screen px)
+  end: () => void
+  align: (r: { x: number; y: number; w: number } | null) => void // (the drawn frame's top left and width, screen px)
+}
+
 type Props = {
+  /** (live) under Storyboarding's drawing: no panel, nothing to click; the drawn layers not shown until a drag needs them */
+  under?: boolean
+  bus?: React.MutableRefObject<SceneBus | null>
   asset: Asset | null // (not live) the 3D asset on its own
   assets: Asset[]
   /** live: the frame whose scene this is (every change goes into it); else the asset on its own */
@@ -314,10 +327,17 @@ export default function SceneEditor(props: Props) {
   }, [start, state]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // live: the sets where the frame has them (moved in their panels, or undone), its characters and props as stand-ins,
-  // the gizmo on the selected one
+  // the gizmo on the selected one. (Under the drawing: a moment after the last change, not at every stroke.)
+  const lazy = useRef(0)
+  useEffect(() => () => window.clearTimeout(lazy.current), [])
   useEffect(() => {
-    const x = v.current
-    if (!x || !live || state !== 'ready') return
+    window.clearTimeout(lazy.current)
+    if (props.under && !driving.current) lazy.current = window.setTimeout(syncScene, 400)
+    else syncScene()
+  }, [live?.version, live?.doc, state, props.selected, props.under]) // eslint-disable-line react-hooks/exhaustive-deps
+  const syncScene = () => {
+    const x = v.current, { live, selected } = cur.current.props
+    if (!x || !live || cur.current.state !== 'ready') return
     const d = live.doc, sm = sceneOf(d)?.smart
     const ps = piecesOf(d), now = JSON.stringify(ps.map((p) => [p.key, p.smart.pos, p.smart.yaw, p.smart.tilt]))
     let moved = now !== placed.current // (moved with the gizmo: in place already, but the floor is found again)
@@ -336,22 +356,27 @@ export default function SceneEditor(props: Props) {
       const pose = poseOf(sm)
       x.setActors(d.layers.flatMap((l) => (shown(l, d.layers) && (l.smart?.kind === 'char' || l.smart?.kind === 'prop') ? [{ key: l.id, obj: standIn(l.smart, pose), opacity: l.opacity }] : [])))
     }
-    x.selectKey(props.selected ?? null)
+    x.selectKey(selected ?? null)
     tick((n) => n + 1)
-  }, [live?.version, live?.doc, state, props.selected]) // eslint-disable-line react-hooks/exhaustive-deps
+  }
 
   const placed = useRef('')
 
   // the frame's drawn layers over the view, each cut (on the GPU, as the camera moves) where the scene is nearer
   const b = borderIn(size.w, size.h, frame.width / frame.height)
-  useEffect(() => {
-    const x = v.current
+  const layersFor = useRef<unknown>(null) // (the doc version the cards are of)
+  useEffect(() => { if (!props.under) syncLayers() }, [live?.version, live?.doc, state, props.selected, props.under]) // eslint-disable-line react-hooks/exhaustive-deps
+  const syncLayers = () => {
+    const x = v.current, { live, selected } = cur.current.props
     if (!x) return
     const d = live?.doc
+    const at = [d, live?.version, selected, cur.current.state]
+    if (JSON.stringify(at.slice(1)) === JSON.stringify((layersFor.current as unknown[] | null)?.slice(1)) && (layersFor.current as unknown[])[0] === d) return
+    layersFor.current = at
     const sm = d && sceneOf(d)?.smart, pose = sm?.kind === '3d' ? poseOf(sm) : null
     // (not the characters' and props' own pictures: those are their stand-ins, which are in the view in 3D already, and
     // a flat copy of them turned with the camera)
-    x.setLayers(!d ? [] : d.layers.filter((l) => shown(l, d.layers) && !l.scene && !isAnchor(l) && l.smart?.kind !== 'set' && l.id !== props.selected).map((l) => {
+    x.setLayers(!d ? [] : d.layers.filter((l) => shown(l, d.layers) && !l.scene && !isAnchor(l) && l.smart?.kind !== 'set' && l.id !== selected).map((l) => {
       // a picture on a card in the world, at its depth as the frame's camera sees it: a moved camera sees it in perspective
       const st = pose ? plant(l, pose, d, l.depth ?? DEFAULT_DEPTH, planeOf(d.layers, l, pose)) : null
       if (st) return { card: st, opacity: l.opacity, front: l.depth === undefined }
@@ -364,7 +389,56 @@ export default function SceneEditor(props: Props) {
       g.drawImage(l.canvas, 0, 0)
       return { canvas: c, depth: l.depth, opacity: l.opacity }
     }), d?.height ?? frame.height)
-  }, [live?.version, live?.doc, state, props.selected]) // eslint-disable-line react-hooks/exhaustive-deps
+  }
+
+  // under the drawing: lined up with it (its zoom and scroll too), and moved by its Alt-drag
+  const driving = useRef(false)
+  const alignTo = useRef<{ x: number; y: number; w: number } | null>(null)
+  const alignK = useRef(1) // (screen px per px of the view)
+  const applyAlign = () => {
+    const el = view.current, r = alignTo.current
+    if (!el) return
+    const bb = borderIn(el.clientWidth, el.clientHeight, frame.width / frame.height)
+    if (!r || !(bb.w > 0)) { el.style.transform = ''; alignK.current = 1; return }
+    const s = r.w / bb.w
+    alignK.current = s
+    el.style.transformOrigin = '0 0'
+    el.style.transform = `translate(${r.x - bb.x * s}px, ${r.y - bb.y * s}px) scale(${s})`
+  }
+  useLayoutEffect(applyAlign, [size.w, size.h]) // eslint-disable-line react-hooks/exhaustive-deps
+  useLayoutEffect(() => {
+    if (!props.bus) return
+    props.bus.current = {
+      ready: () => cur.current.state === 'ready' && !switching.current && !!v.current,
+      start: () => {
+        if (!v.current || cur.current.state !== 'ready') return
+        driving.current = true
+        held.current = true
+        window.clearTimeout(timer.current)
+        window.clearTimeout(lazy.current)
+        syncScene()
+        syncLayers()
+        v.current.draw()
+      },
+      drag: (mode, dx, dy) => {
+        const x = v.current
+        if (!x || !driving.current) return
+        const k = mode === 'pan' ? 1 / alignK.current : 1 // (a pan follows the pointer at the drawing's zoom)
+        x.drag(mode, dx * k, dy * k)
+      },
+      end: () => {
+        if (!driving.current) return
+        driving.current = false
+        held.current = false
+        window.clearTimeout(timer.current)
+        commit()
+        tick((n) => n + 1)
+      },
+      align: (r) => { alignTo.current = cur.current.props.under ? r : null; applyAlign() }, // (3D Scout: its own view)
+    }
+  })
+  useEffect(() => () => { if (props.bus) props.bus.current = null }, []) // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (!props.under) { alignTo.current = null; applyAlign() } }, [props.under]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // the mouse
   const down = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -432,7 +506,7 @@ export default function SceneEditor(props: Props) {
     const key = (e: KeyboardEvent) => {
       const x = v.current
       const t = e.target as HTMLElement | null
-      if (!x || !over.current || ((e.ctrlKey || e.metaKey) && !/^(Numpad|Digit)[137]$/.test(e.code)) || t instanceof HTMLInputElement || t instanceof HTMLTextAreaElement) return
+      if (!x || !over.current || cur.current.props.under || ((e.ctrlKey || e.metaKey) && !/^(Numpad|Digit)[137]$/.test(e.code)) || t instanceof HTMLInputElement || t instanceof HTMLTextAreaElement) return
       if (e.altKey) return
       const k = e.key.toLowerCase()
       const modes: Record<string, GizmoMode> = nav === 'maya' ? { w: 'translate', e: 'rotate', r: 'scale' } : { g: 'translate', r: 'rotate', s: 'scale' }
@@ -482,7 +556,7 @@ export default function SceneEditor(props: Props) {
 
   return (
     <>
-      <aside className="ed-tools sc-tools">
+      {!props.under && <aside className="ed-tools sc-tools">
         <header className="sc-head">
           <Box size={14} />
           {live ? <Video size={14} /> : null}
@@ -567,14 +641,14 @@ export default function SceneEditor(props: Props) {
           {props.openFrame && <button className="ed-btn" onClick={props.onUseInFrame} disabled={state !== 'ready'}
             title="Add this asset to the open frame as a set piece (where its camera is)"><Layers size={14} /> Add to “{props.openFrame}”</button>}
         </div>}
-      </aside>
+      </aside>}
       <main className="ed-main sc-main" onPointerEnter={() => { over.current = true }} onPointerLeave={() => { over.current = false }}>
         <div className="aw-view" ref={view}>
           <div ref={host} className="aw-3d" style={{ width: size.w, height: size.h }} onPointerDown={down}
             onContextMenu={(e) => e.preventDefault()} onAuxClick={(e) => e.preventDefault()} onMouseDown={(e) => { if (e.button === 1) e.preventDefault() }} />
           <div className="aw-border" style={{ left: b.x, top: b.y, width: b.w, height: b.h }} />
-          {live && <span className="sc-badge">Live: {live.doc.name}</span>}
-          {state !== 'ready' && <p className="aw-msg">{state === 'error' ? <span className="ex-error">{error}</span> : <><Loader2 size={18} className="ed-spin" /> Opening {live ? 'the sets' : asset?.name}…</>}</p>}
+          {live && !props.under && <span className="sc-badge">Live: {live.doc.name}</span>}
+          {state !== 'ready' && !props.under && <p className="aw-msg">{state === 'error' ? <span className="ex-error">{error}</span> : <><Loader2 size={18} className="ed-spin" /> Opening {live ? 'the sets' : asset?.name}…</>}</p>}
         </div>
       </main>
     </>

@@ -13,6 +13,7 @@ import {
   alphaAt, apply, composite, contentBounds, ctx2d, drawLayer, invert, mul, rotateAbout, scaleAbout, skewAbout, translate,
   type FrameDoc, type Layer, type Mat, type Pt, shown, isAnchor, isGroup } from './doc'
 import { Stroke, type Brush } from './brushes'
+import { borderIn } from './AssetWindow'
 
 export type Tool = 'move' | 'brush' | 'eraser' | 'dodge' | 'burn' | 'lasso' | 'camera'
 export type { Brush }
@@ -47,6 +48,10 @@ type Props = {
   onion?: { skins: { canvas: HTMLCanvasElement; alpha: number }[]; opacity: number } | null // (alpha: each one's share, the further the less)
   /** (beta) Alt-drag in the frame moves the frame's camera: orbit, Alt+Shift pan, Alt+Ctrl dolly (frame px) */
   onCamDrag?: (phase: 'start' | 'move' | 'end', mode: CamDragMode, dx?: number, dy?: number) => void
+  /** the frame's live 3D view is under this one: clear around the frame (the scene shows there, dimmed) */
+  see3d?: boolean
+  /** the view moved or zoomed: where the frame's top left is (screen px, in the work area) and its zoom */
+  onView?: (v: { x: number; y: number; z: number }) => void
   /** painting on a character layer: the layer inside it to draw on (made if need be), or null */
   onDrawOn?: (character: Layer) => Layer | null
 }
@@ -124,9 +129,9 @@ export default function Workspace(props: Props) {
   const fit = () => {
     const el = wrap.current, d = p.current.doc
     if (!el || !d) return
-    const pad = 32
-    const z = Math.min((el.clientWidth - 2 * pad) / d.width, (el.clientHeight - 2 * pad) / d.height)
-    view.current = { z, x: (el.clientWidth - d.width * z) / 2, y: (el.clientHeight - d.height * z) / 2 }
+    // (where 3D Scout has the frame's border: switching between them, the frame stays put)
+    const b = borderIn(el.clientWidth, el.clientHeight, d.width / d.height)
+    view.current = { z: b.w / d.width, x: b.x, y: b.y }
     need.current = true
   }
 
@@ -134,6 +139,7 @@ export default function Workspace(props: Props) {
   useEffect(() => {
     const el = wrap.current!
     const ro = new ResizeObserver(() => {
+      if (!canvas.current) return // (closing: the canvas is gone before the observer is)
       const dpr = window.devicePixelRatio || 1
       canvas.current!.width = Math.round(el.clientWidth * dpr)
       canvas.current!.height = Math.round(el.clientHeight * dpr)
@@ -143,7 +149,7 @@ export default function Workspace(props: Props) {
     return () => ro.disconnect()
   }, [])
   useEffect(fit, [props.doc?.id, props.doc?.width, props.doc?.height, props.fitSignal])
-  useEffect(() => { need.current = true }, [props.version, props.selection, props.tool, props.doc?.activeId, props.brush.size, props.preview, props.onion])
+  useEffect(() => { need.current = true }, [props.version, props.selection, props.tool, props.doc?.activeId, props.brush.size, props.preview, props.onion, props.see3d])
   const picking = !!props.onPickPoint
   useEffect(() => { setCursor(picking ? 'crosshair' : 'default') }, [picking])
 
@@ -277,8 +283,7 @@ export default function Workspace(props: Props) {
       if (!d.going && Math.hypot(s.x - d.sx, s.y - d.sy) < 4) return
       const mode: CamDragMode = e.ctrlKey || e.metaKey ? 'dolly' : e.shiftKey ? 'pan' : 'tumble'
       if (!d.going) { d.going = true; p.current.onCamDrag?.('start', mode); setCursor('move') }
-      const z = mode === 'pan' ? view.current.z : 1 // (a pan in frame px, to follow the pointer; a turn or a dolly in screen px, as in 3D Scout)
-      p.current.onCamDrag?.('move', mode, (s.x - d.lx) / z, (s.y - d.ly) / z)
+      p.current.onCamDrag?.('move', mode, s.x - d.lx, s.y - d.ly) // (screen px, as in 3D Scout)
       d.lx = s.x
       d.ly = s.y
       return
@@ -389,9 +394,12 @@ export default function Workspace(props: Props) {
       x.stroke()
       x.setLineDash([])
     }
+    let told = { x: NaN, y: NaN, z: NaN }
     const draw = (now: number) => {
       raf = requestAnimationFrame(draw)
       const { doc, selection, tool, brush } = p.current
+      const vw = view.current
+      if (vw.x !== told.x || vw.y !== told.y || vw.z !== told.z) { told = { ...vw }; p.current.onView?.(told) }
       const animate = (selection || lasso.current) && now - antsAt > 90
       if (!need.current && !animate) return
       if (animate) antsAt = now
@@ -400,8 +408,8 @@ export default function Workspace(props: Props) {
       const x = ctx2d(c)
       const dpr = window.devicePixelRatio || 1
       x.setTransform(dpr, 0, 0, dpr, 0, 0)
-      x.fillStyle = '#232323'
-      x.fillRect(0, 0, c.width, c.height)
+      if (p.current.see3d) x.clearRect(0, 0, c.width, c.height)
+      else { x.fillStyle = '#232323'; x.fillRect(0, 0, c.width, c.height) }
       if (!doc) return
       const v = view.current
       // transparency shows as a checkerboard (screen-sized squares, like Photoshop)
