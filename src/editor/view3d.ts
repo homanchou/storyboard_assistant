@@ -368,78 +368,162 @@ export class View3D {
     this.renderer.dispose()
   }
 
-  /** The file, at its own size times `scale` (the asset's). The camera goes to a three-quarter view of all of it. */
+  /** The file on its own (the asset window, tiles), at its own size times `scale` (the asset's), its floor at height
+   *  0. The camera goes to a three-quarter view of all of it. */
   async load(data: ArrayBuffer, scale = 1) {
+    this.clearPieces()
+    await this.addPiece('', data, scale)
+    this.refresh()
+    this.home()
+  }
+
+  /** A set piece among others (a frame's sets): the file at `scale`, its floor lifted to height 0, keyed by `key`
+   *  (its layer). Place it with placePiece; refresh() when all are in. */
+  async addPiece(key: string, data: ArrayBuffer, scale = 1) {
     const gltf = await new GLTFLoader().parseAsync(data, '')
     // Blender writes its lights' watts as photometric units (× 683 lm/W), for viewers with a camera exposure; lit
     // as-is here they burn everything white. Back to Blender's own scale, so the file looks as it did in Blender.
     if (/blender/i.test(String((gltf.parser.json as { asset?: { generator?: string } }).asset?.generator ?? '')))
       gltf.scene.traverse((o) => { const l = o as THREE.Light; if (l.isLight) l.intensity /= 683 })
-    if (this.root) { this.scene.remove(this.root); disposeTree(this.root) }
-    const root = new THREE.Group()
-    root.add(gltf.scene)
-    root.scale.setScalar(scale > 0 ? scale : 1)
-    root.updateMatrixWorld(true)
-    this.root = root
+    if (!this.root) { this.root = new THREE.Group(); this.scene.add(this.root) }
+    const piece = new THREE.Group(), lift = new THREE.Group()
+    piece.userData.piece = key
+    lift.userData.lift = true
+    piece.scale.setScalar(scale > 0 ? scale : 1)
+    lift.add(gltf.scene)
+    piece.add(lift)
+    this.root.add(piece)
     gltf.scene.traverse((o) => {
       o.userData.orig = { pos: o.position.toArray(), quat: o.quaternion.toArray(), scale: o.scale.toArray(), visible: o.visible }
       const m = o as THREE.Mesh
       if (m.isMesh && !m.geometry.attributes.normal) for (const x of mats(m)) (x as THREE.MeshStandardMaterial).flatShading = true
-      if ((o as THREE.Light).isLight) (o as THREE.Light).userData.lightKey = this.pathOf(o)
+      if ((o as THREE.Light).isLight) o.userData.lightKey = `${key}:${this.pathOf(o)}`
     })
-    this.scene.add(root)
-    this.bounds = new THREE.Box3().setFromObject(gltf.scene)
+    piece.updateMatrixWorld(true)
+    const b = new THREE.Box3().setFromObject(gltf.scene)
+    if (!b.isEmpty()) {
+      // a room or a building stands on its floor (found); a smaller thing (furniture: a tabletop looks like a floor
+      // from above) on its lowest point
+      const sz = b.getSize(new THREE.Vector3())
+      const y = Math.max(sz.x, sz.z) < 4 ? b.min.y : this.findGround(gltf.scene, b, stepFor(b)).y
+      lift.position.y = -y / piece.scale.y
+    }
+    return piece
+  }
+  /** A set piece's place: its floor at pos (m), turned by yaw (radians) about its own origin. */
+  placePiece(key: string, pos: V3, yaw: number) {
+    const p = this.piece(key)
+    if (!p) return
+    p.position.set(...pos)
+    p.rotation.set(0, yaw, 0)
+    this.draw()
+  }
+  piece(key: string) { return this.root?.children.find((c) => c.userData.piece === key) ?? null }
+  /** How far in front of the shot's camera a piece's middle is (m; null when it is not in front). */
+  pieceDepth(key: string) {
+    const p = this.piece(key)
+    if (!p) return null
+    p.updateMatrixWorld(true)
+    const b = new THREE.Box3().setFromObject(p)
+    if (b.isEmpty()) return null
+    const pose = this.pose()
+    const d = b.getCenter(new THREE.Vector3()).sub(pose.position).dot(new THREE.Vector3(0, 0, -1).applyQuaternion(pose.quaternion))
+    return d > 0.1 ? d : null
+  }
+  /** The file's own scene inside a piece. */
+  private fileOf(piece: THREE.Object3D | null | undefined) { return piece?.children[0]?.children[0] ?? null }
+  clearPieces() {
+    if (this.root) { this.scene.remove(this.root); disposeTree(this.root) }
+    this.root = null
+    for (const s of this.segments) s.mat.dispose()
+    this.segments = []
+    this.selected = null
+    this.gizmo.detach()
+  }
+  /** After pieces were added, moved or hidden: the bounds, the floor and the objects for fills. */
+  refresh() {
+    if (!this.root) return
+    this.root.updateMatrixWorld(true)
+    this.bounds = new THREE.Box3().setFromObject(this.root)
     if (this.bounds.isEmpty()) this.bounds.set(new THREE.Vector3(-1, 0, -1), new THREE.Vector3(1, 2, 1))
-    const size = this.bounds.getSize(new THREE.Vector3()).length()
-    this.gridStep = Math.pow(10, Math.floor(Math.log10(Math.max(0.1, size / 4))))
-    this.findGround()
-    this.makeSegments(gltf.scene)
-    this.home()
+    this.gridStep = stepFor(this.bounds)
+    const g = this.findGround(this.root, this.bounds, this.gridStep)
+    this.groundY = g.y; this.groundLo = g.lo; this.groundHi = g.hi
+    this.makeSegments()
+    this.draw()
+  }
+  /** A piece's object edits and lights (paths as in its own file; light keys as stored). */
+  applyPieceEdits(key: string, edits: SceneEdits, lights?: Record<string, boolean>) {
+    const lift = this.piece(key)?.children[0]
+    if (!lift) return
+    for (const [path, e] of Object.entries(edits)) {
+      const o = byPathIn(lift, path)
+      if (!o) continue
+      if (e.hidden != null) o.visible = !e.hidden
+      if (e.pos) o.position.fromArray(e.pos)
+      if (e.quat) o.quaternion.fromArray(e.quat)
+      if (e.scale) o.scale.fromArray(e.scale)
+      if (e.opacity != null) this.setOpacity(o, e.opacity)
+    }
+    for (const [k, on] of Object.entries(lights ?? {})) {
+      if (k.startsWith('glow:') || k.startsWith('studio-')) { this.setLight(k, on); continue }
+      this.setLight(`${key}${k.slice(k.indexOf(':'))}`, on)
+    }
+    this.draw()
+  }
+  /** A piece's edits, its paths as in its own file. */
+  pieceEdits(key: string): SceneEdits {
+    const lift = this.piece(key)?.children[0]
+    if (!lift) return {}
+    return this.editsUnder(lift)
   }
 
   /** The floor: looking straight down over the model, the lowest surface facing up under each spot (a floor's base,
    *  under the ceiling and the furniture), and the top of whatever lies right on it (paving stones, boards, a rug).
    *  The grid is drawn on every surface between the lowest and highest of those tops; the model's bottom when nothing
    *  faces up. */
-  private findGround() {
-    this.root!.updateMatrixWorld(true)
-    const b = this.bounds, ray = new THREE.Raycaster(), N = 15, spots: number[][] = []
+  private findGround(obj: THREE.Object3D, b: THREE.Box3, step: number) {
+    obj.updateMatrixWorld(true)
+    const ray = new THREE.Raycaster(), N = 15, spots: number[][] = []
     const down = new THREE.Vector3(0, -1, 0), n = new THREE.Vector3()
     for (let i = 0; i < N; i++) for (let j = 0; j < N; j++) {
       const x = THREE.MathUtils.lerp(b.min.x, b.max.x, (i + 0.5) / N), z = THREE.MathUtils.lerp(b.min.z, b.max.z, (j + 0.5) / N)
       ray.set(new THREE.Vector3(x, b.max.y + 1, z), down)
       const ups: number[] = []
-      for (const h of ray.intersectObject(this.root!, true)) {
+      for (const h of ray.intersectObject(obj, true)) {
         if (!h.face || !isShown(h.object)) continue
         n.copy(h.face.normal).transformDirection(h.object.matrixWorld)
         if (n.y > 0.7) ups.push(h.point.y)
       }
       if (ups.length) spots.push(ups)
     }
-    if (!spots.length) { this.groundY = this.groundLo = this.groundHi = b.min.y; return }
+    if (!spots.length) return { y: b.min.y, lo: b.min.y, hi: b.min.y }
     const pick = (a: number[], f: number) => a[Math.min(a.length - 1, Math.floor(a.length * f))]
     const base = pick(spots.map((u) => Math.min(...u)).sort((p, q) => p - q), 0.5)
-    const lie = Math.max(this.gridStep * 0.3, b.getSize(new THREE.Vector3()).y * 0.03) // (how high what lies on it can be)
+    const lie = Math.max(step * 0.3, b.getSize(new THREE.Vector3()).y * 0.03) // (how high what lies on it can be)
     const tops = spots.map((u) => Math.max(...u.filter((y) => y <= base + lie), -Infinity)).filter((y) => y > -Infinity)
     tops.sort((p, q) => p - q)
-    this.groundLo = Math.min(base, pick(tops, 0.1))
-    this.groundHi = pick(tops, 0.9)
-    this.groundY = pick(tops, 0.5)
+    return { y: pick(tops, 0.5), lo: Math.min(base, pick(tops, 0.1)), hi: pick(tops, 0.9) }
   }
 
-  /** The objects that get one fill each: the file's top-level nodes (inside its single top group, if that is all
-   *  there is). Their tones are set for each frame by distance (see setTones). */
-  private makeSegments(scene: THREE.Object3D) {
+  /** The objects that get one fill each: each piece's file's top-level nodes (inside its single top group, if that is
+   *  all there is). Their tones are set for each frame by distance (see setTones). */
+  private makeSegments() {
     for (const s of this.segments) s.mat.dispose()
-    let top = scene
-    while (top.children.length === 1 && top.children[0].children.length && !(top.children[0] as THREE.Mesh).isMesh) top = top.children[0]
-    this.segments = top.children.map((node, i) => {
-      const tone = DEFAULT_STYLE.toneHi / 100
-      const mat = new THREE.ShaderMaterial({ vertexShader: FILL_VERT, fragmentShader: FILL_FRAG, side: THREE.DoubleSide,
-        uniforms: { tone: { value: tone }, grad: { value: 0 }, small: { value: 0 }, id: { value: ((i % 250) + 1) / 255 }, ...this.fillLights } })
-      node.traverse((o) => { o.userData.segment = i })
-      return { id: i, node, tone, mat }
-    })
+    this.segments = []
+    let i = 0
+    for (const piece of this.root?.children ?? []) {
+      let top = this.fileOf(piece)
+      if (!top) continue
+      while (top.children.length === 1 && top.children[0].children.length && !(top.children[0] as THREE.Mesh).isMesh) top = top.children[0]
+      for (const node of top.children) {
+        const tone = DEFAULT_STYLE.toneHi / 100, id = i++
+        const mat = new THREE.ShaderMaterial({ vertexShader: FILL_VERT, fragmentShader: FILL_FRAG, side: THREE.DoubleSide,
+          uniforms: { tone: { value: tone }, grad: { value: 0 }, small: { value: 0 }, id: { value: ((id % 250) + 1) / 255 }, ...this.fillLights } })
+        node.traverse((o) => { o.userData.segment = id })
+        this.segments.push({ id, node, tone, mat })
+      }
+    }
   }
 
   /** A three-quarter view from slightly above with the whole file (or the picked object) in the shot. */
@@ -911,13 +995,13 @@ export class View3D {
   pathOf(o: THREE.Object3D) {
     const parts: number[] = []
     let x: THREE.Object3D | null = o
-    while (x && x.parent && x !== this.root) { parts.unshift(x.parent.children.indexOf(x)); x = x.parent }
+    while (x && x.parent && !x.userData.lift && x !== this.root) { parts.unshift(x.parent.children.indexOf(x)); x = x.parent }
     return parts.join('/')
   }
+  /** An object by its path in the (first) file. */
   byPath(path: string): THREE.Object3D | null {
-    let x: THREE.Object3D | undefined = this.root ?? undefined
-    for (const i of path.split('/').filter(Boolean).map(Number)) x = x?.children[i]
-    return x && x !== this.root ? x : null
+    const lift = this.root?.children[0]?.children[0]
+    return lift ? byPathIn(lift, path) : null
   }
 
   /** Every node of the file's scene, depth-first, for the object list. */
@@ -930,7 +1014,8 @@ export class View3D {
         walk(c, depth + 1)
       }
     }
-    if (this.root?.children[0]) walk(this.root.children[0], 0) // (the file's scene itself is not listed: its contents are)
+    const file = this.fileOf(this.root?.children[0])
+    if (file) walk(file, 0) // (the file's scene itself is not listed: its contents are)
     return out
   }
 
@@ -1007,15 +1092,20 @@ export class View3D {
   }
   setLight(key: string, on: boolean) {
     if (key.startsWith('glow:')) return this.setGlow(key, on)
-    const l = key === 'studio-sky' ? this.sky : key === 'studio-head' ? this.head : this.byPath(key)
+    let l: THREE.Object3D | null = key === 'studio-sky' ? this.sky : key === 'studio-head' ? this.head : null
+    if (!l) this.root?.traverse((o) => { if (o.userData.lightKey === key) l = o })
     if (l) { l.visible = on; this.draw(); this.onChange() }
   }
 
   /** What differs from the file: per object, only what changed. */
   edits(): SceneEdits {
+    const lift = this.root?.children[0]?.children[0]
+    return lift ? this.editsUnder(lift) : {}
+  }
+  private editsUnder(base: THREE.Object3D): SceneEdits {
     const out: SceneEdits = {}
     const near = (a: number[], b: number[]) => a.every((v, i) => Math.abs(v - b[i]) < 1e-6)
-    this.root?.traverse((o) => {
+    base.traverse((o) => {
       const orig = o.userData.orig
       if (!orig || (o as THREE.Light).isLight) return
       const e: NodeEdit = {}
@@ -1060,9 +1150,23 @@ export class View3D {
   async exportGlb(): Promise<ArrayBuffer> {
     if (!this.root) throw new Error('Nothing loaded')
     // (the file's scene's children, so they stay at the top of the new file instead of nesting a level deeper each save)
-    const out = await new GLTFExporter().parseAsync([...this.root.children[0].children], { binary: true, onlyVisible: true })
+    const file = this.fileOf(this.root.children[0])
+    if (!file) throw new Error('Nothing loaded')
+    const out = await new GLTFExporter().parseAsync([...file.children], { binary: true, onlyVisible: true })
     return out as ArrayBuffer
   }
+}
+
+/** An object by its path under `base` (child indices). */
+function byPathIn(base: THREE.Object3D, path: string): THREE.Object3D | null {
+  let x: THREE.Object3D | undefined = base
+  for (const i of path.split('/').filter(Boolean).map(Number)) x = x?.children[i]
+  return x && x !== base ? x : null
+}
+/** m between grid lines, for a model this big. */
+function stepFor(b: THREE.Box3) {
+  const size = b.getSize(new THREE.Vector3()).length()
+  return Math.pow(10, Math.floor(Math.log10(Math.max(0.1, size / 4))))
 }
 
 /** Each pixel the smallest value within r px (a square, done as rows then columns). */

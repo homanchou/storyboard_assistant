@@ -15,8 +15,8 @@ export type SceneEdits = Record<string, NodeEdit>
  *  can be told apart); exposure: stops (EV), brighter above 0. */
 export type StyleJson = { board: boolean; edges: number; edgeTone: number; edgeWidth: number; edgeVary: number; detail: number;
   grid: number; fills: number; gradient: number; exposure: number; gridThrough: boolean; toneLo: number; toneHi: number; bleed: number }
-export type Smart3D = { kind: '3d'; asset: string; rig: CamRig; moves: CamMovesJson; lens: number; edits: SceneEdits
-  lights: Record<string, boolean>; style: StyleJson
+/** A frame's camera and look (on its smart scene layer, whose picture is all its sets as this camera sees them). */
+export type Smart3D = { kind: '3d'; rig: CamRig; moves: CamMovesJson; lens: number; style: StyleJson
   /** the shot's camera in the scene's world (metres): for placing the frame's characters around it later */
   cam: { pos: V3; quat: [number, number, number, number]; vfov: number; aspect: number }
   /** the floor's height in the scene's world (m): where the frame's characters stand */
@@ -33,7 +33,10 @@ export type Stance = 'stand' | 'sit' | 'kneel' | 'crouch' | 'floor'
 export type SmartChar = { kind: 'char'; asset: string; spec: CharSpec; stance: Stance; pos: V3 }
 /** A prop: a placeholder box standing on the scene's floor (w, d, h in m), to draw a thing on at its place in the set. */
 export type SmartProp = { kind: 'prop'; asset: ''; size: V3; pos: V3 }
-export type SmartMeta = Smart3D | Smart2D | SmartChar | SmartProp
+/** A set piece in a frame: a 3D asset standing in the frame's world, its floor at pos (m), turned by yaw (radians),
+ *  with its objects' edits and lights (paths and keys as in its own file). */
+export type SmartSet = { kind: 'set'; asset: string; pos: V3; yaw: number; edits: SceneEdits; lights: Record<string, boolean> }
+export type SmartMeta = Smart3D | Smart2D | SmartChar | SmartProp | SmartSet
 
 /** An open project. `slug` is its id; `file` is its .sba project file and `home` the folder it lives in. */
 export type ProjectInfo = { slug: string; id: string; title: string; file: string; home: string

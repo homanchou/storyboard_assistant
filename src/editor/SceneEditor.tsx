@@ -1,9 +1,10 @@
 /**
- * The smart scene editor: a frame's 3D scene, edited live in the main view, with its controls in place of the drawing
- * tools (Camera, Objects, Board style). Every change goes straight into the frame (its scene picture and how far each
- * pixel of it is, so drawn layers hide behind what stands in front of them: doc.ts drawLayer); Ctrl+Z undoes it.
- * Opened from a 3D asset instead (no frame's scene), it offers a new frame from the view, or the view as the open
- * frame's scene.
+ * The camera tool: a frame's 3D scene (all its set pieces) live in the main view, with the camera and the board look in
+ * place of the drawing tools. Every change goes straight into the frame (its scene picture and how far each pixel of
+ * it is, so drawn layers hide behind what stands in front of them: doc.ts drawLayer; the drawn layers are redrawn for
+ * the new camera); Ctrl+Z undoes it.
+ * Opened from a 3D asset instead (on its own, with its objects), it offers a new frame from the view, or adds the asset
+ * to the open frame as a set piece.
  *   The mouse: Maya or Blender (a setting); the crew's moves, the lens; the objects with their lights: pick, hide,
  *   move / turn / scale, opacity; the board look.
  */
@@ -15,7 +16,7 @@ import { View3D, normStyle, toneSteps, DEFAULT_STYLE, type GizmoMode, type NavSt
 import { borderIn, store, useSize, clamp } from './AssetWindow'
 import { alphaBox, isAnchor, sceneOf, shown, DEFAULT_DEPTH, type FrameDoc } from './doc'
 import { plant, poseOf } from './cards'
-import type { Asset, Smart3D, StyleJson, V3 } from './api'
+import type { Asset, SceneEdits, Smart3D, SmartSet, StyleJson, V3 } from './api'
 
 const NAV = 'storyboard.nav3d'
 const TAB = 'storyboard.tab3d'
@@ -23,20 +24,81 @@ const SHOW_LAYERS = 'storyboard.sceneShowLayers'
 type Tab = 'camera' | 'objects' | 'style'
 export const PRIMES = [18, 24, 35, 50, 70, 85, 100, 135]
 
-/** A view of the scene at the frame's size: its picture, its distances, how it was made. */
-export type Shot = { canvas: HTMLCanvasElement; zbuf: Float32Array; smart: Smart3D; name: string }
+/** A view of the scene at the frame's size: its picture, its distances, its camera; from an asset on its own, that
+ *  asset's object edits and lights too. */
+export type Shot = { canvas: HTMLCanvasElement; zbuf: Float32Array; smart: Smart3D; name: string
+  set?: { asset: string; edits: SceneEdits; lights: Record<string, boolean> }
+  depths?: Record<string, number> } // (each set piece's middle's distance from the camera, m, by its layer)
+
+const depthsOf = (x: View3D, pieces: SetPiece[]) => {
+  const out: Record<string, number> = {}
+  for (const p of pieces) { const z = x.pieceDepth(p.key); if (z !== null) out[p.key] = Math.round(z * 100) / 100 }
+  return out
+}
+
+/** A frame's set piece, as the 3D view loads it (key: its layer). */
+export type SetPiece = { key: string; smart: SmartSet; visible: boolean }
+export const piecesOf = (d: FrameDoc): SetPiece[] =>
+  d.layers.flatMap((l) => (l.smart?.kind === 'set' ? [{ key: l.id, smart: l.smart, visible: l.visible }] : []))
+/** What the 3D view of a frame's sets depends on (it is built again when this changes). */
+export const piecesKey = (ps: SetPiece[], assets: Asset[]) =>
+  JSON.stringify(ps.filter((p) => p.visible).map((p) => [p.key, p.smart, assets.find((a) => a.id === p.smart.asset)?.scale ?? 1]))
+
+/** A frame's shown set pieces into a view, each where it stands. */
+export async function loadSets(x: View3D, pieces: SetPiece[], assets: Asset[]) {
+  x.clearPieces()
+  for (const p of pieces) {
+    const a = assets.find((y) => y.id === p.smart.asset)
+    if (!p.visible || !a?.model) continue
+    await x.addPiece(p.key, (await glbOf(a)).slice(0), a.scale)
+    x.placePiece(p.key, p.smart.pos, p.smart.yaw)
+    x.applyPieceEdits(p.key, p.smart.edits ?? {}, p.smart.lights)
+  }
+  x.refresh()
+}
+
+/** The project's floor's view: level, from about eye height, 8 m back. */
+export const GRID_RIG = { yaw: 0, pitch: 0.06, dist: 8, target: [0, 1.15, 0] as V3 }
+
+const camOf = (x: View3D, moves: CamMoves, lens: number, style: StyleJson): Smart3D => {
+  const p = x.pose()
+  return { kind: '3d', rig: x.rigJson(), moves, lens, style,
+    cam: { pos: p.position.toArray() as V3, quat: p.quaternion.toArray() as [number, number, number, number], vfov: p.vfov, aspect: x.aspect },
+    ground: x.floorY() }
+}
+
+/** A frame's sets through a camera, at w × h: the frame's own (its look too), a three-quarter view of them all
+ *  ('home'), or the floor's level view ('grid'). */
+export async function shootSets(pieces: SetPiece[], assets: Asset[], cam: Smart3D | 'home' | 'grid', w: number, h: number): Promise<Shot> {
+  const x = new View3D(document.createElement('canvas'))
+  try {
+    x.aspect = w / h
+    x.setSize(64, 64)
+    await loadSets(x, pieces, assets)
+    const c = typeof cam === 'object' ? cam : null
+    x.moves = { ...NO_MOVE, ...c?.moves }
+    x.lens = c?.lens ?? 35
+    x.style = normStyle(c?.style)
+    if (c) x.setRig(c.rig)
+    else if (cam === 'grid') x.setRig(GRID_RIG)
+    else x.home()
+    const smart = camOf(x, { ...x.moves }, x.lens, x.style)
+    const { canvas, zbuf } = x.captureShot(w, h)
+    return { canvas, zbuf, smart, name: `${Math.round(smart.lens * smart.moves.zoom)} mm`, depths: depthsOf(x, pieces) }
+  } finally { x.dispose() }
+}
 
 type Props = {
-  asset: Asset
+  asset: Asset | null // (not live) the 3D asset on its own
+  assets: Asset[]
   /** live: the frame whose scene this is (every change goes into it); else the asset on its own */
   live: { doc: FrameDoc; version: number } | null
   start: Smart3D | null // the scene as it is (live: kept up to date, so an undo shows here too)
   frame: { width: number; height: number }
-  openFrame: string | null // (not live) the open frame's name: the view can become its scene
-  onCommit: (s: Shot) => void
+  openFrame: string | null // (not live) the open frame's name: the asset can be added to it
+  onCommit: (s: Shot) => void // (live) the frame's camera or look changed
   onNewFrame: (s: Shot) => void
-  onUpdateFrame: (s: Shot) => void // (live) a held camera move kept in the frame itself
-  onUseInFrame: (s: Shot) => void
+  onUseInFrame: () => void // (not live) the asset into the open frame, as a set piece
   onSaveModel: (name: string, glb: ArrayBuffer) => Promise<void>
   onStatus: (s: string) => void
   onClose: () => void
@@ -54,71 +116,9 @@ export function glbOf(a: Asset) {
   return job
 }
 
-/** A scene's shot rendered away from the screen (an old frame's scene that has no distances yet). */
-export async function renderShot(a: Asset, smart: Smart3D, w: number, h: number) {
-  const canvas = document.createElement('canvas')
-  const x = new View3D(canvas)
-  try {
-    x.aspect = w / h
-    x.setSize(64, 64)
-    await x.load((await glbOf(a)).slice(0), a.scale)
-    x.moves = { ...NO_MOVE, ...smart.moves }
-    x.lens = smart.lens
-    x.style = normStyle(smart.style)
-    x.applyEdits(smart.edits ?? {}, smart.lights)
-    x.setRig(smart.rig)
-    const p = x.pose()
-    const cam: Smart3D['cam'] = { pos: p.position.toArray() as V3, quat: p.quaternion.toArray() as [number, number, number, number], vfov: p.vfov, aspect: x.aspect }
-    return { ...x.captureShot(w, h), cam, ground: x.floorY() }
-  } finally { x.dispose() }
-}
-
-/** A 3D asset's first view at the frame's size, as a frame's smart scene: a three-quarter view of all of it, or for the
- *  project's floor (grid) a level view from about eye height. */
-export async function defaultShot(a: Asset, w: number, h: number): Promise<Shot> {
-  const canvas = document.createElement('canvas')
-  const x = new View3D(canvas)
-  try {
-    x.aspect = w / h
-    x.setSize(64, 64)
-    await x.load((await glbOf(a)).slice(0), a.scale)
-    x.moves = { ...NO_MOVE }
-    x.lens = 35
-    x.style = normStyle(undefined)
-    x.home()
-    if (a.role === 'grid') x.setRig({ yaw: 0, pitch: 0.06, dist: 8, target: [0, 1.15, 0] })
-    const p = x.pose()
-    const smart: Smart3D = { kind: '3d', asset: a.id, rig: x.rigJson(), moves: { ...NO_MOVE }, lens: x.lens, edits: {}, lights: x.lightState(),
-      style: x.style, cam: { pos: p.position.toArray() as V3, quat: p.quaternion.toArray() as [number, number, number, number], vfov: p.vfov, aspect: x.aspect },
-      ground: x.floorY() }
-    const { canvas: pic, zbuf } = x.captureShot(w, h)
-    return { canvas: pic, zbuf, smart, name: `${a.name} · ${x.lens} mm` }
-  } finally { x.dispose() }
-}
-
-const grounds = new Map<string, Promise<number>>()
-/** The floor's height of a scene made before it was kept with the scene (its asset and object edits). */
-export function groundOf(a: Asset, smart: Smart3D) {
-  const key = `${a.id}|${a.updated}|${a.scale ?? 1}|${JSON.stringify(smart.edits ?? {})}`
-  let job = grounds.get(key)
-  if (!job) {
-    job = (async () => {
-      const x = new View3D(document.createElement('canvas'))
-      try {
-        x.setSize(8, 8)
-        await x.load((await glbOf(a)).slice(0), a.scale)
-        x.applyEdits(smart.edits ?? {}, smart.lights)
-        return x.floorY()
-      } finally { x.dispose() }
-    })()
-    job.catch(() => grounds.delete(key))
-    grounds.set(key, job)
-  }
-  return job
-}
-
 export default function SceneEditor(props: Props) {
   const { asset, live, frame } = props
+  const title = live ? 'Camera' : asset?.name ?? '3D' 
   const start = props.start
   const view = useRef<HTMLDivElement>(null)
   const host = useRef<HTMLDivElement>(null)
@@ -147,28 +147,20 @@ export default function SceneEditor(props: Props) {
     const x = v.current
     if (!x) return null
     const { moves, lens, style } = cur.current
-    const p = x.pose()
-    return { kind: '3d', asset: asset.id, rig: x.rigJson(), moves, lens, edits: x.edits(), lights: x.lightState(), style,
-      cam: { pos: p.position.toArray() as V3, quat: p.quaternion.toArray() as [number, number, number, number], vfov: p.vfov, aspect: x.aspect },
-      ground: x.floorY() }
+    return camOf(x, moves, lens, style)
   }
   const shot = (): Shot | null => {
     const x = v.current, m = meta()
     if (!x || !m || cur.current.state !== 'ready') return null
     const { canvas, zbuf } = x.captureShot(frame.width, frame.height)
-    return { canvas, zbuf, smart: m, name: `${asset.name} · ${Math.round(m.lens * m.moves.zoom)} mm` }
+    return { canvas, zbuf, smart: m, name: `${Math.round(m.lens * m.moves.zoom)} mm`,
+      ...(asset && !live ? { set: { asset: asset.id, edits: x.edits(), lights: x.lightState() } } : {}),
+      ...(live ? { depths: depthsOf(x, piecesOf(live.doc)) } : {}) }
   }
 
-  // live: a moment after the last change (and not while a button is held), the frame gets the new view. A frame with
-  // drawings keeps its camera: a move is held (shown live, drawings and all) until it becomes a new frame or is
-  // cancelled, so the drawings are never redrawn in place.
+  // live: a moment after the last change (and not while a button is held), the frame gets the new view (its drawn
+  // layers redrawn for it: everything moves with the camera)
   const committed = useRef(start ? JSON.stringify(start) : '')
-  const [pending, setPending] = useState(false)
-  const pendingRef = useRef(false)
-  pendingRef.current = pending
-  const camKey = (m: Smart3D) => [...m.cam.pos, ...m.cam.quat, m.cam.vfov].map((n) => Math.round(n * 1e5)).join()
-  // (a character's stand-in is not a drawing: it is drawn again from where it stands after a camera move)
-  const drawn = (d: FrameDoc) => d.layers.some((l) => !l.scene && !isAnchor(l) && alphaBox(l.canvas))
   const timer = useRef(0)
   const held = useRef(false)
   const schedule = () => {
@@ -182,25 +174,19 @@ export default function SceneEditor(props: Props) {
     if (!m || cur.current.state !== 'ready') return
     const json = JSON.stringify(m)
     if (json === committed.current) return
-    const { live: lv, start: base } = cur.current.props
-    if (lv && base && camKey(m) !== camKey(base) && drawn(lv.doc)) return setPending(true)
-    setPending(false)
     committed.current = json
     const s = shot()
     if (s) cur.current.props.onCommit(s)
   }
-  /** The view back to the frame's scene as it is (a held camera move, and what changed with it, dropped). */
+  /** The view back to the frame's camera as it is (after an undo). */
   const revert = () => {
     const x = v.current, st = cur.current.props.start
     if (!x || !st) return
     committed.current = JSON.stringify(st)
-    x.resetEdits()
-    x.applyEdits(st.edits ?? {}, st.lights)
     x.setRig(st.rig)
     setMoves({ ...NO_MOVE, ...st.moves })
     setLens(st.lens)
     setStyle(normStyle(st.style))
-    setPending(false)
     tick((n) => n + 1)
   }
   useEffect(() => () => window.clearTimeout(timer.current), [])
@@ -218,23 +204,20 @@ export default function SceneEditor(props: Props) {
     let stop = false
     ;(async () => {
       try {
-        const buf = await glbOf(asset)
-        if (stop) return
-        await view3.load(buf.slice(0), asset.scale)
+        if (live) await loadSets(view3, piecesOf(live.doc), props.assets)
+        else if (asset) await view3.load((await glbOf(asset)).slice(0), asset.scale)
         if (stop) return
         view3.moves = moves
         view3.lens = lens
         view3.style = style
-        if (start) { view3.applyEdits(start.edits ?? {}, start.lights); view3.setRig(start.rig) } else view3.home()
-        setNodes(view3.nodes())
+        if (start) view3.setRig(start.rig)
+        else view3.home()
+        setNodes(live ? [] : view3.nodes())
         cur.current.state = 'ready'
         setState('ready')
-        // (a scene with no distances yet: the frame gets them now)
-        if (live && !sceneOf(live.doc)?.zbuf) { committed.current = ''; commit() }
       } catch (e) { if (!stop) { setError(`Could not open the model: ${(e as Error).message}`); setState('error') } }
     })()
     return () => {
-      if (pendingRef.current) cur.current.props.onStatus('The camera move was not kept: the frame keeps its view (New frame from this view keeps a move)')
       stop = true; view3.dispose(); canvas.remove(); v.current = null
     }
   }, []) // eslint-disable-line react-hooks/exhaustive-deps
@@ -341,6 +324,7 @@ export default function SceneEditor(props: Props) {
   const x = v.current
   const saveAsset = async () => {
     if (!x) return
+    if (!asset) return
     const name = window.prompt('Name of the new 3D asset (the file with your edits; the original stays)', `${asset.name} edited`)
     if (!name?.trim()) return
     setSaving(true)
@@ -356,11 +340,13 @@ export default function SceneEditor(props: Props) {
       <aside className="ed-tools sc-tools">
         <header className="sc-head">
           <Box size={14} />
-          <b title={asset.name}>{live ? 'Smart scene' : asset.name}</b>
-          <button className="ed-icon" onClick={props.onClose} title={live ? 'Back to the drawing tools (or pick a drawn layer)' : 'Close'}><X size={15} /></button>
+          {live ? <Video size={14} /> : null}
+          <b title={title}>{title}</b>
+          <button className="ed-icon" onClick={props.onClose} title={live ? 'Back to the drawing tools' : 'Close'}><X size={15} /></button>
         </header>
         <nav className="aw-tabs" role="tablist">
-          {([['camera', <Video size={13} key="c" />, 'Camera'], ['objects', <ListTree size={13} key="o" />, 'Objects'], ['style', <Brush size={13} key="s" />, 'Style']] as const).map(([t, icon, label]) => (
+          {([['camera', <Video size={13} key="c" />, 'Camera'], ['objects', <ListTree size={13} key="o" />, 'Objects'], ['style', <Brush size={13} key="s" />, 'Style']] as const)
+            .filter(([t]) => !live || t !== 'objects').map(([t, icon, label]) => (
             <button key={t} role="tab" aria-selected={tab === t} className={tab === t ? 'on' : ''} onClick={() => setTab(t)} title={t === 'style' ? 'Board style' : label}>{icon} {label}
               {t === 'objects' && edited ? <em className="aw-edited">{edited}</em> : null}</button>
           ))}
@@ -385,7 +371,7 @@ export default function SceneEditor(props: Props) {
             <button className="ed-btn" onClick={() => x?.home()} disabled={state !== 'ready'}><RotateCcw size={14} /> Frame everything (Home)</button>
           </>}
 
-          {tab === 'objects' && <>
+          {tab === 'objects' && !live && <>
             {x && <LightList view={x} exposure={style.exposure} onExposure={(ev) => setStyle({ ...style, exposure: ev })} />}
             <Outliner nodes={nodes} view={x} selected={selPath} />
             {sel ? (
@@ -429,11 +415,13 @@ export default function SceneEditor(props: Props) {
         <div className="sc-foot">
           {live ? <>
             <label className="m3-check"><input type="checkbox" checked={showLayers} onChange={(e) => setShowLayers(e.target.checked)} /> Show the drawn layers</label>
-            <p className="ed-hint">Changes go straight into the frame (Ctrl+Z undoes them). Once the frame has drawings, moving the camera makes a new frame from that view (or is cancelled): the frame keeps its view. Pick a drawn layer to draw again.</p>
+            <p className="ed-hint">The frame's camera, for all its sets, characters and props. Changes go straight into this frame, drawings and all (Ctrl+Z undoes them): duplicate the frame first to try a view out.</p>
+            <button className="ed-btn" onClick={() => take(props.onNewFrame)} disabled={state !== 'ready'}
+              title="A new frame after this one with this view (this frame keeps the view it had before these changes: Ctrl+Z here)"><FilePlus2 size={14} /> New frame from this view</button>
           </> : <>
             <button className="ed-btn primary" onClick={() => take(props.onNewFrame)} disabled={state !== 'ready'}><FilePlus2 size={14} /> New frame from this view</button>
-            {props.openFrame && <button className="ed-btn" onClick={() => take(props.onUseInFrame)} disabled={state !== 'ready'}
-              title="This view becomes the open frame's smart scene (it replaces the scene it has)"><Layers size={14} /> Scene of “{props.openFrame}”</button>}
+            {props.openFrame && <button className="ed-btn" onClick={props.onUseInFrame} disabled={state !== 'ready'}
+              title="Add this asset to the open frame as a set piece (where its camera is)"><Layers size={14} /> Add to “{props.openFrame}”</button>}
           </>}
         </div>
       </aside>
@@ -443,15 +431,7 @@ export default function SceneEditor(props: Props) {
             onContextMenu={(e) => e.preventDefault()} onAuxClick={(e) => e.preventDefault()} onMouseDown={(e) => { if (e.button === 1) e.preventDefault() }} />
           <div className="aw-border" style={{ left: b.x, top: b.y, width: b.w, height: b.h }} />
           {live && <span className="sc-badge">Live: {live.doc.name}</span>}
-          {live && pending && <div className="sc-pending" role="alert">
-            <span title={`“${live.doc.name}” keeps its view and drawings`}>Camera moved: the frame keeps its view</span>
-            <button className="ed-btn primary" onClick={() => { const s = shot(); if (!s) return; committed.current = JSON.stringify(s.smart); setPending(false); props.onNewFrame(s) }}
-              title="A new frame after this one with this view; its drawn layers redrawn as this camera sees them, flat, with new depths"><FilePlus2 size={14} /> New frame from this view</button>
-            <button className="ed-btn" onClick={() => { const s = shot(); if (!s) return; committed.current = JSON.stringify(s.smart); setPending(false); props.onUpdateFrame(s) }}
-              title={`Keep this view in “${live.doc.name}” itself: its drawn layers redrawn as this camera sees them (Ctrl+Z undoes it)`}><Check size={14} /> Update this frame</button>
-            <button className="ed-btn" onClick={revert} title="Back to the frame's view">Cancel</button>
-          </div>}
-          {state !== 'ready' && <p className="aw-msg">{state === 'error' ? <span className="ex-error">{error}</span> : <><Loader2 size={18} className="ed-spin" /> Opening {asset.name}…</>}</p>}
+          {state !== 'ready' && <p className="aw-msg">{state === 'error' ? <span className="ex-error">{error}</span> : <><Loader2 size={18} className="ed-spin" /> Opening {live ? 'the sets' : asset?.name}…</>}</p>}
         </div>
       </main>
     </>

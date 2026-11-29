@@ -47,6 +47,8 @@ export function setPegs(m: PegMode) { pegMode = m; try { localStorage.setItem(PE
 export const isChar = (l: Layer) => l.smart?.kind === 'char'
 /** A layer that stands somewhere in the scene (a character or a prop): layers drawn inside it go where it goes. */
 export const isAnchor = (l: Layer) => l.smart?.kind === 'char' || l.smart?.kind === 'prop'
+/** A smart layer that groups the layers drawn inside it: a character, a prop or a set piece. */
+export const isGroup = (l: Layer) => isAnchor(l) || l.smart?.kind === 'set'
 /** Whether a layer shows: its eye, except a stand-in (character or prop) when they are all on or all off. */
 export const shown = (l: Layer) => (isAnchor(l) ? pegMode === 'on' || (pegMode === 'frame' && l.visible) : l.visible)
 export const dom = (m: Mat) => new DOMMatrix(m)

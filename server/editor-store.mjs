@@ -705,7 +705,7 @@ function run(cmd, args, cwd) {
 /** A smart layer's source (see SmartMeta in src/editor/api.ts): the asset it was made from and how (a 3D camera and
  *  the scene's edits, or a picture's four corners), kept as given if it names its asset and is not huge. */
 function cleanSmart(smart) {
-  if (!smart || typeof smart !== 'object' || typeof smart.asset !== 'string' || !['2d', '3d', 'char', 'prop'].includes(smart.kind)) return null
+  if (!smart || typeof smart !== 'object' || (typeof smart.asset !== 'string' && smart.kind !== '3d') || !['2d', '3d', 'char', 'prop', 'set'].includes(smart.kind)) return null
   const json = JSON.stringify(smart)
   return json.length < 400000 ? JSON.parse(json) : null
 }

@@ -2,7 +2,7 @@
  * Preview: the timeline played in a window, each shot for its duration.
  *  - Animatic: each shot's frame as drawn, cut to the next.
  *  - Previz: the shots' 3D sets drawn live. The camera holds on each shot, then flies to the next over the end of it
- *    (when both are views of the same set), objects moved between the shots gliding with it; the drawn layers are on
+ *    (when both are views of the same sets); the drawn layers are on
  *    cards at their depths (cards.ts), fading out and in as it goes. Seen through the shot's camera, or from a free
  *    camera (the mouse moves it, as in the scene editor) that sees the shot's camera as a model with its frustum. A shot
  *    with no 3D scene, or on another set, is a cut, its frame shown as drawn.
@@ -14,14 +14,14 @@ import type { Asset, Project, Smart3D } from './api'
 import { composite, ctx2d, sceneOf, shown, DEFAULT_DEPTH, type FrameDoc } from './doc'
 import { plant, poseOf, type Pose } from './cards'
 import { View3D, normStyle, type LiveLayer, type NavStyle } from './view3d'
-import { glbOf } from './SceneEditor'
+import { loadSets, piecesKey, piecesOf, type SetPiece } from './SceneEditor'
 import { store, useSize } from './AssetWindow'
 import { fmtTime } from './ExportDialog'
 
 export type PreviewMode = 'animatic' | 'previz'
 type ShotData = {
   id: string; n: number; name: string; start: number; seconds: number; pic: HTMLCanvasElement
-  smart: Smart3D | null; pose: Pose | null; cards: LiveLayer[]; first: number // (its first card among its set's)
+  smart: Smart3D | null; set: string; pieces: SetPiece[]; pose: Pose | null; cards: LiveLayer[]; first: number // (its first card among its set's)
   dialogue?: string; action?: string
 }
 const FLY = 1 // s: the camera's flight to the next shot, over the end of a shot (at most half of it)
@@ -62,34 +62,36 @@ export default function Preview({ project, assets, getDoc, startAt, mode: mode0,
           const d = await getDoc(id)
           if (stop) return
           const sm = sceneOf(d)?.smart
-          const smart = sm?.kind === '3d' && assets.some((a) => a.id === sm.asset && a.model) ? sm : null
+          const pieces = piecesOf(d)
+          const smart = sm?.kind === '3d' && pieces.some((p) => p.visible && assets.some((a) => a.id === p.smart.asset && a.model)) ? sm : null
+          const set = smart ? piecesKey(pieces, assets) : ''
           const pose = smart && poseOf(smart)
           const cards: LiveLayer[] = []
           if (pose) for (const l of d.layers) {
-            if (l.scene || !shown(l)) continue
+            if (l.scene || !shown(l) || l.smart?.kind === 'set') continue
             const c = plant(l, pose, d, l.depth ?? DEFAULT_DEPTH)
             if (c) cards.push({ card: c, opacity: l.opacity, front: l.depth === undefined })
           }
           const text = project.frames.find((f) => f.id === id)?.text ?? {}
           const seconds = project.durations[id] ?? 2
-          out.push({ id, n: i + 1, name: d.name, start: at, seconds, pic: composite(d, { background: '#ffffff' }), smart, pose, cards, first: 0,
+          out.push({ id, n: i + 1, name: d.name, start: at, seconds, pic: composite(d, { background: '#ffffff' }), smart, set, pieces, pose, cards, first: 0,
             dialogue: text.dialogue, action: text.action })
           at += seconds
         }
-        const sets = [...new Set(out.flatMap((s) => (s.smart ? [s.smart.asset] : [])))]
+        const sets = [...new Set(out.flatMap((s) => (s.smart ? [s.set] : [])))]
         for (let k = 0; k < sets.length; k++) {
-          const a = assets.find((x) => x.id === sets[k])!
-          setLoading(`Opening the 3D set “${a.name}” (${k + 1} of ${sets.length})…`)
+          const key = sets[k], first = out.find((s) => s.set === key)!
+          setLoading(`Opening the 3D sets of “${first.name}” (${k + 1} of ${sets.length})…`)
           const canvas = document.createElement('canvas')
           const x = new View3D(canvas)
           x.fill = true
           x.aspect = frame.width / frame.height
-          await x.load((await glbOf(a)).slice(0), a.scale)
+          await loadSets(x, first.pieces, assets)
           if (stop) { x.dispose(); return }
           const list: LiveLayer[] = []
-          for (const s of out) if (s.smart?.asset === a.id) { s.first = list.length; list.push(...s.cards) }
+          for (const s of out) if (s.smart && s.set === key) { s.first = list.length; list.push(...s.cards) }
           x.setLayers(list, frame.height)
-          views.current.set(a.id, x)
+          views.current.set(key, x)
         }
         if (stop) return
         setShots(out)
@@ -130,18 +132,17 @@ export default function Preview({ project, assets, getDoc, startAt, mode: mode0,
     const show3d = mode === 'previz' && !!s.smart
     let live: View3D | null = null
     if (show3d) {
-      const x = views.current.get(s.smart!.asset)!
+      const x = views.current.get(s.set)!
       live = x
       const u = t - s.start, fly = Math.min(FLY, s.seconds / 2)
       let to = s, k = 0
-      if (next?.smart && next.smart.asset === s.smart!.asset && u > s.seconds - fly) { to = next; k = ease(Math.min(1, (u - (s.seconds - fly)) / fly)) }
+      if (next?.smart && next.set === s.set && u > s.seconds - fly) { to = next; k = ease(Math.min(1, (u - (s.seconds - fly)) / fly)) }
       const a = s.pose!, b = to.pose!
       x.shotPose = { position: a.position.clone().lerp(b.position, k), quaternion: a.quaternion.clone().slerp(b.quaternion, k), vfov: a.vfov + (b.vfov - a.vfov) * k }
       x.throughShot = through
-      if (!through && !homed.current.has(s.smart!.asset)) { homed.current.add(s.smart!.asset); x.home() }
+      if (!through && !homed.current.has(s.set)) { homed.current.add(s.set); x.home() }
       x.style = normStyle((k < 0.5 ? s : to).smart!.style)
-      x.blendEdits(s.smart!, to.smart!, k)
-      const alphas = new Array<number>(shots.filter((z) => z.smart?.asset === s.smart!.asset).reduce((n, z) => n + z.cards.length, 0)).fill(0)
+      const alphas = new Array<number>(shots.filter((z) => z.smart && z.set === s.set).reduce((n, z) => n + z.cards.length, 0)).fill(0)
       const put = (z: ShotData, v: number) => { for (let j = 0; j < z.cards.length; j++) alphas[z.first + j] = v }
       if (to === s) put(s, 1)
       else { put(s, k < 0.5 ? 1 - 2 * k : 0); put(to, k > 0.5 ? 2 * k - 1 : 0) }
@@ -201,7 +202,7 @@ export default function Preview({ project, assets, getDoc, startAt, mode: mode0,
   }) // (fresh each render: the handlers read the current shot)
 
   // the free camera: the mouse as in the scene editor
-  const live = mode === 'previz' && !through && cur >= 0 && shots?.[cur]?.smart ? views.current.get(shots[cur].smart!.asset) ?? null : null
+  const live = mode === 'previz' && !through && cur >= 0 && shots?.[cur]?.smart ? views.current.get(shots[cur].set) ?? null : null
   const down = (e: React.PointerEvent<HTMLDivElement>) => {
     if (!live) return
     const nav = (store.get(NAV) as NavStyle) || 'maya'

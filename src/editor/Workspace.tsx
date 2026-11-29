@@ -11,10 +11,10 @@
 import { useEffect, useRef, useState } from 'react'
 import {
   alphaAt, apply, composite, contentBounds, ctx2d, drawLayer, invert, mul, rotateAbout, scaleAbout, skewAbout, translate,
-  type FrameDoc, type Layer, type Mat, type Pt, shown, isAnchor } from './doc'
+  type FrameDoc, type Layer, type Mat, type Pt, shown, isAnchor, isGroup } from './doc'
 import { Stroke, type Brush } from './brushes'
 
-export type Tool = 'move' | 'brush' | 'eraser' | 'dodge' | 'burn' | 'lasso'
+export type Tool = 'move' | 'brush' | 'eraser' | 'dodge' | 'burn' | 'lasso' | 'camera'
 export type { Brush }
 /** The tools that paint with a brush tip. */
 const SCENE_NO_DRAW = 'The smart scene is not drawn on here: drawings live inside a character (drag one from Project assets onto the frame). Click the smart scene to move its camera'
@@ -207,7 +207,7 @@ export default function Workspace(props: Props) {
       let l = active()
       if (!l) return p.current.onStatus('Add a layer to draw on')
       if (l.scene) return p.current.onStatus(SCENE_NO_DRAW)
-      if (isAnchor(l)) { // (a stand-in (character or prop) is never drawn on: its drawing layer is)
+      if (isGroup(l)) { // (a character, prop or set piece is never drawn on: its drawing layer is)
         const t = p.current.onDrawOn?.(l)
         if (!t) return
         l = t
@@ -239,6 +239,7 @@ export default function Workspace(props: Props) {
     }
     const l = active()!
     if (l.scene) return p.current.onStatus(SCENE_NO_DRAW)
+    if (l.smart?.kind === 'set') return // (a set piece moves in 3D: its panel, later the gizmo)
     if (isAnchor(l)) hit = { kind: 'move' } // (a character or prop only moves on the floor: its size comes from the camera)
     p.current.onBeforeChange(isAnchor(l) ? `Move ${l.name}` : 'Transform')
     if (hit.kind === 'move') drag.current = { kind: 'move', layer: l, start: f, m0: [...l.matrix] }
