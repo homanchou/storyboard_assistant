@@ -10,7 +10,7 @@
  */
 import { useEffect, useRef, useState } from 'react'
 import { Box, Brush, Check, ChevronDown, ChevronRight, Eye, EyeOff, FilePlus2, Info, Layers, Lightbulb, LightbulbOff, ListTree,
-  Loader2, Move3d, RotateCcw, Rotate3d, Save, Scaling, Video, X } from 'lucide-react'
+  Loader2, Move3d, Rotate3d, Save, Scaling, Video, X } from 'lucide-react'
 import { CameraControls, NO_MOVE, type CamMoves } from './camMoves'
 import { View3D, normStyle, toneSteps, DEFAULT_STYLE, type GizmoMode, type NavStyle, type SceneNode } from './view3d'
 import { borderIn, store, useSize, clamp } from './AssetWindow'
@@ -22,9 +22,7 @@ import type { Asset, SceneEdits, Smart3D, SmartSet, StyleJson, V3 } from './api'
 
 const NAV = 'storyboard.nav3d'
 const TAB = 'storyboard.tab3d'
-const SHOW_LAYERS = 'storyboard.sceneShowLayers'
 type Tab = 'camera' | 'objects' | 'style'
-export const PRIMES = [18, 24, 35, 50, 70, 85, 100, 135]
 
 /** A view of the scene at the frame's size: its picture, its distances, its camera; from an asset on its own, that
  *  asset's object edits and lights too. */
@@ -111,12 +109,6 @@ type Props = {
   selected?: string | null // (live) the set piece, character or prop (its layer) with the gizmo on it
   onPick?: (key: string | null) => void // (live) a set piece or stand-in clicked in the view (null: nothing there)
   onPlace?: (key: string, pos: V3, yaw: number) => void // (live) one moved or turned with the gizmo
-  /** (live) the frame's 3D view (its sets and floor, under the drawings) shows in the frame; flipped from the panel */
-  sceneShown?: boolean
-  onSceneShown?: () => void
-  /** (live) the stand-ins shown at all (the project's setting: off hides every one, everywhere) */
-  pegsShown?: boolean
-  onPegs?: () => void
   onSaveModel: (name: string, glb: ArrayBuffer) => Promise<void>
   onStatus: (s: string) => void
   onClose: () => void
@@ -153,8 +145,6 @@ export default function SceneEditor(props: Props) {
   const [nav, setNav] = useState<NavStyle>(() => (store.get(NAV) as NavStyle) || 'maya')
   useEffect(() => { store.set(NAV, nav) }, [nav])
   const [help, setHelp] = useState(false)
-  const [showLayers, setShowLayers] = useState(() => store.get(SHOW_LAYERS) !== '0')
-  useEffect(() => { store.set(SHOW_LAYERS, showLayers ? '1' : '0') }, [showLayers])
   const [gizmo, setGizmo] = useState<GizmoMode>('translate')
   const [nodes, setNodes] = useState<SceneNode[]>([])
   const [saving, setSaving] = useState(false)
@@ -327,7 +317,7 @@ export default function SceneEditor(props: Props) {
     const sm = d && sceneOf(d)?.smart, pose = sm?.kind === '3d' ? poseOf(sm) : null
     // (not the characters' and props' own pictures: those are their stand-ins, which are in the view in 3D already, and
     // a flat copy of them turned with the camera)
-    x.setLayers(!d || !showLayers ? [] : d.layers.filter((l) => shown(l) && !l.scene && !isAnchor(l) && l.smart?.kind !== 'set' && l.id !== props.selected).map((l) => {
+    x.setLayers(!d ? [] : d.layers.filter((l) => shown(l) && !l.scene && !isAnchor(l) && l.smart?.kind !== 'set' && l.id !== props.selected).map((l) => {
       // a picture on a card in the world, at its depth as the frame's camera sees it: a moved camera sees it in perspective
       const st = pose ? plant(l, pose, d, l.depth ?? DEFAULT_DEPTH) : null
       if (st) return { card: st, opacity: l.opacity, front: l.depth === undefined }
@@ -340,7 +330,7 @@ export default function SceneEditor(props: Props) {
       g.drawImage(l.canvas, 0, 0)
       return { canvas: c, depth: l.depth, opacity: l.opacity }
     }), d?.height ?? frame.height)
-  }, [live?.version, live?.doc, showLayers, state, props.selected]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [live?.version, live?.doc, state, props.selected]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // the mouse
   const down = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -485,13 +475,9 @@ export default function SceneEditor(props: Props) {
             </label>
             {help && <NavHelp nav={nav} live={!!live} onClose={() => setHelp(false)} />}
             <CameraControls moves={moves} scene={{ depth: x?.rig.dist ?? 5, mm: lens }} onMoves={setMoves} />
-            <div className="m3-lens-wrap">
-              <label className="m3-lens">Lens <input type="range" min={14} max={135} value={lens} onChange={(e) => setLens(Number(e.target.value))} /> <b>{Math.round(lens * moves.zoom)} mm</b></label>
-              <div className="m3-primes">{PRIMES.map((mm) => <button key={mm} className={lens === mm ? 'on' : ''} onClick={() => setLens(mm)}>{mm}</button>)}</div>
-            </div>
-            <button className="ed-btn" onClick={() => x?.home()} disabled={state !== 'ready'}><RotateCcw size={14} /> Frame everything (Home)</button>
+            <LensInput lens={lens} zoom={moves.zoom} onLens={setLens} />
             {live && <p className="ed-hint">{sel
-              ? `${live.doc.layers.find((l) => l.id === props.selected)?.name ?? 'It'}: drag its arrows in the view to move it, ${nav === 'maya' ? 'E' : 'R'} to turn it (${nav === 'maya' ? 'W' : 'G'}: move again). Its layers go with it. Esc lets go.`
+              ? `${live.doc.layers.find((l) => l.id === props.selected)?.name ?? 'It'}: drag its arrows in the view to move it, its ring to turn it. Its layers go with it. Esc lets go.`
               : 'Click a set piece, character or prop in the view (or its layer) to move or turn it.'}</p>}
           </>}
 
@@ -536,23 +522,11 @@ export default function SceneEditor(props: Props) {
             <p className="ed-hint">The middle of each slider is the usual board look; double-click a slider to go back to it. Edges: Strength is how much they show, Tone their grey, Detail which lines are drawn (low: only outlines and big folds; small things on screen lose their lines; high: every crease and texture line). Fills paint each object in one grey by its distance from the camera, within the Tones range (keep it light: mid greys are for the characters), as many greys as that spread can tell apart. Gradient: objects over half a metre across a little lighter toward the lights. Bleed lets the fills slip past the lines like marker.</p>
           </>}
         </div>
-        <div className="sc-foot">
-          {live ? <>
-            <label className="m3-check" title="The sets and the floor as this camera sees them, under the frame's drawings (hidden: the drawings on their own; the 3D world stays)">
-              <input type="checkbox" checked={props.sceneShown ?? true} onChange={() => props.onSceneShown?.()} /> Show the 3D view in the frame</label>
-            <label className="m3-check" title="The characters' and props' stand-ins, in every frame, the player and exports (off: all hidden; on: each as its eye in Layers says)">
-              <input type="checkbox" checked={props.pegsShown ?? true} onChange={() => props.onPegs?.()} /> Show stand-ins (all frames)</label>
-            <label className="m3-check" title="The frame's drawings over this live view, each at its depth">
-              <input type="checkbox" checked={showLayers} onChange={(e) => setShowLayers(e.target.checked)} /> Show the drawn layers here</label>
-            <p className="ed-hint">The frame's camera, for all its sets, characters and props. Changes go straight into this frame, drawings and all (Ctrl+Z undoes them): duplicate the frame first to try a view out.</p>
-            <button className="ed-btn" onClick={() => take(props.onNewFrame)} disabled={state !== 'ready'}
-              title="A new frame after this one with this view (this frame keeps the view it had before these changes: Ctrl+Z here)"><FilePlus2 size={14} /> New frame from this view</button>
-          </> : <>
-            <button className="ed-btn primary" onClick={() => take(props.onNewFrame)} disabled={state !== 'ready'}><FilePlus2 size={14} /> New frame from this view</button>
-            {props.openFrame && <button className="ed-btn" onClick={props.onUseInFrame} disabled={state !== 'ready'}
-              title="Add this asset to the open frame as a set piece (where its camera is)"><Layers size={14} /> Add to “{props.openFrame}”</button>}
-          </>}
-        </div>
+        {!live && <div className="sc-foot">
+          <button className="ed-btn primary" onClick={() => take(props.onNewFrame)} disabled={state !== 'ready'}><FilePlus2 size={14} /> New frame from this view</button>
+          {props.openFrame && <button className="ed-btn" onClick={props.onUseInFrame} disabled={state !== 'ready'}
+            title="Add this asset to the open frame as a set piece (where its camera is)"><Layers size={14} /> Add to “{props.openFrame}”</button>}
+        </div>}
       </aside>
       <main className="ed-main sc-main" onPointerEnter={() => { over.current = true }} onPointerLeave={() => { over.current = false }}>
         <div className="aw-view" ref={view}>
@@ -564,6 +538,24 @@ export default function SceneEditor(props: Props) {
         </div>
       </main>
     </>
+  )
+}
+
+/** The lens (mm), typed: kept as it is typed, taken on Enter or leaving the box (8 to 600 mm). */
+function LensInput({ lens, zoom, onLens }: { lens: number; zoom: number; onLens: (mm: number) => void }) {
+  const [text, setText] = useState(String(Math.round(lens)))
+  useEffect(() => setText(String(Math.round(lens))), [lens])
+  const take = () => {
+    const n = Number(text.replace(/mm/i, '').trim())
+    if (Number.isFinite(n) && n > 0) onLens(Math.min(600, Math.max(8, Math.round(n))))
+    else setText(String(Math.round(lens)))
+  }
+  return (
+    <label className="m3-lens" title="The lens's focal length: short is wide, long is tele (18 to 135 mm are the usual ones)">Lens
+      <input type="number" min={8} max={600} step={1} value={text} onChange={(e) => setText(e.target.value)} onBlur={take}
+        onKeyDown={(e) => { if (e.key === 'Enter') { take(); (e.target as HTMLInputElement).blur() } }} /> mm
+      {zoom !== 1 && <em>with the zoom: {Math.round(lens * zoom)} mm</em>}
+    </label>
   )
 }
 
@@ -593,8 +585,9 @@ function NavHelp({ nav, live, onClose }: { nav: NavStyle; live: boolean; onClose
       ['Orbit · pan', 'As without a middle button (Alt + click-drag)'],
     ]],
     ['Keys', [
-      ...(maya ? [['Move · Turn', 'W · E'], ['Frame the picked one', 'F'], ['Frame everything', 'A or Home']] as [string, string][]
-        : [['Move · Turn', 'G · R'], ['Frame the picked one', 'Numpad . (or F)'], ['Frame everything', 'Home'],
+      ...(live ? [['Move · Turn the picked one', 'Its arrows · its ring']] as [string, string][] : []),
+      ...(maya ? [...(live ? [] : [['Move · Turn', 'W · E']] as [string, string][]), ['Frame the picked one', 'F'], ['Frame everything', 'A or Home']] as [string, string][]
+        : [...(live ? [] : [['Move · Turn', 'G · R']] as [string, string][]), ['Frame the picked one', 'Numpad . (or F)'], ['Frame everything', 'Home'],
           ['Front · Right · Top', 'Numpad 1 · 3 · 7 (Ctrl: back · left · bottom)'], ['Turn the view 15°', 'Numpad 4 6 (sideways) · 8 2 (up, down)'],
           ['Look from behind', 'Numpad 9'], ['Zoom in · out', 'Numpad + · −']] as [string, string][]),
       ['Let go of the picked one', 'Esc'],

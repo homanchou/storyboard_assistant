@@ -36,7 +36,7 @@ import Filters from './Filters'
 import {
   cloneLayer, composite, ctx2d, IDENTITY, imageData, loadImage, newCanvas, newLayer,
   polygonPath, uid, alphaBox, cloneCanvas, sceneOf, DEFAULT_DEPTH, encodeZ, decodeZ, sceneDepthAt, toFrameCanvas, type FrameDoc, type Layer, type Pt,
-  apply, isAnchor, isGroup, mul, pegs, setPegs, translate, type PegMode,
+  apply, isAnchor, isGroup, mul, translate,
 } from './doc'
 import Workspace, { isPaintTool, type Tool } from './Workspace'
 import { fromRedraw, inkOnly, ONION_NEXT, ONION_PREV, paperClear, redrawSize, sameCamera, toRedraw, tweenShot } from './tween'
@@ -112,7 +112,6 @@ export default function Editor() {
   const [delAsk, setDelAsk] = useState<Asset | null>(null)
   const [ask, setAsk] = useState<Ask | null>(null)
   const [charDlg, setCharDlg] = useState<{ asset: Asset | null; name: string; spec: CharSpec } | null>(null)
-  const [pegMode, setPegMode] = useState<PegMode>(pegs())
   // a frame dropped on the timeline that is already on it: ask whether to duplicate it
   const [dupAsk, setDupAsk] = useState<{ frameId: string; at: number } | null>(null)
   const [archive, setArchive] = useState(false) // Archived…: the frames off the timeline
@@ -156,7 +155,7 @@ export default function Editor() {
             const z = await decodeZ(l.zurl).catch(() => null)
             if (z && z.w === canvas.width && z.h === canvas.height) zbuf = z.zbuf
           }
-          return { id: l.id, name: l.name, visible: l.visible, opacity: l.opacity, matrix: l.matrix ?? [...IDENTITY], canvas, dirty: false,
+          return { id: l.id, name: l.name, visible: l.scene === true || l.visible, opacity: l.opacity, matrix: l.matrix ?? [...IDENTITY], canvas, dirty: false, // (the 3D view always shows: hide its sets instead)
             note: l.note, smart: l.smart, depth: l.depth, parent: l.parent, ...(l.scene === true ? { scene: true, zbuf } : {}) } as Layer
         }))
         if (kind === 'frames') toScene(layers)
@@ -855,8 +854,9 @@ export default function Editor() {
   }
 
   // --- onion skins: the timeline neighbours of the open frame, tinted, over it while drawing ------------------------------
-  const [onion, setOnionState] = useState<{ prev: boolean; next: boolean; opacity: number }>(() => {
-    try { return { prev: false, next: false, opacity: 0.35, ...JSON.parse(localStorage.getItem(ONION) || '{}') } } catch { return { prev: false, next: false, opacity: 0.35 } }
+  const [onion, setOnionState] = useState<OnionState>(() => {
+    const def: OnionState = { prev: false, next: false, opacity: 0.35, before: 1, after: 1 }
+    try { return { ...def, ...JSON.parse(localStorage.getItem(ONION) || '{}') } } catch { return def }
   })
   const setOnion = (o: Partial<typeof onion>) => setOnionState((was) => {
     const now = { ...was, ...o }
@@ -865,26 +865,30 @@ export default function Editor() {
   })
   const tl = project?.timeline ?? []
   const at = doc ? tl.indexOf(doc.id) : -1
-  const prevId = at > 0 ? tl[at - 1] : null, nextId = at >= 0 && at < tl.length - 1 ? tl[at + 1] : null
-  const [skins, setSkins] = useState<{ skins: HTMLCanvasElement[]; opacity: number } | null>(null)
+  // (the nearest the strongest: each further one fainter; the furthest drawn first)
+  const onionWant = at < 0 ? [] : [
+    ...(onion.prev ? tl.slice(Math.max(0, at - onion.before), at).reverse().map((id, k) => ({ id, color: ONION_PREV, alpha: 1 - k / onion.before })) : []),
+    ...(onion.next ? tl.slice(at + 1, at + 1 + onion.after).map((id, k) => ({ id, color: ONION_NEXT, alpha: 1 - k / onion.after })) : []),
+  ].sort((a, b) => a.alpha - b.alpha)
+  const [skins, setSkins] = useState<{ skins: { canvas: HTMLCanvasElement; alpha: number }[]; opacity: number } | null>(null)
   const skinCache = useRef(new Map<string, HTMLCanvasElement>()) // (by frame, colour and save time)
-  const onionKey = `${prevId}|${nextId}|${onion.prev}|${onion.next}|${project?.slug}|${stage ? 1 : 0}`
-    + `|${[prevId, nextId].map((id) => project?.frames.find((f) => f.id === id)?.updated ?? 0).join()}`
+  const onionKey = `${project?.slug}|${stage ? 1 : 0}|`
+    + onionWant.map((w) => `${w.id}:${w.alpha.toFixed(3)}:${project?.frames.find((f) => f.id === w.id)?.updated ?? 0}`).join()
   useEffect(() => {
     const p = projectRef.current
-    const want = [onion.prev && prevId ? { id: prevId, color: ONION_PREV } : null, onion.next && nextId ? { id: nextId, color: ONION_NEXT } : null]
-      .filter((x): x is { id: string; color: string } => !!x)
+    const want = onionWant
     if (!p || stage || !want.length) return setSkins(null)
     let gone = false
-    Promise.all(want.map(async ({ id, color }) => {
+    Promise.all(want.map(async ({ id, color, alpha }) => {
       const upd = p.frames.find((f) => f.id === id)?.updated ?? 0
       const key = `${id}|${color}|${upd}`
       let c = skinCache.current.get(key)
       if (!c) {
         c = inkOnly(composite(await loadDoc(p.slug, id), { noScene: true }), color) // (the drawn layers only: the set is the open frame's)
         skinCache.current.set(key, c)
+        if (skinCache.current.size > 40) skinCache.current.delete(skinCache.current.keys().next().value!)
       }
-      return c
+      return { canvas: c, alpha }
     })).then((cs) => { if (!gone) setSkins({ skins: cs, opacity: onion.opacity }) }).catch(() => {})
     return () => { gone = true }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1890,9 +1894,6 @@ export default function Editor() {
           selected={sceneStage.live && active && isGroup(active) ? active.id : null}
           onPick={(key) => { const d = docRef.current, l = key ? d?.layers.find((x) => x.id === key) : null; if (d && l && d.activeId !== l.id) { d.activeId = l.id; bump() } else if (d && !key && active && isGroup(active)) { d.activeId = sceneOf(d)?.id ?? d.activeId; bump() } }}
           onPlace={(key, pos, yaw) => { const l = docRef.current?.layers.find((x) => x.id === key); if (!l) return; if (l.smart?.kind === 'set') placeSet(l, pos, yaw); else placeAnchor(l, pos, yaw) }}
-          sceneShown={sceneStage.live ? sceneOf(sceneStage.live.doc)?.visible ?? true : undefined}
-          onSceneShown={() => { const sc = docRef.current && sceneOf(docRef.current); if (sc) toggleVisible(sc) }}
-          pegsShown={pegMode !== 'off'} onPegs={() => { const m = pegMode === 'off' ? 'frame' : 'off'; setPegs(m); setPegMode(m); bump() }}
           onSaveModel={saveModel} onStatus={setStatus} onClose={() => { setStage(null); if (tool === 'camera') setTool('move') }} />
       ) : <>
         <aside className="ed-tools">
@@ -1999,7 +2000,7 @@ export default function Editor() {
           </div>
           <ul className="ed-layer-list">
             {layersTopFirst.map((l) => (
-              <LayerRow key={l.id} layer={l} active={l.id === doc?.activeId} version={version} pegsOff={isAnchor(l) && pegMode === 'off'}
+              <LayerRow key={l.id} layer={l} active={l.id === doc?.activeId} version={version}
                 dropMark={layerDrop?.id === l.id ? (layerDrop.above ? 'above' : 'below') : null}
                 onSelect={() => { setActive(l.id); setPicking(false); if (l.smart) openSmart(l); if (!l.scene) setStage(null) }} onToggle={() => toggleVisible(l)}
                 live={l.scene && sceneStage?.live?.doc === doc}
@@ -2316,9 +2317,8 @@ function Slider({ label, value, min, max, unit, onChange }: { label: string; val
   )
 }
 
-function LayerRow({ layer, active, live, dropMark, pegsOff, onSelect, onToggle, onRename, onDragOverRow, onDrop, onAsset, onDragEnd }: {
+function LayerRow({ layer, active, live, dropMark, onSelect, onToggle, onRename, onDragOverRow, onDrop, onAsset, onDragEnd }: {
   layer: Layer; active: boolean; version: number; dropMark: 'above' | 'below' | null; onSelect: () => void; onToggle: () => void
-  pegsOff?: boolean // a character or prop whose eye is overruled (stand-ins all hidden)
   live?: boolean // the smart scene, open in the scene editor
   onRename: (n: string) => void; onDragOverRow: (above: boolean) => void; onDrop: (dragId: string) => void
   onAsset: (assetId: string, above: boolean) => void; onDragEnd: () => void
@@ -2333,7 +2333,7 @@ function LayerRow({ layer, active, live, dropMark, pegsOff, onSelect, onToggle, 
     x.drawImage(layer.canvas, (c.width - layer.canvas.width * s) / 2, (c.height - layer.canvas.height * s) / 2, layer.canvas.width * s, layer.canvas.height * s)
   })
   return (
-    <li className={`ed-layer ${active ? 'on' : ''} ${layer.visible ? '' : 'hidden'} ${dropMark ? `drop-${dropMark}` : ''} ${layer.scene ? 'scene' : ''} ${live ? 'live' : ''} ${layer.parent ? 'nested' : ''} ${pegsOff ? 'overruled' : ''}`}
+    <li className={`ed-layer ${active ? 'on' : ''} ${layer.visible ? '' : 'hidden'} ${dropMark ? `drop-${dropMark}` : ''} ${layer.scene ? 'scene' : ''} ${live ? 'live' : ''} ${layer.parent ? 'nested' : ''}`}
       onClick={onSelect} draggable={!layer.scene}
       onDragStart={(e) => { e.dataTransfer.setData('text/layer-id', layer.id); e.dataTransfer.effectAllowed = 'move' }}
       onDragOver={(e) => {
@@ -2428,7 +2428,12 @@ function Duration({ seconds, onChange }: { seconds: number; onChange: (s: number
   )
 }
 
-type OnionState = { prev: boolean; next: boolean; opacity: number }
+/** How many onion skins one way (1 to 9). */
+function OnionCount({ value, onChange, label }: { value: number; onChange: (n: number) => void; label: string }) {
+  return <input className="ed-onion-n" type="number" min={1} max={9} step={1} value={value} aria-label={label} title={`${label} (how many frames)`}
+    onChange={(e) => { const n = Math.round(Number(e.target.value)); if (n >= 1 && n <= 9) onChange(n) }} />
+}
+type OnionState = { prev: boolean; next: boolean; opacity: number; before: number; after: number } // (before, after: how many frames each way)
 function Timeline({ project, openId, picked, onPick, onChange, onAddFrame, onArchive, onMenu, onDuration, onExport, onPlay, onAsset, onion, onOnion, onTween,
   onNew, onImport, dupName, onDuplicate, onDelete, onArchived }: {
   onion: OnionState; onOnion: (o: Partial<OnionState>) => void; onTween: (e: React.MouseEvent) => void
@@ -2443,7 +2448,7 @@ function Timeline({ project, openId, picked, onPick, onChange, onAddFrame, onArc
   const frames = new Map(project?.frames.map((f) => [f.id, f]))
   const timeline = project?.timeline ?? []
   const at = openId ? timeline.indexOf(openId) : -1
-  const skinOf = (i: number) => (at < 0 ? null : onion.prev && i === at - 1 ? 'prev' : onion.next && i === at + 1 ? 'next' : null)
+  const skinOf = (i: number) => (at < 0 ? null : onion.prev && i < at && i >= at - onion.before ? 'prev' : onion.next && i > at && i <= at + onion.after ? 'next' : null)
 
   const indexAt = (clientX: number) => {
     const items = Array.from(strip.current?.querySelectorAll<HTMLElement>('.ed-clip') ?? [])
@@ -2487,11 +2492,13 @@ function Timeline({ project, openId, picked, onPick, onChange, onAddFrame, onArc
             <Archive size={14} /> Archived{archived > 0 ? <em>{archived}</em> : null}</button>
         </span>
         <span className="ed-hint">Click to open · ← → scrub · drag to reorder · Delete archives · click a length to change it</span>
-        <span className="ed-onion" title="Onion skins: the frames either side of the open one on the timeline, shown see-through over it">
+        <span className="ed-onion" title="Onion skins: the frames either side of the open one on the timeline, shown see-through over it (the further, the fainter)">
+          <OnionCount value={onion.before} onChange={(n) => onOnion({ before: n, prev: true })} label="Onion skins before" />
           <button className={`ed-btn ed-onion-prev ${onion.prev ? 'on' : ''}`} aria-pressed={onion.prev} onClick={() => onOnion({ prev: !onion.prev })}
-            title="Onion skin of the frame before (red)">◀ Onion</button>
+            title={`Onion skins of the ${onion.before === 1 ? 'frame' : `${onion.before} frames`} before (red)`}>◀ Onion</button>
           <button className={`ed-btn ed-onion-next ${onion.next ? 'on' : ''}`} aria-pressed={onion.next} onClick={() => onOnion({ next: !onion.next })}
-            title="Onion skin of the frame after (green)">Onion ▶</button>
+            title={`Onion skins of the ${onion.after === 1 ? 'frame' : `${onion.after} frames`} after (green)`}>Onion ▶</button>
+          <OnionCount value={onion.after} onChange={(n) => onOnion({ after: n, next: true })} label="Onion skins after" />
           <input type="range" min={0.1} max={0.8} step={0.05} value={onion.opacity} disabled={!onion.prev && !onion.next}
             onChange={(e) => onOnion({ opacity: Number(e.target.value) })} title={`Onion skin strength: ${Math.round(onion.opacity * 100)}%`} aria-label="Onion skin strength" />
         </span>

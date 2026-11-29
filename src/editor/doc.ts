@@ -38,20 +38,13 @@ export type Box = { x: number; y: number; w: number; h: number }
 
 export const IDENTITY: Mat = [1, 0, 0, 1, 0, 0]
 
-/** Character stand-ins (pegs) everywhere: each frame's own choice (a layer's eye), or all shown, or all hidden. */
-export type PegMode = 'frame' | 'on' | 'off'
-const PEGS = 'storyboard.pegs'
-let pegMode: PegMode = (() => { try { const v = localStorage.getItem(PEGS); return v === 'on' || v === 'off' ? v : 'frame' } catch { return 'frame' } })()
-export const pegs = () => pegMode
-export function setPegs(m: PegMode) { pegMode = m; try { localStorage.setItem(PEGS, m) } catch { /* (kept for this session) */ } }
 export const isChar = (l: Layer) => l.smart?.kind === 'char'
 /** A layer that stands somewhere in the scene (a character or a prop): layers drawn inside it go where it goes. */
 export const isAnchor = (l: Layer) => l.smart?.kind === 'char' || l.smart?.kind === 'prop'
 /** A smart layer that groups the layers drawn inside it: a character, a prop or a set piece. */
 export const isGroup = (l: Layer) => isAnchor(l) || l.smart?.kind === 'set'
-/** Whether a layer shows: its eye, except a stand-in (character or prop) when they are all on or all off. */
-/** (Stand-ins: each its own eye, unless they are all hidden; the old "all on" is each its own eye now.) */
-export const shown = (l: Layer) => (isAnchor(l) ? pegMode !== 'off' && l.visible : l.visible)
+/** Whether a layer shows: its eye (a stand-in too). */
+export const shown = (l: Layer) => l.visible
 export const dom = (m: Mat) => new DOMMatrix(m)
 export const toMat = (d: DOMMatrix): Mat => [d.a, d.b, d.c, d.d, d.e, d.f]
 export const apply = (m: Mat, p: Pt): Pt => ({ x: m[0] * p.x + m[2] * p.y + m[4], y: m[1] * p.x + m[3] * p.y + m[5] })

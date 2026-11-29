@@ -402,6 +402,7 @@ body { background: var(--ed-bg); color: var(--ed-text); font: 13px/1.35 system-u
 .ed-clip.onion-next .ed-clip-img { border-color: #2fb36d; }
 .ed-onion { display: inline-flex; align-items: center; gap: 4px; }
 .ed-onion input[type=range] { width: 70px; }
+.ed-onion .ed-onion-n { width: 38px; padding: 2px 4px; text-align: center; }
 .ed-btn.ed-onion-prev.on { border-color: #e5484d; color: #ff8a8d; }
 .ed-btn.ed-onion-next.on { border-color: #2fb36d; color: #6fdc9d; }
 .ed-clip figcaption b { color: var(--ed-text); }
@@ -988,3 +989,9 @@ body.ed-resizing-y, body.ed-resizing-y * { cursor: row-resize !important; user-s
 .sc-help dt { color: var(--ed-dim); }
 .sc-help dd { margin: 0; }
 .sc-help .ed-hint { margin: 8px 0 0; }
+
+/* the camera tool's lens, typed */
+.m3-lens input[type=number], .ed-onion .ed-onion-n { background: var(--ed-panel-2); border: 1px solid var(--ed-line); color: inherit; border-radius: 4px; padding: 3px 6px; font: inherit; min-width: 0; accent-color: auto; }
+.m3-lens input[type=number] { width: 64px; margin: 0 2px 0 8px; }
+.m3-lens:has(em) { flex-wrap: wrap; }
+.m3-lens em { flex-basis: 100%; font-style: normal; opacity: .7; font-size: 12px; margin-top: 2px; }

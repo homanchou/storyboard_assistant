@@ -44,7 +44,7 @@ type Props = {
   /** picking a depth from the scene: the next click gives its frame point instead of using the tool */
   onPickPoint?: ((at: Pt) => void) | null
   /** onion skins: timeline neighbours' drawings (frame size, already tinted), shown over the frame at `opacity` */
-  onion?: { skins: HTMLCanvasElement[]; opacity: number } | null
+  onion?: { skins: { canvas: HTMLCanvasElement; alpha: number }[]; opacity: number } | null // (alpha: each one's share, the further the less)
   /** painting on a character layer: the layer inside it to draw on (made if need be), or null */
   onDrawOn?: (character: Layer) => Layer | null
 }
@@ -399,8 +399,7 @@ export default function Workspace(props: Props) {
       }
       const onion = p.current.onion
       if (onion?.skins.length) { // (over everything, see-through: the neighbours' poses to draw between)
-        x.globalAlpha = onion.opacity
-        for (const s of onion.skins) x.drawImage(s, 0, 0, doc.width, doc.height)
+        for (const s of onion.skins) { x.globalAlpha = onion.opacity * s.alpha; x.drawImage(s.canvas, 0, 0, doc.width, doc.height) }
         x.globalAlpha = 1
       }
       x.restore()

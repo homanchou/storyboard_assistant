@@ -286,6 +286,7 @@ export class View3D {
   private fillRt: THREE.WebGLRenderTarget
   private box = new THREE.Box3Helper(new THREE.Box3(), 0x3da5ff)
   private gizmo: TransformControls
+  private turner: TransformControls // (a set piece or stand-in: its turning ring, round the move arrows, both at once)
   private rt: THREE.WebGLRenderTarget
   private quad: THREE.Mesh<THREE.PlaneGeometry, THREE.ShaderMaterial>
   private quadScene = new THREE.Scene()
@@ -333,20 +334,27 @@ export class View3D {
     ;(this.box.material as THREE.Material).depthTest = false // (over the sets: the scene's depth is there for the stand-ins)
     this.gizmo = new TransformControls(this.camera, canvas)
     this.gizmo.setSpace('local')
-    this.gizmo.addEventListener('change', () => this.draw())
-    this.gizmo.addEventListener('dragging-changed', (e) => {
-      this.dragging = !!(e as unknown as { value: boolean }).value
-      if (!this.dragging) {
-        this.updateBox()
-        const o = this.selected, key = o ? keyOf(o) : null
-        if (o && key !== null) {
-          const f = new THREE.Vector3(0, 0, 1).applyQuaternion(o.quaternion)
-          this.onPlaced(key, o.position.toArray() as V3, Math.atan2(f.x, f.z))
+    this.turner = new TransformControls(this.camera, canvas)
+    this.turner.setMode('rotate')
+    this.turner.setSpace('local')
+    this.turner.size = 2.1 // (the ring outside the arrows' tips, so the two never overlap)
+    this.turner.showX = false; this.turner.showZ = false; this.turner.showE = false; this.turner.showXYZE = false
+    for (const g of [this.gizmo, this.turner]) {
+      g.addEventListener('change', () => this.draw())
+      g.addEventListener('dragging-changed', (e) => {
+        this.dragging = !!(e as unknown as { value: boolean }).value
+        if (!this.dragging) {
+          this.updateBox()
+          const o = this.selected, key = o ? keyOf(o) : null
+          if (o && key !== null) {
+            const f = new THREE.Vector3(0, 0, 1).applyQuaternion(o.quaternion)
+            this.onPlaced(key, o.position.toArray() as V3, Math.atan2(f.x, f.z))
+          }
+          this.onChange()
         }
-        this.onChange()
-      }
-    })
-    this.overlay.add(this.gizmo.getHelper())
+      })
+    }
+    this.overlay.add(this.gizmo.getHelper(), this.turner.getHelper())
     this.overlay.add(this.actors, new THREE.HemisphereLight(0xffffff, 0x8a8478, 2.2)) // (the stand-ins lit; the gizmo is unlit)
     this.rt = makeTarget(2, 2)
     this.fillRt = new THREE.WebGLRenderTarget(2, 2)
@@ -367,6 +375,8 @@ export class View3D {
     this.queued = -1 // (never draws again)
     this.gizmo.detach()
     this.gizmo.dispose()
+    this.turner.detach()
+    this.turner.dispose()
     if (this.root) disposeTree(this.root)
     this.rt.dispose()
     this.fillRt.dispose()
@@ -490,6 +500,7 @@ export class View3D {
     this.segments = []
     this.selected = null
     this.gizmo.detach()
+    this.turner.detach()
   }
   /** After pieces were added, moved or hidden: the bounds, the floor and the objects for fills. */
   refresh() {
@@ -1058,8 +1069,10 @@ export class View3D {
   overGizmo(x?: number, y?: number) {
     if (!this.selected) return false
     // (its hover is brought up to date at the point first: a click with no move over the view keeps an old one)
-    if (x !== undefined && y !== undefined) this.gizmo.pointerHover({ x: (x / this.size.w) * 2 - 1, y: -(y / this.size.h) * 2 + 1, button: 0 } as unknown as PointerEvent) // (the types say an event; it takes a point)
-    return this.gizmo.axis !== null
+    const at = x !== undefined && y !== undefined ? { x: (x / this.size.w) * 2 - 1, y: -(y / this.size.h) * 2 + 1, button: 0 } as unknown as PointerEvent : null // (the types say an event; it takes a point)
+    if (at) this.gizmo.pointerHover(at)
+    if (at && this.turner.object) this.turner.pointerHover(at)
+    return this.gizmo.axis !== null || (!!this.turner.object && this.turner.axis !== null)
   }
 
   drag(mode: 'tumble' | 'pan' | 'dolly', dx: number, dy: number) {
@@ -1117,17 +1130,25 @@ export class View3D {
     this.selected = o
     if (o) this.gizmo.attach(o)
     else this.gizmo.detach()
+    this.turner.detach()
     this.constrain()
     this.updateBox()
     this.draw()
     this.onChange()
   }
   setGizmo(mode: GizmoMode) { this.gizmo.setMode(mode); this.constrain(); this.draw() }
-  /** A set piece moves anywhere and turns about the upright; a stand-in slides on the floor and turns. Neither scales
-   *  (a set's size is its asset's, a prop's is typed). */
+  /** A set piece moves anywhere and turns about the upright; a stand-in slides on the floor and turns: one gizmo, the
+   *  arrows to move and a ring round them to turn. Neither scales (a set's size is its asset's, a prop's is typed). */
   private constrain() {
     const o = this.selected, whole = !!o && keyOf(o) !== null, flat = !!o?.userData.actor
-    if (whole && this.gizmo.mode === 'scale') this.gizmo.setMode('translate')
+    if (whole) {
+      this.gizmo.setMode('translate')
+      this.gizmo.showX = true; this.gizmo.showZ = true; this.gizmo.showY = !flat
+      this.gizmo.setSpace('world')
+      if (this.turner.object !== o) this.turner.attach(o!)
+      return
+    }
+    this.turner.detach()
     const turn = this.gizmo.mode === 'rotate'
     this.gizmo.showX = !(whole && turn)
     this.gizmo.showZ = !(whole && turn)

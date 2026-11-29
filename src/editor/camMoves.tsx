@@ -6,7 +6,6 @@
 import { useRef, useState, type ReactNode } from 'react'
 import { fmtDist, unitLabel } from './units'
 import * as THREE from 'three'
-import { RotateCcw } from 'lucide-react'
 
 export type CamMoves = {
   pan: number; tilt: number; roll: number // degrees
@@ -150,7 +149,6 @@ export function CameraControls({ moves, scene, onMoves }: {
           <Scrub key={d.key} def={d} value={moves[d.key]} scene={scene} onChange={(v) => onMoves({ ...moves, [d.key]: v })} />
         ))}
       </div>
-      <button className="ed-btn" onClick={() => onMoves({ ...NO_MOVE })} disabled={!isMoved(moves)}><RotateCcw size={14} /> Reset camera</button>
       <p className="ed-hint">Drag a move to change it; the cursor never hits the screen edge. Shift: fine. Double-click: reset. They go on top of where the mouse put the camera.</p>
     </>
   )
