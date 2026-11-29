@@ -937,7 +937,8 @@ input.ed-dur { width: 52px; background: var(--ed-panel-2); border-color: var(--e
 /* props and the Inside choice */
 .ch-size { display: flex; gap: 6px; }
 .ch-dist { display: flex; flex-direction: column; gap: 2px; flex: 1; min-width: 0; font-size: 11px; color: var(--ed-dim, #8a8f98); }
-.ch-dist input { width: 100%; box-sizing: border-box; }
+.ch-dist input { width: 100%; box-sizing: border-box; background: var(--ed-panel-2); border: 1px solid var(--ed-line); color: var(--ed-text); border-radius: 4px; padding: 3px 6px; font: inherit; font-size: 13px; }
+.ch-dist input:focus { outline: 0; border-color: var(--ed-accent); }
 .ch-inside { display: flex; align-items: center; gap: 8px; margin-top: 6px; font-size: 12px; }
 .ch-inside select { flex: 1; min-width: 0; }
 .ed-layer-smart.kprop { background: #6b7280; color: #fff; }
@@ -1028,8 +1029,6 @@ body.ed-resizing-y, body.ed-resizing-y * { cursor: row-resize !important; user-s
 @media (max-width: 900px) { .sl-row { grid-template-columns: 1fr; } }
 
 /* 3D Scout: the project's objects this frame does not have */
-.ed-others { border-top: 1px solid var(--ed-line); padding-top: 4px; }
-.ed-others h5 { margin: 4px 10px; font-size: 11px; font-weight: 600; color: var(--ed-dim); text-transform: uppercase; letter-spacing: .04em; }
 .ed-layer.other { opacity: .55; }
 .ed-layer.other:hover { opacity: .85; }
 .ed-layer.other .ed-layer-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -1073,8 +1072,6 @@ input.inline-name { font: inherit; min-width: 0; width: 100%; padding: 1px 4px; 
   background: var(--ed-panel, #fff); color: inherit; outline: none; }
 
 /* a stand-in's height above the floor */
-.ch-lift { display: flex; gap: 6px; align-items: flex-end; margin-top: 6px; }
-.ch-lift .ch-dist { flex: 1; }
 
 /* a smart folder's stand-in shown or not: a checkbox on its row */
 .ed-standin-check { display: inline-flex; align-items: center; gap: 3px; margin-left: 4px; color: var(--ed-dim, #8a8f98); cursor: pointer; flex: none; }
@@ -1098,3 +1095,7 @@ input.inline-name { font: inherit; min-width: 0; width: 100%; padding: 1px 4px; 
 .m3-focal-list li span { opacity: .65; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .m3-focal-list li:hover { background: var(--ed-line); }
 .m3-focal-list li.on b { color: var(--ed-accent); }
+
+/* a layer's opacity: right under the Layers header */
+.ed-opacity.ed-opacity-top { border-top: 0; border-bottom: 1px solid var(--ed-line); }
+.ed-opacity:empty { display: none; }

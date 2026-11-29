@@ -263,6 +263,9 @@ function makeTarget(w: number, h: number) {
 }
 
 // --- the view ------------------------------------------------------------------------------------------------------------
+/** A stand-in dragged this near the floor (m) lands on it (as the Editor does when it is let go). */
+const FLOOR_SNAP = 0.15
+
 export class View3D {
   readonly renderer: THREE.WebGLRenderer
   readonly scene = new THREE.Scene()
@@ -340,6 +343,12 @@ export class View3D {
     this.turner.setSpace('local')
     this.turner.size = 2.1 // (the ring outside the arrows' tips, so the two never overlap)
     this.turner.showE = false; this.turner.showXYZE = false // (its three rings: turned upright, or tipped over)
+    // a stand-in moved near the floor sticks to it as it is dragged (a magnet; pulled further, it lifts off)
+    this.gizmo.addEventListener('objectChange', () => {
+      const o = this.selected
+      if (!o || this.gizmo.mode !== 'translate' || !this.actors.children.includes(o)) return
+      if (Math.abs(o.position.y - this.groundY) < FLOOR_SNAP) o.position.y = this.groundY
+    })
     for (const g of [this.gizmo, this.turner]) {
       g.addEventListener('change', () => this.draw())
       g.addEventListener('dragging-changed', (e) => {

@@ -1632,14 +1632,6 @@ export default function Editor() {
     changed(l)
     setStatus(`${l.name} is now ${fmtDist(l.depth ?? 0)} from the camera, ${heightNote(l.smart.pos[1] - ground)}`)
   }
-  /** A character (a prop) set to `h` m above the floor (0: on it), from its panel. */
-  const setLift = (l: Layer, h: number) => {
-    const d = docRef.current
-    const sm = d && sceneOf(d)?.smart
-    if (!d || (l.smart?.kind !== 'char' && l.smart?.kind !== 'prop') || sm?.kind !== '3d') return
-    const ground = sm.ground ?? 0
-    placeAnchor(l, [l.smart.pos[0], snapFloor(ground + h, ground), l.smart.pos[2]], l.smart.yaw ?? yawOf(l.smart, poseOf(sm)), l.smart.tilt, `${l.name}'s height`)
-  }
   /** A character (a prop) moved or turned in 3D (the camera tool's gizmo): its layers go along, as when dragged. */
   const placeAnchor = (l: Layer, pos: V3, yaw: number, tilt?: [number, number], undo = `Move ${l.name}`) => {
     const d = docRef.current
@@ -1766,43 +1758,7 @@ export default function Editor() {
     } catch (e) { setStatus(`Could not redraw the sets: ${(e as Error).message}`) }
     changed(l)
   }
-  /** An object of the project that the open frame does not have, brought in: where it stands in the nearest frame
-   *  before this one on the timeline that has it (else after, else any). Its drawings stay in their frames. */
-  const bringIn = async (o: SceneObject) => {
-    const d = docRef.current, p = projectRef.current
-    if (!d || !p || d.kind !== 'frames') return
-    const tl = p.timeline, here = tl.indexOf(d.id), at = (f: { frame: string }) => tl.indexOf(f.frame)
-    const on = o.frames.filter((f) => at(f) >= 0)
-    const src = (here >= 0 ? on.filter((f) => at(f) < here).sort((a, b) => at(b) - at(a))[0] ?? on.filter((f) => at(f) > here).sort((a, b) => at(a) - at(b))[0] : undefined)
-      ?? on[0] ?? o.frames[0]
-    if (!src) return
-    const freeId = (id: string) => (d.layers.some((l) => l.id === id) ? uid() : id)
-    try {
-      if (!(await ensureStage(d))) return
-      const smart = { ...src.smart, object: o.id } as SmartChar | SmartProp | SmartSet
-      if (smart.kind === 'set') {
-        pushUndo(`Show ${o.name}`)
-        const l: Layer = { id: freeId(src.layer), name: o.name, visible: true, opacity: 1, matrix: [...IDENTITY], canvas: newCanvas(d.width, d.height), dirty: true, note: 'set', smart }
-        const last = d.layers.reduce((n, x, i) => (x.scene || x.smart?.kind === 'set' || (x.parent && d.layers.find((y) => y.id === x.parent)?.smart?.kind === 'set') ? i : n), 0)
-        d.layers.splice(last + 1, 0, l)
-        groupKids(d)
-        d.activeId = l.id
-        await restage(d)
-        if (docRef.current === d) changed(l)
-      } else {
-        const c = await sceneCam(d)
-        if (!c || docRef.current !== d) return
-        const r = renderAnchor(smart, c.pose, d)
-        pushUndo(`Show ${o.name}`)
-        const l: Layer = { id: freeId(src.layer), name: o.name, visible: true, opacity: 1, matrix: [...IDENTITY], canvas: r.canvas, dirty: true,
-          note: smart.kind === 'char' ? 'character' : 'prop', smart, depth: r.depth }
-        d.layers.push(l)
-        d.activeId = l.id
-        changed(l)
-      }
-      setStatus(`${o.name} is in this frame now, where it stands in "${short(p.frames.find((f) => f.id === src.frame)?.name ?? 'another frame', 24)}": move it here as you like`)
-    } catch (e) { setStatus(`Could not bring in ${o.name}: ${(e as Error).message}`) }
-  }
+
   /** A set piece, character or prop out of every frame that has it (with the drawings inside it there). Asked first
    *  (deleteLayer). */
   const removeEverywhere = async (c: Layer) => {
@@ -2321,7 +2277,6 @@ export default function Editor() {
   }, [tab, project?.slug, framesKey])
   const projectSets = useMemo(() => [...new Set(objects.flatMap((o) => o.frames.map((f) => (f.smart.kind === 'set' ? f.smart.asset : ''))))]
     .flatMap((id) => assets.filter((a) => a.id === id)), [objects, assets])
-  const others = doc?.kind === 'frames' ? objects.filter((o) => !doc.layers.some((l) => isObject(l) && objectOf(l) === o.id)) : []
   // the panels' sizes (each edge between them can be dragged)
   const [toolsW, setToolsW] = usePanelSize('storyboard.size.tools', 176, 150, 360)
   const [camW, setCamW] = usePanelSize('storyboard.size.camera', 272, 230, 520)
@@ -2513,6 +2468,12 @@ export default function Editor() {
             <button className="ed-icon" onClick={() => moveLayer(-1)} disabled={!active} title="Move down"><ChevronDown size={15} /></button>
             <button className="ed-icon" onClick={deleteLayer} disabled={!doc || doc.layers.length < 2 || !!active?.scene} title="Delete layer"><Trash2 size={14} /></button>
           </div>
+          {active && !active.scene && (
+            <div className="ed-opacity ed-opacity-top">
+              <Slider label="Opacity" value={Math.round(active.opacity * 100)} min={0} max={100} unit="%"
+                onChange={(v) => { active.opacity = v / 100; changed(active, false) }} />
+            </div>
+          )}
           <ul className="ed-layer-list">
             {layersTopFirst.map((l, i) => (
               <Fragment key={l.id}>
@@ -2539,20 +2500,6 @@ export default function Editor() {
               </li>
             )}
           </ul>
-          {tab === 'scout' && others.length > 0 && (
-            <div className="ed-others">
-              <h5 title="The project's set pieces, characters and props that this frame does not have">In other frames</h5>
-              <ul className="ed-layer-list">
-                {others.map((o) => (
-                  <li key={o.id} className="ed-layer other" title={`${o.name}: in ${o.frames.length} other frame${o.frames.length === 1 ? '' : 's'}. Its eye brings it into this frame`}>
-                    <button className="ed-eye" onClick={() => bringIn(o)} title="Show it in this frame (where it stands in the nearest frame)"><EyeOff size={14} /></button>
-                    <span className="ed-layer-name">{o.name}</span>
-                    <span className="ed-layer-kind">{o.kind === 'set' ? 'Set' : o.kind === 'char' ? 'Char' : 'Prop'}</span>
-                  </li>
-                ))}
-              </ul>
-            </div>
-          )}
           {active && !active.scene && (() => {
             const ch = doc ? anchorOf(doc, active) : null
             const sm = ch?.smart?.kind === 'char' ? ch.smart : null
@@ -2560,35 +2507,22 @@ export default function Editor() {
             const st = ch?.smart?.kind === 'set' ? ch.smart : null
             return (
               <div className="ed-opacity">
-                <Slider label="Opacity" value={Math.round(active.opacity * 100)} min={0} max={100} unit="%"
-                  onChange={(v) => { active.opacity = v / 100; changed(active, false) }} />
-                {ch && sm ? (
+                {ch && sm ? (active === ch && ( // (a character's folder: its pose)
                   <div className="ch-panel">
-                    <p className="ed-hint">{active === ch
-                      ? <>{ch.name}: {fmtDist(sm.spec.height)} tall, standing {fmtDist(ch.depth ?? 0)} from the camera. Move or turn them with the gizmo in the view (its up arrow lifts them off the floor; near it, they land on it). Draw on them to sketch them.</>
-                      : <>Inside {ch.name}, {fmtDist(ch.depth ?? 0)} from the camera: it goes where {ch.name} goes.</>}</p>
-                    {active === ch && <LiftBox key={ch.id} l={ch} pos={sm.pos} ground={sceneOf(doc!)?.smart?.kind === '3d' ? (sceneOf(doc!)!.smart as { ground?: number }).ground ?? 0 : 0} onSet={setLift} />}
                     <div className="ed-seg ch-stances" role="group" aria-label="Stance">
                       {STANCES.map((s) => <button key={s.id} className={stanceOf(sm.stance) === s.id ? 'on' : ''} title={s.hint} onClick={() => setStance(ch, s.id)}>{s.label}</button>)}
                     </div>
                   </div>
-                ) : ch && pr ? (
+                )) : ch && pr ? (active === ch && ( // (a prop's folder: its size)
                   <div className="ch-panel">
-                    <p className="ed-hint">{active === ch
-                      ? <>{ch.name}, {fmtDist(ch.depth ?? 0)} from the camera. Move or turn it with the gizmo in the view (its up arrow lifts it off the floor; near it, it lands on it). Draw on it.</>
-                      : <>Inside {ch.name}, {fmtDist(ch.depth ?? 0)} from the camera: it goes where {ch.name} goes.</>}</p>
-                    {active === ch && <LiftBox key={ch.id} l={ch} pos={pr.pos} ground={sceneOf(doc!)?.smart?.kind === '3d' ? (sceneOf(doc!)!.smart as { ground?: number }).ground ?? 0 : 0} onSet={setLift} />}
                     <div className="ch-size">
                       {(['Width', 'Depth', 'Height'] as const).map((label, i) => (
                         <DistInput key={`${ch.id}${i}`} label={label} value={pr.size[i]} onChange={(m) => setPropSize(ch, i, m)} />
                       ))}
                     </div>
                   </div>
-                ) : ch && st ? (
+                )) : ch && st ? (
                   <div className="ch-panel">
-                    <p className="ed-hint">{active === ch
-                      ? <>{ch.name}, a set piece. Move or turn it with the gizmo in the view. Its layers start at {fmtDist(ch.depth ?? DEFAULT_DEPTH)} from the camera (the middle of the set); each can have its own depth.</>
-                      : <>Inside {ch.name}: it goes where {ch.name} goes.</>}</p>
                     {active !== ch && hasScene && <DepthBox key={active.id} value={active.depth} picking={picking === 'depth'} onPick={() => setPicking((x) => (x === 'depth' ? false : 'depth'))}
                       onStart={() => pushUndo('Layer depth')} onChange={(m) => setDepth(active, m)} />}
                   </div>
@@ -3224,17 +3158,6 @@ const tidyTilt = (t?: [number, number]): [number, number] | undefined =>
 const SNAP_FLOOR = 0.15
 const snapFloor = (y: number, ground: number) => (Math.abs(y - ground) < SNAP_FLOOR ? ground : y)
 const heightNote = (h: number) => (Math.abs(h) < 1e-4 ? 'on the floor' : h > 0 ? `${fmtDist(h)} above the floor` : `${fmtDist(-h)} below the floor`)
-
-/** A stand-in's height above the floor (0: standing on it), and a button that puts it back down. */
-function LiftBox({ l, pos, ground, onSet }: { l: Layer; pos: V3; ground: number; onSet: (l: Layer, h: number) => void }) {
-  const h = Math.round((pos[1] - ground) * 1000) / 1000
-  return (
-    <div className="ch-lift">
-      <DistInput label="Above the floor" value={h} signed onChange={(m) => onSet(l, m)} />
-      <button className="ed-btn" disabled={h === 0} title="Back down, standing on the floor" onClick={() => onSet(l, 0)}>Drop to floor</button>
-    </div>
-  )
-}
 
 function DistInput({ label, value, onChange, signed }: { label: string; value: number; onChange: (m: number) => void; signed?: boolean }) {
   const [text, setText] = useState<string | null>(null)
