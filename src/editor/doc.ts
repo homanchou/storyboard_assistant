@@ -22,6 +22,7 @@ export type Layer = {
   zbuf?: Float32Array // the scene's distance at each frame pixel (m along the view; Infinity: the floor, the sky)
   bounds?: Box | null // cached content bounds, in layer px
   parent?: string // drawn inside this character layer: it keeps the character's depth (character.ts)
+  of?: string // made from this (drawn) layer: its tone fill, kept right under it and shown inside it in Layers
 }
 
 export type FrameDoc = {

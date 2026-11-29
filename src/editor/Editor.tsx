@@ -8,7 +8,7 @@
  * Frames are saved to the project folder as they change (server/editor-store.mjs).
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Box, Brush as BrushIcon, ChevronDown as Caret, Copy, Eraser, Eye, EyeOff, FilePlus2, Film, FolderOpen, ImagePlus, Lasso, LogOut, MousePointer2,
+import { Layers3, Box, Brush as BrushIcon, ChevronDown as Caret, Copy, Eraser, Eye, EyeOff, FilePlus2, Film, FolderOpen, ImagePlus, Lasso, LogOut, MousePointer2,
   Info, Plus, RectangleHorizontal, Settings, Ruler, Redo2, RotateCcw, SunMedium, Trash2, Undo2, Wand2, Sparkles, X, ArrowLeftRight, ChevronUp, ChevronDown, Loader2,
   Image as ImageIcon, Crosshair, Play, UserPlus, PaintBucket, Video, Archive } from 'lucide-react'
 import AdjustPanel, { ADJUSTMENTS, type AdjKind, type Preview, type Target } from './Adjust'
@@ -175,7 +175,7 @@ export default function Editor() {
             if (z && z.w === canvas.width && z.h === canvas.height) zbuf = z.zbuf
           }
           return { id: l.id, name: l.name, visible: l.scene === true || l.visible, opacity: l.opacity, matrix: l.matrix ?? [...IDENTITY], canvas, dirty: false, // (the 3D view always shows: hide its sets instead)
-            note: l.note, smart: l.smart, depth: l.depth, parent: l.parent, ...(l.scene === true ? { scene: true, zbuf } : {}) } as Layer
+            note: l.note, smart: l.smart, depth: l.depth, parent: l.parent, of: l.of, ...(l.scene === true ? { scene: true, zbuf } : {}) } as Layer
         }))
         if (kind === 'frames') toScene(layers)
         if (!layers.length) layers.push({ ...newLayer('Background', f.width, f.height, '#ffffff'), id: 'bg' })
@@ -497,6 +497,7 @@ export default function Editor() {
     pushUndo(active.scene ? 'Remove smart scene' : 'Delete layer')
     const i = d.layers.indexOf(active)
     d.layers.splice(i, 1)
+    d.layers = d.layers.filter((x) => x.of !== active.id) // (its tone fill goes with it)
     if (active.scene) {
       d.layers.unshift({ ...newLayer('Background', d.width, d.height, '#ffffff'), id: uid() })
       setStage(null)
@@ -509,6 +510,13 @@ export default function Editor() {
   const moveLayer = (dir: 1 | -1) => {
     const d = docRef.current
     if (!d || !active) return
+    if (active.of) return setStatus(`"${active.name}" stays right under the layer it was filled from: move that one`)
+    const tones = d.layers.filter((x) => x.of === active.id)
+    if (tones.length) d.layers = d.layers.filter((x) => !tones.includes(x)) // (back under it after the move)
+    moveLayerBy(d, active, dir)
+    if (tones.length) { d.layers.push(...tones); keepTones(d) }
+  }
+  const moveLayerBy = (d: FrameDoc, active: Layer, dir: 1 | -1) => {
     if (active.parent) { // inside a character or prop: among its other layers, and out past the group's edge
       const i = d.layers.indexOf(active), j = i + dir
       if (d.layers[j]?.parent !== active.parent) {
@@ -545,7 +553,8 @@ export default function Editor() {
     const l = d.layers.find((x) => x.id === dragId), target = d.layers.find((x) => x.id === targetId)
     if (!l || !target) return
     if (l.scene || target.scene) return setStatus(SCENE_FIXED)
-    const moving = isGroup(l) ? d.layers.filter((x) => x === l || x.parent === l.id) : [l]
+    if (l.of) return setStatus(`"${l.name}" stays right under the layer it was filled from: move that one`)
+    const moving = isGroup(l) ? d.layers.filter((x) => x === l || x.parent === l.id) : d.layers.filter((x) => x === l || x.of === l.id)
     if (moving.includes(target)) return
     const rest = d.layers.filter((x) => !moving.includes(x))
     const unit = (g: Layer) => rest.filter((x) => x === g || x.parent === g.id) // (bottom first: the smart layer, then its layers)
@@ -567,6 +576,7 @@ export default function Editor() {
     d.layers = rest
     if (!isGroup(l)) {
       if (into) { l.parent = into.id; l.depth = into.depth } else delete l.parent
+      for (const t of moving) if (t !== l) { if (l.parent) t.parent = l.parent; else delete t.parent; if (l.depth !== undefined) t.depth = l.depth }
       if (l.parent !== was) setStatus(into ? `"${l.name}" is inside ${into.name} now: it goes where ${into.name} goes` : `"${l.name}" is a free layer now, at its own depth`)
     }
     groupKids(d)
@@ -782,6 +792,29 @@ export default function Editor() {
     const slug = projectRef.current?.slug
     if (slug) store.set(`${STANDINS_KEY}.${slug}`, on ? '1' : '0')
   }
+  // Bulk with the stand-ins off: each shot's picture drawn without them (the saved thumbnails have them)
+  const [bare, setBare] = useState<Record<string, string>>({})
+  const bareKey = project ? project.timeline.map((id) => `${id}:${project.frames.find((f) => f.id === id)?.updated ?? ''}`).join() : ''
+  useEffect(() => {
+    if (tab !== 'preview' || standIns || !projectRef.current) return
+    let stop = false
+    ;(async () => {
+      const p = projectRef.current!
+      for (const id of p.timeline) {
+        if (stop) return
+        const f = p.frames.find((x) => x.id === id)
+        const k = `${id}:${f?.updated ?? ''}`
+        if (bareCache.current.has(k)) continue
+        try {
+          const d = await playDoc(id)
+          bareCache.current.set(k, composite(d, { background: '#ffffff', scale: Math.min(1, 320 / d.width) }).toDataURL('image/jpeg', 0.85))
+        } catch { continue }
+        if (!stop) setBare(Object.fromEntries(p.timeline.flatMap((t) => { const u = p.frames.find((x) => x.id === t)?.updated ?? ''; const v = bareCache.current.get(`${t}:${u}`); return v ? [[t, v]] : [] })))
+      }
+    })()
+    return () => { stop = true }
+  }, [tab, standIns, bareKey]) // eslint-disable-line react-hooks/exhaustive-deps
+  const bareCache = useRef(new Map<string, string>())
   /** Play the timeline from the open shot (over the editor). */
   const playTimeline = () => { const t = projectRef.current?.timeline ?? []; if (t.length) setPlayer(Math.max(0, t.indexOf(docRef.current?.id ?? ''))) }
   /** A frame as played and exported: without the stand-ins when they are switched off in Preview. */
@@ -795,10 +828,40 @@ export default function Editor() {
     const r = (e.currentTarget as HTMLElement).getBoundingClientRect()
     const d = docRef.current
     const layer = d?.layers.find((l) => l.id === d.activeId)
-    const on = !d || !layer ? 'nothing (pick a layer)' : d.kind === 'assets' ? `asset “${short(d.name, 22)}”` : `layer “${short(layer.name, 22)}”`
+    if (!d || !layer || !isDrawn(layer)) return
+    const on = d.kind === 'assets' ? `asset “${short(d.name, 22)}”` : `layer “${short(layer.name, 22)}”`
+    const ch = anchorOf(d, layer)
     setMenu({ x: r.left, y: r.bottom + 4, title: adjust ? 'Apply or cancel the open adjustment first' : `Adjust ${on}`, items: [...ADJUSTMENTS.map((a) => ({
-      label: a.label, icon: <SunMedium size={14} />, disabled: !layer || !!adjust, run: () => startAdjust(a.kind),
-    })), { label: 'Filters… (blur, sharpen, hue, find edges…)', icon: <Wand2 size={14} />, disabled: !layer || !!adjust, run: () => setFiltering(true) }] })
+      label: a.label, icon: <SunMedium size={14} />, disabled: !!adjust, run: () => startAdjust(a.kind),
+    })), { label: 'Filters… (blur, sharpen, hue, find edges…)', icon: <Wand2 size={14} />, disabled: !!adjust, run: () => setFiltering(true) },
+    { label: ch?.smart?.kind === 'char' ? `Auto-fill character tone (${short(ch.name, 18)}'s colour)` : 'Auto-fill character tone (draw inside a character)',
+      icon: <PaintBucket size={14} />, disabled: !!adjust || ch?.smart?.kind !== 'char' || !!layer.of, run: () => autoTone(layer) }] })
+  }
+  /** A layer drawn by hand (or a placed picture): what the Image menu works on. Not a smart layer, the 3D view or a
+   *  tone fill. */
+  const isDrawn = (l: Layer) => !l.smart && !l.scene && !l.of
+  /** The shapes a stroke layer's lines close, filled in its character's colour on a layer of its own right under it
+   *  (inside it in Layers); done again, the fill is redone. */
+  const autoTone = (l: Layer) => {
+    const d = docRef.current
+    const c = d && anchorOf(d, l)
+    if (!d || c?.smart?.kind !== 'char') return setStatus('Auto-fill character tone works on a layer drawn inside a character')
+    if (!alphaBox(l.canvas)) return setStatus(`"${l.name}" has no lines yet: the fill follows them`)
+    const flat = newCanvas(d.width, d.height), x = ctx2d(flat)
+    x.setTransform(...l.matrix)
+    x.drawImage(l.canvas, 0, 0)
+    const fill = toneFill(flat, c.smart.spec.color)
+    if (!fill) return setStatus('The lines close no shape to fill (small gaps are bridged; close bigger ones and try again)')
+    pushUndo('Auto-fill character tone')
+    let t = d.layers.find((k) => k.of === l.id)
+    if (t) Object.assign(t, { canvas: fill, matrix: [...IDENTITY], dirty: true, bounds: null })
+    else {
+      t = { ...newLayer(`${l.name} tone`, d.width, d.height), canvas: fill, note: 'tone fill', of: l.id }
+      d.layers.splice(d.layers.indexOf(l), 0, t)
+    }
+    keepTones(d)
+    changed(t)
+    setStatus(`Filled the shapes "${l.name}" closes in ${c.name}'s colour, on "${t.name}" under it. Do it again after more drawing to redo it`)
   }
   /** Every frame to a new shape: its artwork scaled to fit and centred (bars, never cropping), saved, with thumbnails. */
   const applyShape = async (s: Shape, progress: (done: number) => void) => {
@@ -1348,6 +1411,23 @@ export default function Editor() {
       if (isGroup(l)) out.push(...kidsOf(d, l))
     }
     d.layers = out
+    keepTones(d)
+  }
+  /** Each tone fill right under the layer it was made from (in its character, at its depth); one whose layer is gone is
+   *  a layer of its own. */
+  const keepTones = (d: FrameDoc) => {
+    const tones = d.layers.filter((l) => l.of)
+    if (!tones.length) return
+    const rest = d.layers.filter((l) => !l.of)
+    for (const t of tones) {
+      const src = rest.find((l) => l.id === t.of)
+      if (!src) { delete t.of; rest.splice(Math.min(rest.length, d.layers.indexOf(t)), 0, t); continue }
+      if (src.parent) t.parent = src.parent
+      else delete t.parent
+      if (src.depth !== undefined) t.depth = src.depth
+      rest.splice(rest.indexOf(src), 0, t)
+    }
+    d.layers = rest
   }
   /** A character (a prop) drawn again from where it stands, as the frame's camera sees it; its layers keep its distance. */
   const redrawChar = (d: FrameDoc, l: Layer) => {
@@ -1482,65 +1562,6 @@ export default function Editor() {
     l.smart = { ...l.smart, stance }
     redrawChar(d, l)
     changed(l)
-  }
-  /** The inside of a character's lines filled flat in its colour, on its own layer under the lines (made again each time). */
-  /** A character's shapes (the ones its lines close) filled in its colour, on its tone layer under the lines (made, or
-   *  redone). Not undoable by itself: the caller keeps an undo step. */
-  const toneInto = (d: FrameDoc, c: Layer, undo?: () => void): Layer | 'no lines' | 'no shape' => {
-    if (c.smart?.kind !== 'char') return 'no lines'
-    const kids = kidsOf(d, c), lines = kids.filter((k) => k.note !== 'tone fill' && k.visible)
-    if (!lines.some((k) => alphaBox(k.canvas))) return 'no lines'
-    const flat = newCanvas(d.width, d.height), x = ctx2d(flat)
-    for (const k of lines) { x.setTransform(...k.matrix); x.drawImage(k.canvas, 0, 0) }
-    const fill = toneFill(flat, c.smart.spec.color)
-    if (!fill) return 'no shape'
-    undo?.()
-    let t = kids.find((k) => k.note === 'tone fill')
-    if (t) Object.assign(t, { canvas: fill, matrix: [...IDENTITY], dirty: true, bounds: null, depth: c.depth })
-    else {
-      t = { ...newLayer(`${c.name} tone`, d.width, d.height), canvas: fill, parent: c.id, depth: c.depth, note: 'tone fill' }
-      d.layers.splice(d.layers.indexOf(c) + 1, 0, t) // (right above the stand-in, under the lines)
-    }
-    return t
-  }
-  const fillTone = (c: Layer) => {
-    const d = docRef.current
-    if (!d || c.smart?.kind !== 'char') return
-    const t = toneInto(d, c, () => pushUndo('Fill tone'))
-    if (t === 'no lines') return setStatus(`Draw ${c.name}'s lines first: the fill follows them`)
-    if (t === 'no shape') return setStatus('The lines close no shape to fill (small gaps are bridged; close bigger ones and try again)')
-    changed(t)
-    setStatus(`Filled ${c.name}'s shapes in their colour on "${t.name}" (under the lines). Fill tone again after more drawing`)
-  }
-  /** Fill tone for every character in every timeline frame (Preview). The open frame's is one undo step; the others are
-   *  saved straight away. */
-  const fillAllTones = async () => {
-    const p = projectRef.current
-    if (!p?.timeline.length) return
-    if (!window.confirm(`Fill tone for every character in all ${p.timeline.length} timeline frames?\n\nEach character's shapes (the ones its lines close) are filled in its colour, under its lines; a fill already there is redone. Ctrl+Z undoes it in the open frame only.`)) return
-    await flushSave()
-    let frames = 0, chars = 0, open = false
-    try {
-      for (let i = 0; i < p.timeline.length; i++) {
-        const id = p.timeline[i]
-        setBusy(`Filling tones: frame ${i + 1} of ${p.timeline.length}`)
-        const here = docRef.current?.id === id
-        const d = here ? docRef.current! : await loadDoc(p.slug, id)
-        let n = 0, step = false
-        for (const c of d.layers.filter((l) => l.smart?.kind === 'char')) {
-          const t = toneInto(d, c, here && !step ? () => { step = true; pushUndo('Fill tones') } : undefined)
-          if (typeof t !== 'string') n++
-        }
-        if (!n) continue
-        frames++; chars += n
-        if (here) { open = true; changed() } else await saveOther(d, true)
-      }
-      const fresh = await api.project(p.slug)
-      projectRef.current = fresh
-      setProject(fresh)
-      if (open) bump()
-      setStatus(chars ? `Filled ${chars} character tone${chars === 1 ? '' : 's'} in ${frames} frame${frames === 1 ? '' : 's'}` : 'No character had lines that close a shape to fill')
-    } catch (e) { setStatus(`Fill tones stopped: ${(e as Error).message}`) } finally { setBusy('') }
   }
   /** A set piece layer for a 3D asset: its floor at pos, turned by yaw. */
   const setLayer = (a: Asset, d: FrameDoc, pos: V3 = [0, 0, 0], yaw = 0, edits: SmartSet['edits'] = {}, lights: SmartSet['lights'] = {}): Layer =>
@@ -2136,12 +2157,12 @@ export default function Editor() {
         <nav className="ed-tabs" role="tablist" aria-label="Workspace">
           {([['scout', <Box size={14} key="s" />, '3D Scout', 'Lay out the 3D scene of each frame: sets, characters, props and the camera; import and manage assets (Ctrl+1)'],
             ['board', <BrushIcon size={14} key="b" />, 'Storyboarding', 'Draw on each frame: pen, eraser, dodge and burn, lasso (Ctrl+2)'],
-            ['preview', <Play size={14} key="p" />, 'Preview', 'Watch the timeline as a flipbook or previz, add dialogue, export (Ctrl+3)']] as const).map(([t, icon, label, hint]) => (
+            ['preview', <Layers3 size={14} key="p" />, 'Bulk', 'Work on every frame at once: dialogue, action and timing for each, play, export (Ctrl+3)']] as const).map(([t, icon, label, hint]) => (
             <button key={t} role="tab" aria-selected={tab === t} className={`ed-tab ${tab === t ? 'on' : ''}`} onClick={() => setTab(t)} title={hint}>{icon} {label}</button>
           ))}
         </nav>
-        {tab === 'board' && <button className="ed-project" onClick={imageMenu} disabled={!doc}
-          title="Image adjustments for the active layer (or the asset): brightness / contrast, filters">
+        {tab === 'board' && <button className="ed-project" onClick={imageMenu} disabled={!active || !isDrawn(active)}
+          title={active && isDrawn(active) ? 'For the picked drawn layer: brightness / contrast, filters, auto-fill character tone' : 'Pick a drawn layer: the Image menu works on drawings'}>
           Image <Caret size={13} />
         </button>}
         <span className="ed-sep" />
@@ -2163,15 +2184,13 @@ export default function Editor() {
             <label className="m3-check" title="The characters' and props' stand-ins as they play and in exports (on: each as its eye in its frame; off: none)">
               <input type="checkbox" checked={standIns} onChange={(e) => setStandIns(e.target.checked)} /> Show stand-ins</label>
             <p className="ed-hint">In playback and in exports. Off: no character's or prop's stand-in shows (the drawings on them do).</p>
-            <button className="ed-btn" onClick={fillAllTones} disabled={!project.timeline.length}
-              title="Fill tone for every character in every timeline frame: the shapes its lines close, in its colour, under the lines">
-              <PaintBucket size={14} /> Fill tones in every frame</button>
             <button className="ed-btn" onClick={() => setExporting(true)} disabled={!project.timeline.length}
               title="Export an animatic movie or image files into the project's outputs folder"><Film size={14} /> Export…</button>
           </div>
         </aside>
         <main className="ed-main pv-main">
-          <ShotList project={project} openId={doc?.id ?? null} onText={setFrameText} onOpen={(id) => { setTab('board'); pickFrame(id) }} />
+          <ShotList project={project} openId={doc?.id ?? null} onText={setFrameText} onOpen={(id) => { setTab('board'); pickFrame(id) }}
+            onDuration={setDuration} pics={standIns ? undefined : bare} />
         </main>
       </> : sceneStage ? (
         <SceneEditor key={sceneStage.key} asset={sceneStage.asset} assets={assets} live={sceneStage.live} start={sceneStage.start} preload={projectSets}
@@ -2330,10 +2349,6 @@ export default function Editor() {
                       : <>Inside {ch.name}, {fmtDist(ch.depth ?? 0)} from the camera: it goes where {ch.name} goes.</>}</p>
                     <div className="ed-seg ch-stances" role="group" aria-label="Stance">
                       {STANCES.map((s) => <button key={s.id} className={sm.stance === s.id ? 'on' : ''} title={s.hint} onClick={() => setStance(ch, s.id)}>{s.label}</button>)}
-                    </div>
-                    <div className="ch-actions">
-                      <button className="ed-btn" onClick={() => fillTone(ch)} title="Fill the shapes the lines close with the character's colour, on a layer under the lines">
-                        <PaintBucket size={14} /> Fill tone</button>
                     </div>
                   </div>
                 ) : ch && pr ? (
@@ -2594,7 +2609,7 @@ function LayerRow({ layer, active, live, dropMark, onSelect, onToggle, onRename,
     x.drawImage(layer.canvas, (c.width - layer.canvas.width * s) / 2, (c.height - layer.canvas.height * s) / 2, layer.canvas.width * s, layer.canvas.height * s)
   })
   return (
-    <li className={`ed-layer ${active ? 'on' : ''} ${layer.visible ? '' : 'hidden'} ${dropMark ? `drop-${dropMark}` : ''} ${layer.scene ? 'scene' : ''} ${live ? 'live' : ''} ${layer.parent ? 'nested' : ''}`}
+    <li className={`ed-layer ${active ? 'on' : ''} ${layer.visible ? '' : 'hidden'} ${dropMark ? `drop-${dropMark}` : ''} ${layer.scene ? 'scene' : ''} ${live ? 'live' : ''} ${layer.parent ? 'nested' : ''} ${layer.of ? 'tone' : ''}`}
       onClick={onSelect} draggable={!layer.scene}
       onDragStart={(e) => { e.dataTransfer.setData('text/layer-id', layer.id); e.dataTransfer.effectAllowed = 'move' }}
       onDragOver={(e) => {
@@ -2862,7 +2877,7 @@ function flashPanel(to: PasteTo) {
 /** A layer that is plain white paper all over (a new frame's Background): a 3D background goes above it. */
 /** A layer as the project keeps it: its pixels only when they changed (the scene's distances with its picture). */
 function layerJson(l: Layer): LayerJson {
-  return { id: l.id, name: l.name, visible: l.visible, opacity: l.opacity, matrix: l.matrix, note: l.note, smart: l.smart, depth: l.depth, parent: l.parent,
+  return { id: l.id, name: l.name, visible: l.visible, opacity: l.opacity, matrix: l.matrix, note: l.note, smart: l.smart, depth: l.depth, parent: l.parent, of: l.of,
     image: l.dirty ? l.canvas.toDataURL('image/png') : undefined,
     ...(l.scene ? { scene: true, zimage: l.dirty && l.zbuf ? encodeZ(l.zbuf, l.canvas.width, l.canvas.height) : undefined } : {}),
   }

@@ -1043,3 +1043,11 @@ body.ed-resizing-y, body.ed-resizing-y * { cursor: row-resize !important; user-s
 .m3-clip { display: flex; gap: 8px; margin-top: 8px; }
 .m3-clip-in { display: flex; flex-direction: column; gap: 2px; flex: 1; font-size: 11px; color: var(--ed-dim); }
 .m3-clip-in input { width: 100%; box-sizing: border-box; padding: 3px 6px; background: var(--ed-panel-2); border: 1px solid var(--ed-line); border-radius: 4px; color: var(--ed-text); }
+
+/* Bulk: each shot's length */
+.sl-len { display: flex !important; flex-direction: row !important; align-items: center; gap: 6px; }
+.sl-len input { flex: 1; min-width: 0; accent-color: var(--ed-accent); }
+.sl-len b { min-width: 34px; text-align: right; color: var(--ed-text); font-variant-numeric: tabular-nums; }
+/* Layers: a tone fill, inside the layer it was made from */
+.ed-layer.tone { padding-left: 22px; }
+.ed-layer.nested.tone { padding-left: 38px; }

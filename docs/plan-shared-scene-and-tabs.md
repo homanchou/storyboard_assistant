@@ -120,13 +120,14 @@ The tabs sit at the top, in this order, after the project menu. They replace tod
 - **Top bar:** the Image menu (adjustments and filters) shows only in this tab.
 - **Bottom:** the timeline, with onion skins and Insert tween.
 
-### Preview: work on every frame at once (as built)
+### Bulk (was Preview): work on every frame at once (as built)
 - **The list:** every shot on the timeline, each with its picture, its dialogue and its action, typed straight in.
   - "Only shots without dialogue" keeps the shots that had none when it was ticked.
   - Clicking a picture opens that frame in Storyboarding.
-- **Bulk actions:** "Fill tones in every frame" (every character in every timeline frame).
+  - Under each picture, a slider sets the shot's length (0.2 to 10 seconds).
 - **Play:** opens the player over the editor (Animatic or Previz), from the open shot.
-- **Show stand-ins:** applies to playback and exports.
+- **Show stand-ins:** applies to playback, exports and the list's pictures.
+- Tone fill moved to the Image menu as "Auto-fill character tone", for the picked stroke layer. Its fill is a layer right under that stroke layer, shown inside it in Layers, and it moves and deletes with it.
 - **Export.**
 
 ### Drawing and 3D never mix (as built)

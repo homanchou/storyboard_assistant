@@ -81,6 +81,7 @@ export type LayerJson = {
   zimage?: string // (sent) the scene's distances, a PNG of centimetres (scene.ts)
   zurl?: string | null // (received) where they are
   parent?: string // drawn inside this character layer (it takes the character's depth)
+  of?: string // made from this layer (its tone fill)
 }
 export type FrameJson = { id: string; name: string; width: number; height: number; layers: LayerJson[]; activeLayer: string | null; updated?: number }
 

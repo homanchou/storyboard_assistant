@@ -3,14 +3,16 @@
  * type straight in, so a whole board can be gone through at once. "Only shots without dialogue" keeps the ones that had
  * none when it was ticked (typing in one does not make it vanish).
  */
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import type { FrameText, Project } from './api'
 
-export default function ShotList({ project, openId, onText, onOpen }: {
+export default function ShotList({ project, openId, onText, onOpen, onDuration, pics }: {
   project: Project
   openId: string | null
   onText: (id: string, text: FrameText) => void
   onOpen: (id: string) => void // (to draw on it)
+  onDuration: (id: string, seconds: number) => void
+  pics?: Record<string, string> // (pictures to show instead of the saved thumbnails: without the stand-ins)
 }) {
   const [only, setOnly] = useState<Set<string> | null>(null)
   const shots = project.timeline.flatMap((id, i) => {
@@ -38,9 +40,10 @@ export default function ShotList({ project, openId, onText, onOpen }: {
             <div key={f.id} className={`sl-row ${f.id === openId ? 'on' : ''}`}>
               <div className="sl-shot">
                 <button className="sl-thumb" style={{ aspectRatio: ratio }} onClick={() => onOpen(f.id)} title={`Draw on “${f.name}” (Storyboarding)`}>
-                  {f.thumb && <img src={f.thumb} alt="" draggable={false} />}
+                  {(pics ? pics[f.id] : f.thumb) && <img src={pics ? pics[f.id] : f.thumb!} alt="" draggable={false} />}
                 </button>
-                <span><b>{n}</b> {f.name} · {project.durations[f.id] ?? 2}s</span>
+                <span><b>{n}</b> {f.name}</span>
+                <Length seconds={project.durations[f.id] ?? 2} onChange={(v) => onDuration(f.id, v)} />
               </div>
               <label>Dialogue
                 <textarea value={text.dialogue ?? ''} placeholder="Who says what, e.g. SAM: Over here!" spellCheck
@@ -55,5 +58,19 @@ export default function ShotList({ project, openId, onText, onOpen }: {
         })}
       </div>
     </div>
+  )
+}
+
+/** A shot's length: a slider from 0.2 to 10 seconds, taken when it is let go. */
+function Length({ seconds, onChange }: { seconds: number; onChange: (s: number) => void }) {
+  const [v, setV] = useState(seconds)
+  useEffect(() => setV(seconds), [seconds])
+  const take = () => { if (Math.abs(v - seconds) > 1e-6) onChange(v) }
+  return (
+    <label className="sl-len" title="How long the shot holds when played (0.2 to 10 seconds)">
+      <input type="range" min={0.2} max={10} step={0.1} value={Math.min(10, Math.max(0.2, v))}
+        onChange={(e) => setV(Number(e.target.value))} onPointerUp={take} onKeyUp={take} onBlur={take} />
+      <b>{v.toFixed(1)}s</b>
+    </label>
   )
 }
