@@ -2208,9 +2208,13 @@ export default function Editor() {
     if (mod) return
     if (k === 'escape' && picking) return setPicking(false)
     if (k.startsWith('arrow') && nav) { e.preventDefault(); return step(k.slice(5) as 'left' | 'right' | 'up' | 'down') }
+    if ((k === 'e' || k === 'b') && !e.altKey && !e.shiftKey) { // (held: only while held, as in Photoshop)
+      const to: Tool = k === 'e' ? 'eraser' : 'brush'
+      if (e.repeat) return
+      spring.current = tool === to ? null : { key: k, back: tool, at: performance.now() }
+      return setTool(to)
+    }
     if (k === 'v') setTool('move')
-    else if (k === 'b') setTool('brush')
-    else if (k === 'e') setTool('eraser')
     else if (k === 'o') setTool(tool === 'dodge' ? 'burn' : 'dodge')
     else if (k === 'l') setTool('lasso')
     else if (k === 'x') { setFg(bg); setBg(fg) }
@@ -2220,10 +2224,24 @@ export default function Editor() {
     } else if (k === 'delete' || k === 'backspace') { if (selection) { e.preventDefault(); clearSelection() } }
     else if (k === 'escape') setSelection(null)
   }
+  // Spring-loaded tools, as in Photoshop: tap E (or B) to switch; hold it, and the tool goes back when it is let go
+  // (held E with the pen: erase a bit, then draw on).
+  const spring = useRef<{ key: string; back: Tool; at: number } | null>(null)
+  const springBack = useRef<(e: KeyboardEvent | null) => void>(() => {})
+  springBack.current = (e) => {
+    const s = spring.current
+    if (!s || (e && e.key.toLowerCase() !== s.key)) return
+    spring.current = null
+    if (!e || performance.now() - s.at > SPRING_MS) setTool(s.back)
+  }
   useEffect(() => {
     const on = (e: KeyboardEvent) => keys.current(e)
+    const up = (e: KeyboardEvent) => springBack.current(e)
+    const blur = () => springBack.current(null) // (let go out of the window: back too)
     window.addEventListener('keydown', on)
-    return () => window.removeEventListener('keydown', on)
+    window.addEventListener('keyup', up)
+    window.addEventListener('blur', blur)
+    return () => { window.removeEventListener('keydown', on); window.removeEventListener('keyup', up); window.removeEventListener('blur', blur) }
   }, [])
 
   const curBrush = brushTools.get(isPaintTool(tool) ? tool : 'brush')
@@ -2253,6 +2271,8 @@ export default function Editor() {
     if (!sameFrame || tab === 'preview' || !active || active.scene) return
     if (isGroup(active) && doc?.kind === 'frames') { if (tab !== 'scout') setTab('scout') }
     else if (!isGroup(active) && tab !== 'board') setTab('board')
+    // a drawn layer picked: the pen, unless another drawing tool (or the lasso) is in hand
+    if (!isGroup(active) && !active.smart && !isPaintTool(tool) && tool !== 'lasso') setTool('brush')
   }, [doc?.id, doc?.activeId]) // eslint-disable-line react-hooks/exhaustive-deps
   // each workspace's tools: 3D Scout is the frame's camera (or a 3D asset's view); the others draw
   useEffect(() => {
@@ -2399,8 +2419,8 @@ export default function Editor() {
         <aside className="ed-tools">
           <div className="ed-toolgrid">
             <ToolButton on={tool === 'move'} onClick={() => setTool('move')} label="Picker: move, scale, rotate, skew (V)"><MousePointer2 size={18} /></ToolButton>
-            <ToolButton on={tool === 'brush'} onClick={() => setTool('brush')} label="Pen / brush (B)"><BrushIcon size={18} /></ToolButton>
-            <ToolButton on={tool === 'eraser'} onClick={() => setTool('eraser')} label="Eraser (E)"><Eraser size={18} /></ToolButton>
+            <ToolButton on={tool === 'brush'} onClick={() => setTool('brush')} label="Pen / brush (B; hold B: only while held)"><BrushIcon size={18} /></ToolButton>
+            <ToolButton on={tool === 'eraser'} onClick={() => setTool('eraser')} label="Eraser (E; hold E: erase while held, then back to the pen)"><Eraser size={18} /></ToolButton>
             <ToolButton on={tool === 'dodge'} onClick={() => setTool('dodge')} label="Dodge: lighten (O)"><SunDim size={18} /></ToolButton>
             <ToolButton on={tool === 'burn'} onClick={() => setTool('burn')} label="Burn: darken (O)"><Flame size={18} /></ToolButton>
             <ToolButton on={tool === 'lasso'} onClick={() => setTool('lasso')} label="Lasso (L)"><Lasso size={18} /></ToolButton>
@@ -3193,6 +3213,9 @@ function medianZ(z: Float32Array) {
 }
 
 /** A distance typed in the project's units (5' 7", or 1.70 m). */
+/** A tool key held longer than this (ms) springs back when let go; a quicker tap keeps the tool. */
+const SPRING_MS = 250
+
 /** A tilt as kept: none when the thing is upright (the gizmo's turns about the upright leave a hair of tilt). */
 const tidyTilt = (t?: [number, number]): [number, number] | undefined =>
   t && (Math.abs(t[0]) > 1e-4 || Math.abs(t[1]) > 1e-4) ? [Math.round(t[0] * 1e5) / 1e5, Math.round(t[1] * 1e5) / 1e5] : undefined
