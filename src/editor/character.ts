@@ -10,6 +10,7 @@ import * as THREE from 'three'
 import type { CharSpec, SmartChar, SmartProp, Stance, V3 } from './api'
 import { project, unproject, type Pose } from './cards'
 import { ctx2d, newCanvas } from './doc'
+import { toneMask } from './tonemask'
 
 export const DEFAULT_CHAR: CharSpec = { height: 1.7, color: '#d9895f', heads: 7.5, shoulders: 0.26, taper: 0, marks: { eye: false, front: false, hip: false } }
 /** New characters' colours, in turn (one not yet used first). */
@@ -238,58 +239,16 @@ export function charTile(spec: CharSpec, size = 256): string {
 
 // --- tone fill: the inside of the drawn lines, in the character's colour ----------------------------------------------
 
-/** Any of `m` within r px (a square), as a new mask. */
-function dilate(m: Uint8Array, w: number, h: number, r: number) {
-  const tmp = new Uint8Array(m.length), out = new Uint8Array(m.length)
-  for (let y = 0; y < h; y++) { // rows: a running count of set pixels in the window
-    let n = 0
-    const row = y * w
-    for (let x = 0; x < Math.min(w, r); x++) n += m[row + x]
-    for (let x = 0; x < w; x++) {
-      if (x + r < w) n += m[row + x + r]
-      if (x - r - 1 >= 0) n -= m[row + x - r - 1]
-      tmp[row + x] = n > 0 ? 1 : 0
-    }
-  }
-  for (let x = 0; x < w; x++) {
-    let n = 0
-    for (let y = 0; y < Math.min(h, r); y++) n += tmp[y * w + x]
-    for (let y = 0; y < h; y++) {
-      if (y + r < h) n += tmp[(y + r) * w + x]
-      if (y - r - 1 >= 0) n -= tmp[(y - r - 1) * w + x]
-      out[y * w + x] = n > 0 ? 1 : 0
-    }
-  }
-  return out
-}
-
 /** The shapes the lines close (small gaps bridged), filled flat in `color`, tucked under the lines: frame size, clear
- *  elsewhere; null when the lines close no shape. Only the lines decide it. */
+ *  elsewhere; null when the lines close no shape. Only the lines decide it; a big gap they close off between parts (a
+ *  hand on the hip) stays empty (tonemask.ts). */
 export function toneFill(lines: HTMLCanvasElement, color: string, gap = 4) {
   const w = lines.width, h = lines.height
   const px = ctx2d(lines).getImageData(0, 0, w, h).data
   const ink = new Uint8Array(w * h)
-  let inked = 0
-  for (let i = 0; i < ink.length; i++) if (px[i * 4 + 3] > 40) { ink[i] = 1; inked++ }
-  if (!inked) return null
-  const wall = dilate(ink, w, h, gap)
-  // outside: everything reachable from the frame's edge without crossing a (thickened) line
-  const out = new Uint8Array(w * h), stack: number[] = []
-  const seed = (i: number) => { if (!wall[i] && !out[i]) { out[i] = 1; stack.push(i) } }
-  for (let x = 0; x < w; x++) { seed(x); seed((h - 1) * w + x) }
-  for (let y = 0; y < h; y++) { seed(y * w); seed(y * w + w - 1) }
-  while (stack.length) {
-    const i = stack.pop()!, x = i % w
-    if (x > 0) seed(i - 1)
-    if (x < w - 1) seed(i + 1)
-    if (i >= w) seed(i - w)
-    if (i < w * (h - 1)) seed(i + w)
-  }
-  // inside, shrunk back by the gap (the thickening grew it past the lines' outer edge)
-  const fill = dilate(out, w, h, gap)
-  let holes = 0 // (filled, and not under a line: what the lines enclose)
-  for (let i = 0; i < fill.length; i++) { fill[i] = fill[i] ? 0 : 1; if (fill[i] && !ink[i]) holes++ }
-  if (holes < Math.max(150, w * h * 0.0002)) return null // (nothing closed: only the lines themselves)
+  for (let i = 0; i < ink.length; i++) if (px[i * 4 + 3] > 40) ink[i] = 1
+  const fill = toneMask(ink, w, h, gap)
+  if (!fill) return null
   const c = newCanvas(w, h), x = ctx2d(c), img = x.createImageData(w, h)
   const hex = /^#[0-9a-f]{6}$/i.test(color) ? color : '#808080' // (as picked: no colour management on a flat fill)
   const [r, g, b] = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16))
