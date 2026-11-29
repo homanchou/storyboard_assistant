@@ -444,28 +444,39 @@ export default function Editor() {
     changed()
   }
   /** Drop a dragged layer just above or below another (as the list shows them: top of the stack first). */
+  /** Drop a dragged layer just above or below another, as Layers shows them: a smart layer (character, prop, set
+   *  piece) is a folder, its row on top and its layers under it. Above its row: above the whole folder; below its row:
+   *  into it, as its top layer; among its layers: into it there. A smart layer moves with its layers, never into
+   *  another. (d.layers is bottom first: "above" in the list is later in it.) */
   const dropLayer = (dragId: string, targetId: string, above: boolean) => {
     const d = docRef.current
     if (!d || dragId === targetId) return
-    const from = d.layers.findIndex((l) => l.id === dragId)
-    if (from < 0) return
-    const order = d.layers.filter((l) => l.id !== dragId)
-    const t = order.findIndex((l) => l.id === targetId)
-    if (t < 0) return
-    const at = above ? t + 1 : t // d.layers is bottom first
-    if (d.layers[from].scene || (order[0]?.scene && at === 0)) return setStatus(SCENE_FIXED)
-    if (at === from) return
+    const l = d.layers.find((x) => x.id === dragId), target = d.layers.find((x) => x.id === targetId)
+    if (!l || !target) return
+    if (l.scene || target.scene) return setStatus(SCENE_FIXED)
+    const moving = isGroup(l) ? d.layers.filter((x) => x === l || x.parent === l.id) : [l]
+    if (moving.includes(target)) return
+    const rest = d.layers.filter((x) => !moving.includes(x))
+    const unit = (g: Layer) => rest.filter((x) => x === g || x.parent === g.id) // (bottom first: the smart layer, then its layers)
+    const topOf = (g: Layer) => { const u = unit(g); return rest.indexOf(u[u.length - 1]) + 1 } // (just above the folder's top layer)
+    const host = target.parent ? rest.find((x) => x.id === target.parent) ?? null : null
+    let at: number, into: Layer | null = null
+    if (isGroup(target)) {
+      if (above) at = topOf(target)
+      else if (isGroup(l)) at = rest.indexOf(target)
+      else { at = topOf(target); into = target }
+    } else if (host && isGroup(l)) at = above ? topOf(host) : rest.indexOf(host)
+    else { at = rest.indexOf(target) + (above ? 1 : 0); into = host }
+    if (rest[0]?.scene && at === 0) at = 1 // (the 3D view stays at the bottom)
+    const before = d.layers.map((x) => x.id).join()
+    rest.splice(at, 0, ...moving)
+    const was = l.parent
+    if (rest.map((x) => x.id).join() === before && (isGroup(l) || (into?.id ?? undefined) === was)) return
     pushUndo('Reorder layers')
-    const l = d.layers[from], was = l.parent
-    const below = order[at - 1], over = order[at]
-    order.splice(at, 0, l)
-    d.layers = order
-    if (!isGroup(l) && !l.scene) {
-      const into = below && isGroup(below) ? below.id
-        : below?.parent && (over?.parent === below.parent || was === below.parent) ? below.parent : undefined
-      const host = into ? d.layers.find((x) => x.id === into) : null
-      if (host) { l.parent = host.id; l.depth = host.depth } else delete l.parent
-      if (l.parent !== was) setStatus(host ? `"${l.name}" is inside ${host.name} now: it goes where ${host.name} goes` : `"${l.name}" is a free layer now, at its own depth`)
+    d.layers = rest
+    if (!isGroup(l)) {
+      if (into) { l.parent = into.id; l.depth = into.depth } else delete l.parent
+      if (l.parent !== was) setStatus(into ? `"${l.name}" is inside ${into.name} now: it goes where ${into.name} goes` : `"${l.name}" is a free layer now, at its own depth`)
     }
     groupKids(d)
     changed()
@@ -1798,7 +1809,18 @@ export default function Editor() {
     if (top) { d.activeId = top.id; bump() }
   }, [stage, doc?.id, doc?.activeId, version]) // eslint-disable-line react-hooks/exhaustive-deps
   // (the frame's 3D view is not listed: the camera tool is where it is shown, hidden and moved)
-  const layersTopFirst = doc ? [...doc.layers].reverse().filter((l) => !l.scene) : []
+  // A smart layer (character, prop, set piece) is a folder: its row, then its layers under it (top one first).
+  const layersTopFirst = (() => {
+    if (!doc) return []
+    const ls = doc.layers.filter((l) => !l.scene), out: Layer[] = []
+    const groups = new Set(ls.filter(isGroup).map((l) => l.id))
+    for (const l of [...ls].reverse()) {
+      if (l.parent && groups.has(l.parent)) continue
+      out.push(l)
+      if (groups.has(l.id)) out.push(...ls.filter((k) => k.parent === l.id).reverse())
+    }
+    return out
+  })()
   // the panels' sizes (each edge between them can be dragged)
   const [toolsW, setToolsW] = usePanelSize('storyboard.size.tools', 176, 150, 360)
   const [camW, setCamW] = usePanelSize('storyboard.size.camera', 272, 230, 520)

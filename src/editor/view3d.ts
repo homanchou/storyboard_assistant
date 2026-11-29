@@ -8,7 +8,7 @@
  * (and the frame's characters as sprites) in the same scene.
  *
  * The view shows more than the shot: the shot is the frame-shaped border in the middle (`border()`); the rest is
- * context. Mouse: Maya (Alt optional: left tumble, middle pan, right dolly) or Blender (middle orbit, Shift+middle pan,
+ * context. Mouse: Maya (Alt + left tumble, Alt + middle track, Alt + right or the wheel dolly) or Blender (middle orbit, Shift+middle pan,
  * Ctrl+middle or wheel zoom; Alt+left orbits too). A left click picks an object; the gizmo moves, turns or scales it.
  *
  * Edits (hidden, moved, turned, scaled, opacity) are kept by each object's path in the file's scene (child indices from
@@ -1044,12 +1044,10 @@ export class View3D {
   /** What a pointer press does, by the navigation style; null: nothing (a left click picks when it ends without moving). */
   static gesture(nav: NavStyle, e: { button: number; altKey: boolean; shiftKey: boolean; ctrlKey: boolean; metaKey: boolean }):
     'tumble' | 'pan' | 'dolly' | 'pick' | null {
-    if (nav === 'maya') {
-      // (a left drag that moves tumbles too; no middle or right button: Alt+Shift+left pans, Alt+Ctrl+left dollies)
-      if (e.button === 0) return e.altKey ? (e.shiftKey ? 'pan' : e.ctrlKey || e.metaKey ? 'dolly' : 'tumble') : 'pick'
-      if (e.button === 1) return 'pan'
-      if (e.button === 2) return 'dolly'
-      return null
+    if (nav === 'maya') { // Alt + left tumble, Alt + middle track, Alt + right dolly; a plain left click picks
+      if (!e.altKey) return e.button === 0 ? 'pick' : null
+      if (e.button === 0) return e.ctrlKey || e.metaKey ? 'dolly' : e.shiftKey ? 'pan' : 'tumble' // (no middle or right button: extras)
+      return e.button === 1 ? 'pan' : e.button === 2 ? 'dolly' : null
     }
     if (e.button === 1) return e.shiftKey ? 'pan' : e.ctrlKey || e.metaKey ? 'dolly' : 'tumble'
     if (e.button === 0) return e.altKey ? (e.shiftKey ? 'pan' : e.ctrlKey || e.metaKey ? 'dolly' : 'tumble') : 'pick' // (Emulate 3 Button Mouse)

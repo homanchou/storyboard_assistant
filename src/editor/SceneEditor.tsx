@@ -361,7 +361,7 @@ export default function SceneEditor(props: Props) {
       lx = ev.clientX; ly = ev.clientY
       if (!moved && Math.hypot(ev.clientX - x0, ev.clientY - y0) < 4) return
       moved = true
-      if (mode === 'pick') { if (nav === 'maya') mode = 'tumble'; else return }
+      if (mode === 'pick') return // (a left drag without Alt does nothing to the camera)
       x.drag(mode as 'tumble' | 'pan' | 'dolly', dx, dy)
     }
     const up = () => {
@@ -382,26 +382,17 @@ export default function SceneEditor(props: Props) {
     window.addEventListener('pointermove', move)
     window.addEventListener('pointerup', up)
   }
-  // the wheel dollies; a trackpad: two fingers orbit (Shift: pan), a pinch zooms (it comes as Ctrl+wheel). (Not passive:
-  // a pinch would zoom the page.)
-  const lastPad = useRef(0)
+  // the wheel zooms (dollies), as in Maya and Blender; a trackpad's two-finger scroll and pinch (Ctrl+wheel) too.
+  // (Not passive: a pinch would zoom the page.)
   useEffect(() => {
     const el = host.current!
     const wheel = (e: WheelEvent) => {
       const x = v.current
       e.preventDefault()
       if (!x) return
-      const px = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? 400 : 1
-      const dx = e.deltaX * px, dy = e.deltaY * px
-      // (a mouse wheel moves in whole notches of about 100; a trackpad in small, uneven steps, often sideways too)
-      const now = performance.now()
-      if (e.deltaMode === 0 && (dx !== 0 || !Number.isInteger(e.deltaY) || Math.abs(dy) < 40)) lastPad.current = now
-      const pad = now - lastPad.current < 400
-      if (e.ctrlKey || e.metaKey) x.dolly(dy * (pad ? 0.01 : 0.0012))
-      else if (pad && e.shiftKey) x.drag('pan', -dx, -dy)
-      else if (pad) x.drag('tumble', -dx, -dy)
-      else if (e.shiftKey) x.drag('pan', -(dx || dy) * 0.3, 0) // (a mouse: Shift+wheel slides sideways)
-      else x.dolly(dy * 0.0012)
+      const px = e.deltaMode === 1 ? 33 : e.deltaMode === 2 ? 400 : 1
+      const dy = (e.deltaY || e.deltaX) * px // (Shift+wheel comes sideways in some browsers)
+      x.dolly(Math.max(-0.5, Math.min(0.5, dy * (e.ctrlKey ? 0.008 : 0.0012))))
       x.draw(); tick((n) => n + 1); schedule()
     }
     el.addEventListener('wheel', wheel, { passive: false })
@@ -585,25 +576,24 @@ function NavHelp({ nav, live, onClose }: { nav: NavStyle; live: boolean; onClose
   const maya = nav === 'maya'
   const rows: [string, [string, string][]][] = [
     ['Mouse', maya ? [
-      ['Orbit (tumble)', 'Left-drag on empty space, or Alt + left-drag'],
-      ['Pan (track)', 'Middle-drag (Alt optional)'],
-      ['Zoom (dolly)', 'Right-drag or the wheel (Alt optional)'],
+      ['Orbit (tumble)', 'Alt + left-drag'],
+      ['Pan (track)', 'Alt + middle-drag'],
+      ['Zoom (dolly)', 'Alt + right-drag, or the scroll wheel'],
       ['Pick', live ? 'Click a set piece, character or prop' : 'Click an object'],
     ] : [
       ['Orbit', 'Middle-drag'],
       ['Pan', 'Shift + middle-drag'],
-      ['Zoom', 'The wheel, or Ctrl + middle-drag'],
+      ['Zoom', 'The scroll wheel, or Ctrl + middle-drag'],
       ['Pick', live ? 'Click a set piece, character or prop' : 'Click an object'],
     ]],
-    ['No middle or right button', [
+    [maya ? 'No middle or right button (extras)' : 'No middle button (Emulate 3 Button Mouse)', [
       ['Orbit', 'Alt + left-drag'],
       ['Pan', 'Alt + Shift + left-drag'],
-      ['Zoom', 'Alt + Ctrl + left-drag (⌘ on a Mac), or Ctrl + wheel'],
+      ['Zoom', 'Alt + Ctrl + left-drag (⌘ on a Mac)'],
     ]],
     ['Trackpad', [
-      ['Orbit', 'Two-finger drag'],
-      ['Pan', 'Shift + two-finger drag'],
-      ['Zoom', 'Pinch'],
+      ['Zoom', 'Two-finger scroll, or pinch'],
+      ['Orbit · pan', 'As without a middle button (Alt + click-drag)'],
     ]],
     ['Keys', [
       ...(maya ? [['Move · Turn', 'W · E'], ['Frame the picked one', 'F'], ['Frame everything', 'A or Home']] as [string, string][]
