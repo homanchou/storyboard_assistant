@@ -459,7 +459,7 @@ export default function Workspace(props: Props) {
         onPointerLeave={() => { pointer.current = null; need.current = true }}
         onContextMenu={(e) => e.preventDefault()}
       />
-      {!props.doc && <div className="ws-empty">Click a frame in Project frames or the Timeline to open it</div>}
+      {!props.doc && <div className="ws-empty">Click a frame on the timeline to open it (or make a new one there)</div>}
     </div>
   )
 }

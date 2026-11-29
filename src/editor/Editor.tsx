@@ -2,20 +2,22 @@
  * Storyboard editor: a Photoshop-like work area for one frame at a time, with
  *   left    tools (picker / brush / eraser / dodge / burn / lasso), their options and the two colour swatches
  *   centre  the open frame (Workspace)
- *   right   layers, every frame in the project and the project assets (2D pictures, 3D files)
- *   bottom  the timeline: the frames picked for the animatic, in order
+ *   right   layers and the project assets (2D pictures, 3D files)
+ *   bottom  the timeline: the project's frames, in order (new frames are staged on it; a frame taken off it is archived,
+ *           and comes back from Archived…)
  * Frames are saved to the project folder as they change (server/editor-store.mjs).
  */
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Box, Brush as BrushIcon, ChevronDown as Caret, Copy, Eraser, Eye, EyeOff, FilePlus2, Film, FolderOpen, ImagePlus, Lasso, LogOut, MousePointer2,
   Info, Plus, RectangleHorizontal, Settings, Ruler, Redo2, RotateCcw, SunMedium, Trash2, Undo2, Wand2, Sparkles, X, ArrowLeftRight, ChevronUp, ChevronDown, Loader2,
-  Image as ImageIcon, Crosshair, Play, UserPlus, PaintBucket, Video } from 'lucide-react'
+  Image as ImageIcon, Crosshair, Play, UserPlus, PaintBucket, Video, Archive } from 'lucide-react'
 import AdjustPanel, { ADJUSTMENTS, type AdjKind, type Preview, type Target } from './Adjust'
 import { api, readFileAsDataUrl, type Asset, type DocKind, type FrameInfo, type FrameJson, type FrameText, type LayerJson, type Project, type Smart3D, type SmartMeta, type CharSpec, type SmartChar, type SmartProp, type SmartSet, type Stance, type V3 } from './api'
 import ShotNotes from './ShotNotes'
 import { refit, type Shape } from './FrameShape'
 import ProjectDialog, { type ProjectChanges } from './ProjectDialog'
 import ModelScaleDialog from './ModelScaleDialog'
+import ArchiveDialog from './ArchiveDialog'
 import AssetWindow, { type WindowOpen } from './AssetWindow'
 import { bake, poseOf } from './cards'
 import SceneEditor, { piecesKey, piecesLoadKey, piecesOf, shootSets, type Shot } from './SceneEditor'
@@ -49,7 +51,6 @@ type PasteTo = 'layers' | 'frames' | 'assets'
 const HISTORY = 40
 const OPEN_PROJECT = 'storyboard.openProject' // (sessionStorage: this tab's project, so a reload stays in it)
 
-const FRAME_SORT = 'storyboard.frameSort'
 const ONION = 'storyboard.onion' // (localStorage: which onion skins show, and how strongly)
 
 const short = (s: string, n = 28) => (s.length > n ? `${s.slice(0, n - 1)}…` : s)
@@ -62,23 +63,6 @@ type Ask = { title: string; text: string; buttons: { label: string; run: () => v
 type MenuItem = { label: string; icon?: React.ReactNode; run: () => void; danger?: boolean; disabled?: boolean }
 type Menu = { x: number; y: number; title?: string; items: MenuItem[] }
 
-type FrameSort ='created' | 'created-desc' | 'name' | 'name-desc'
-const SORTS: { value: FrameSort; label: string }[] = [
-  { value: 'created', label: 'Oldest first' },
-  { value: 'created-desc', label: 'Newest first' },
-  { value: 'name', label: 'Name A–Z' },
-  { value: 'name-desc', label: 'Name Z–A' },
-]
-function sortFrames(frames: FrameInfo[], sort: FrameSort) {
-  const byName = (a: FrameInfo, b: FrameInfo) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' })
-  const byCreated = (a: FrameInfo, b: FrameInfo) => (a.created || 0) - (b.created || 0)
-  const out = frames.map((f, i) => ({ f, i }))
-  out.sort((a, b) => {
-    const c = sort.startsWith('name') ? byName(a.f, b.f) : byCreated(a.f, b.f)
-    return (sort.endsWith('desc') ? -c : c) || a.i - b.i
-  })
-  return out.map((x) => x.f)
-}
 
 const PREVIEW_MODE = 'storyboard.preview' // (the Preview mode used last: the timeline's Play button opens it)
 
@@ -117,7 +101,7 @@ export default function Editor() {
   const saveTimer = useRef<number | undefined>(undefined)
   const [fitSignal, setFitSignal] = useState(0)
   // which strip the arrow keys move through: the timeline (left/right scrubs) or the project frames grid
-  const [nav, setNav] = useState<{ where: 'timeline'; index: number } | { where: 'frames' | 'assets'; id: string } | null>(null)
+  const [nav, setNav] = useState<{ where: 'timeline'; index: number } | { where: 'assets'; id: string } | null>(null)
   const [assets, setAssets] = useState<Asset[]>([])
   const assetsRef = useRef(assets)
   assetsRef.current = assets
@@ -130,11 +114,7 @@ export default function Editor() {
   const [pegMode, setPegMode] = useState<PegMode>(pegs())
   // a frame dropped on the timeline that is already on it: ask whether to duplicate it
   const [dupAsk, setDupAsk] = useState<{ frameId: string; at: number } | null>(null)
-  const [sort, setSort] = useState<FrameSort>(() => (localStorage.getItem(FRAME_SORT) as FrameSort) || 'created')
-  useEffect(() => { localStorage.setItem(FRAME_SORT, sort) }, [sort])
-  const frames = sortFrames(project?.frames ?? [], sort)
-  const framesRef = useRef(frames)
-  framesRef.current = frames
+  const [archive, setArchive] = useState(false) // Archived…: the frames off the timeline
 
   // --- tools --------------------------------------------------------------------------------------------
   const [tool, setTool] = useState<Tool>('brush')
@@ -601,7 +581,7 @@ export default function Editor() {
     return pasteTo === 'frames' ? pasteFrame(c) : pasteTo === 'assets' ? pasteAsset(c) : pasteClip(c)
   }
   /** Ctrl+V: an image another program put on the system clipboard, else (or if it is this app's own copy) the copy,
-   *  into the panel clicked last: Layers (or the canvas) a new layer, Project frames a new frame, Project assets an asset. */
+   *  into the panel clicked last: Layers (or the canvas) a new layer, the timeline a new frame, Project assets an asset. */
   const onPaste = useRef<(e: ClipboardEvent | null) => void>(() => {})
   const pasteSeen = useRef(true)
   onPaste.current = async (e: ClipboardEvent | null) => {
@@ -723,9 +703,10 @@ export default function Editor() {
   const importFiles = async (files: FileList | File[]) => {
     const p = projectRef.current
     if (!p) return
-    let last: FrameJson | null = null
+    let last: FrameJson | null = null, after = docRef.current?.kind === 'frames' && p.timeline.includes(docRef.current.id) ? docRef.current.id : undefined
     for (const f of Array.from(files).filter((f) => /image\/(png|jpeg)/.test(f.type))) {
-      last = await api.addFrame(p.slug, { name: f.name.replace(/\.\w+$/, ''), image: await readFileAsDataUrl(f) })
+      last = await api.addFrame(p.slug, { name: f.name.replace(/\.\w+$/, ''), image: await readFileAsDataUrl(f), after })
+      after = last.id // (in the order they were picked)
     }
     if (last) {
       setProject(await api.project(p.slug))
@@ -754,10 +735,29 @@ export default function Editor() {
     setNav(null)
     setProject(await api.deleteFrame(p.slug, id))
   }
+  /** A frame off the timeline: archived (Archived… brings it back). */
+  const archiveFrame = (id: string) => {
+    const p = projectRef.current
+    if (!p) return
+    const f = p.frames.find((x) => x.id === id)
+    setTimeline(p.timeline.filter((x) => x !== id))
+    if (nav?.where === 'timeline') setNav(null)
+    setStatus(`Archived "${short(f?.name ?? 'the frame', 30)}": Archived… (on the timeline) brings it back`)
+  }
+  /** Archived frames back on the timeline: after the open frame, or at the end. */
+  const unarchive = (ids: string[], where: 'after' | 'end') => {
+    const p = projectRef.current
+    if (!p) return
+    const t = p.timeline.filter((x) => !ids.includes(x)), i = docRef.current ? t.indexOf(docRef.current.id) : -1
+    t.splice(where === 'after' && i >= 0 ? i + 1 : t.length, 0, ...ids)
+    setTimeline(t)
+    setStatus(`${ids.length} frame${ids.length > 1 ? 's' : ''} back on the timeline`)
+  }
   const setTimeline = (timeline: string[]) => {
     const p = projectRef.current
     if (!p) return
     setProject({ ...p, timeline })
+    projectRef.current = { ...p, timeline }
     api.setTimeline(p.slug, timeline).catch((e) => setStatus(`Timeline not saved: ${e.message}`))
   }
   /** A frame's dialogue and action: shown at once, sent to the project a moment after the typing stops. */
@@ -783,7 +783,7 @@ export default function Editor() {
     projectRef.current = { ...p, durations }
     api.setDuration(p.slug, id, durations[id]).catch((e) => setStatus(`Duration not saved: ${e.message}`))
   }
-  /** A frame dragged from Project frames onto the timeline. Each frame is on the timeline at most once, so a
+  /** A frame dragged onto the timeline. Each frame is on the timeline at most once, so a
    *  frame that is already there asks: duplicate it as a new frame, or move the existing shot here. */
   const addToTimeline = (frameId: string, at: number) => {
     const t = projectRef.current?.timeline ?? []
@@ -816,34 +816,28 @@ export default function Editor() {
     loadDoc(p.slug, copy.id)
   }
 
-  /** A copy of a frame, listed after it in Project frames; copied from the timeline, it also goes on the
-   *  timeline right after the original. */
-  const duplicateFrame = async (id: string, onTimeline: boolean, open = false) => {
+  /** A copy of a frame, next on the timeline after it (the server stages it there). */
+  const duplicateFrame = async (id: string, open = false) => {
     const p = projectRef.current
     if (!p) return
     if (docRef.current?.id === id) await flushSave()
     const copy = await api.duplicateFrame(p.slug, id)
     const fresh = await api.project(p.slug)
-    let t = fresh.timeline
-    if (onTimeline) {
-      t = [...t]
-      t.splice(t.indexOf(id) + 1, 0, copy.id)
-      await api.setTimeline(p.slug, t)
-    }
-    setProject({ ...fresh, timeline: t })
-    projectRef.current = { ...fresh, timeline: t }
+    setProject(fresh)
+    projectRef.current = fresh
     loadDoc(p.slug, copy.id)
     if (open) pickFrame(copy.id)
-    setStatus(`Duplicated as "${copy.name}"${onTimeline ? ', next on the timeline' : ''}${open ? ': the copy is open' : ''}`)
+    setStatus(`Duplicated as "${copy.name}", next on the timeline${open ? ': the copy is open' : ''}`)
   }
 
-  const frameMenu = (e: React.MouseEvent, id: string, onTimeline: boolean) => {
+  const frameMenu = (e: React.MouseEvent, id: string) => {
     e.preventDefault()
     const f = projectRef.current?.frames.find((x) => x.id === id)
     const t = projectRef.current?.timeline ?? [], i = t.indexOf(id)
     setMenu({ x: e.clientX, y: e.clientY, title: f?.name, items: [
-      { label: 'Duplicate frame', icon: <Copy size={14} />, run: () => duplicateFrame(id, onTimeline) },
-      ...(onTimeline ? tweenItems(id, i) : []),
+      { label: 'Duplicate frame', icon: <Copy size={14} />, run: () => duplicateFrame(id) },
+      ...tweenItems(id, i),
+      { label: 'Archive (off the timeline)', icon: <Archive size={14} />, run: () => archiveFrame(id) },
       { label: 'Delete frame…', icon: <Trash2 size={14} />, danger: true, run: () => deleteFrame(id) },
     ] })
   }
@@ -1057,9 +1051,9 @@ export default function Editor() {
     setTool('move')
     setStatus(`Added "${a.name}" as a layer${s < 1 ? ` (scaled to ${Math.round(s * 100)}%)` : ''}`)
   }
-  /** An asset dropped on a frame's thumbnail (Project frames or the timeline): that frame opens, the asset on top. */
+  /** An asset dropped on a frame's clip on the timeline: that frame opens, the asset on top. */
   const addAssetToFrame = async (frameId: string, assetId: string) => {
-    setNav({ where: 'frames', id: frameId })
+    pickFrame(frameId)
     await openFrame(frameId)
     if (docRef.current?.id !== frameId) return
     const d = docRef.current
@@ -1554,7 +1548,8 @@ export default function Editor() {
     const fresh = await api.project(p.slug)
     setProject(fresh)
     projectRef.current = fresh
-    setNav({ where: 'frames', id: f.id })
+    const ti = fresh.timeline.indexOf(f.id)
+    setNav(ti >= 0 ? { where: 'timeline', index: ti } : null)
     await openFrame(f.id, p.slug)
     const d = docRef.current as FrameDoc | null
     return d?.id === f.id ? d : null
@@ -1688,10 +1683,12 @@ export default function Editor() {
     openFrame(t[i])
     document.querySelectorAll('.ed-clip')[i]?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
   }
+  /** A frame opened: picked on the timeline when it is on it. */
   const pickFrame = (id: string) => {
-    setNav({ where: 'frames', id })
+    const i = projectRef.current?.timeline.indexOf(id) ?? -1
+    if (i >= 0) return pickTimeline(i)
+    setNav(null)
     openFrame(id)
-    document.querySelector(`.ed-thumb[data-id="${CSS.escape(id)}"]`)?.scrollIntoView({ block: 'nearest' })
   }
   /** An asset opens in the asset manager, over the storyboard (the open frame and layer stay as they are). */
   const pickAsset = (id: string) => {
@@ -1708,16 +1705,14 @@ export default function Editor() {
       if (dir === 'left' || dir === 'right') pickTimeline(nav.index + (dir === 'right' ? 1 : -1))
       return
     }
-    const assetsGrid = nav.where === 'assets'
-    const list = assetsGrid ? assetsRef.current : framesRef.current // in the order the panel shows them
+    const list = assetsRef.current // (in the order the panel shows them)
     const i = list.findIndex((f) => f.id === nav.id)
     if (i < 0) return
     // columns in the grid right now = tiles on the first row
-    const sel = assetsGrid ? '.ed-asset-grid .ed-asset' : '.ed-frame-grid .ed-thumb'
-    const tops = Array.from(document.querySelectorAll<HTMLElement>(sel)).map((el) => el.offsetTop)
+    const tops = Array.from(document.querySelectorAll<HTMLElement>('.ed-asset-grid .ed-asset')).map((el) => el.offsetTop)
     const cols = Math.max(1, tops.filter((t) => t === tops[0]).length)
     const j = i + { left: -1, right: 1, up: -cols, down: cols }[dir]
-    if (j >= 0 && j < list.length) (assetsGrid ? pickAsset : pickFrame)(list[j].id)
+    if (j >= 0 && j < list.length) pickAsset(list[j].id)
   }
 
   // --- keyboard ----------------------------------------------------------------------------------------------------------
@@ -1820,7 +1815,7 @@ export default function Editor() {
       const t = e.target as HTMLElement
       if (t.closest('.aw')) return
       setWinFocus(false)
-      const to: PasteTo | null = t.closest('.ed-assets') ? 'assets' : t.closest('.ed-frames, .ed-timeline') ? 'frames'
+      const to: PasteTo | null = t.closest('.ed-assets') ? 'assets' : t.closest('.ed-timeline') ? 'frames'
         : t.closest('.ed-layers, .ed-main, .ed-tools') ? 'layers' : null
       if (to && to !== pasteTo) { setPasteTo(to); flashPanel(to) }
     }}>
@@ -2077,18 +2072,23 @@ export default function Editor() {
           )}
         </section>
         )}
-        <FramesPanel project={project} frames={frames} sort={sort} onSort={setSort} openId={doc?.id} picked={nav?.where === 'frames' ? nav.id : null} onPick={pickFrame}
-          onImport={importFiles} onNew={newFrame} onDelete={deleteFrame} onMenu={(e, id) => frameMenu(e, id, false)} onAsset={addAssetToFrame}
-          dupId={doc?.kind === 'frames' ? doc.id : nav?.where === 'frames' ? nav.id : null}
-          onDuplicate={(id) => duplicateFrame(id, false, true).catch((e) => setStatus(`Could not duplicate: ${(e as Error).message}`))} />
         <AssetsPanel assets={assets} openId={win?.asset.id ?? null} picked={nav?.where === 'assets' ? nav.id : null}
           onPick={pickAsset} onImport={importAssets} onMenu={assetMenu} onNewChar={newCharacter} />
       </aside>
 
       <Timeline project={project} openId={doc?.id} picked={nav?.where === 'timeline' ? nav.index : null} onPick={pickTimeline} onAsset={addAssetToFrame}
-        onChange={(t) => { setTimeline(t); if (nav?.where === 'timeline') setNav(null) }} onAddFrame={addToTimeline}
-        onMenu={(e, id) => frameMenu(e, id, true)} onDuration={setDuration} onExport={() => setExporting(true)} onPlay={() => playTimeline()}
-        onion={onion} onOnion={setOnion} onTween={tweenMenu} />
+        onChange={(t) => { setTimeline(t); if (nav?.where === 'timeline') setNav(null) }} onAddFrame={addToTimeline} onArchive={archiveFrame}
+        onMenu={frameMenu} onDuration={setDuration} onExport={() => setExporting(true)} onPlay={() => playTimeline()}
+        onion={onion} onOnion={setOnion} onTween={tweenMenu}
+        onNew={() => newFrame().catch((e) => setStatus(`Could not make a frame: ${(e as Error).message}`))} onImport={importFiles}
+        dupName={doc?.kind === 'frames' ? doc.name : null}
+        onDuplicate={() => doc?.kind === 'frames' && duplicateFrame(doc.id, true).catch((e) => setStatus(`Could not duplicate: ${(e as Error).message}`))}
+        onDelete={() => doc?.kind === 'frames' && deleteFrame(doc.id)} onArchived={() => setArchive(true)} />
+      {archive && project && (
+        <ArchiveDialog frames={project.frames.filter((f) => !project.timeline.includes(f.id))}
+          openName={doc?.kind === 'frames' && project.timeline.includes(doc.id) ? short(doc.name, 22) : null}
+          onAdd={unarchive} onOpen={(id) => { setArchive(false); pickFrame(id) }} onDelete={deleteFrame} onClose={() => setArchive(false)} />
+      )}
 
       {adjust && doc && (
         <div className="am">
@@ -2340,48 +2340,6 @@ function LayerRow({ layer, active, live, dropMark, pegsOff, onSelect, onToggle, 
   )
 }
 
-function FramesPanel({ project, frames, sort, onSort, openId, picked, onPick, onImport, onNew, onDelete, onMenu, onAsset, dupId, onDuplicate }: {
-  project: Project | null; frames: FrameInfo[]; sort: FrameSort; onSort: (s: FrameSort) => void
-  onMenu: (e: React.MouseEvent, id: string) => void; onAsset: (frameId: string, assetId: string) => void
-  /** the frame the Duplicate button copies: the open one, else the one picked in the list */
-  dupId: string | null; onDuplicate: (id: string) => void
-  openId?: string; picked: string | null; onPick: (id: string) => void
-  onImport: (f: FileList | File[]) => void; onNew: () => void; onDelete: (id: string) => void
-}) {
-  const [over, setOver] = useState(false)
-  const shotOf = new Map(project?.timeline.map((id, i) => [id, i + 1]))
-  return (
-    <section className={`ed-panel ed-frames ${over ? 'drop' : ''}`}
-      onDragOver={(e) => { if (e.dataTransfer.types.includes('Files')) { e.preventDefault(); setOver(true) } }}
-      onDragLeave={() => setOver(false)}
-      onDrop={(e) => { setOver(false); if (e.dataTransfer.files.length) { e.preventDefault(); onImport(e.dataTransfer.files) } }}>
-      <div className="ed-panel-head">
-        <span>Project frames <em>{frames.length}</em></span>
-        <select className="ed-sort" value={sort} onChange={(e) => onSort(e.target.value as FrameSort)} title="Sort frames">
-          {SORTS.map((s) => <option key={s.value} value={s.value}>{s.label}</option>)}
-        </select>
-        <button className="ed-icon" onClick={onNew} disabled={!project} title="New blank frame"><FilePlus2 size={15} /></button>
-        <button className="ed-icon" onClick={() => dupId && onDuplicate(dupId)} disabled={!dupId}
-          title={dupId ? `Duplicate “${frames.find((f) => f.id === dupId)?.name ?? 'the frame'}” (the copy opens)` : 'Duplicate frame: open or pick a frame first'}>
-          <Copy size={14} />
-        </button>
-        <label className="ed-icon" title="Import images as frames (or drop files here)">
-          <ImagePlus size={15} /><input type="file" accept="image/png,image/jpeg" multiple hidden onChange={(e) => e.target.files && onImport(e.target.files)} />
-        </label>
-        <button className="ed-icon" onClick={() => openId && onDelete(openId)} disabled={!openId} title="Delete the open frame (moves it to .trash)"><Trash2 size={14} /></button>
-      </div>
-      <div className="ed-frame-grid">
-        {frames.map((f) => (
-          <FrameThumb key={f.id} f={f} open={f.id === openId} picked={f.id === picked} shot={shotOf.get(f.id)}
-            onClick={() => onPick(f.id)} onContextMenu={(e) => onMenu(e, f.id)} onAsset={(a) => onAsset(f.id, a)}
-            onDragStart={(e) => { e.dataTransfer.setData('text/frame-id', f.id); e.dataTransfer.effectAllowed = 'copy' }} />
-        ))}
-      </div>
-      <p className="ed-hint ed-frames-hint">Click to open · arrow keys move · drag onto the timeline · drop an asset on a frame to add it as a layer</p>
-    </section>
-  )
-}
-
 /** Drop target for an asset dragged from Project assets onto a frame's thumbnail (lit while it is over it). */
 function useAssetDrop(onAsset?: (assetId: string) => void) {
   const [hot, setHot] = useState(false)
@@ -2398,22 +2356,6 @@ function useAssetDrop(onAsset?: (assetId: string) => void) {
       },
     },
   }
-}
-
-function FrameThumb({ f, open, picked, shot, onClick, onContextMenu, onDragStart, onAsset }: {
-  f: FrameInfo; open: boolean; picked: boolean; shot?: number; onClick: () => void; onContextMenu: (e: React.MouseEvent) => void
-  onDragStart: (e: React.DragEvent) => void; onAsset?: (assetId: string) => void
-}) {
-  const drop = useAssetDrop(onAsset)
-  return (
-    <figure className={`ed-thumb ${open ? 'open' : ''} ${picked ? 'picked' : ''} ${drop.hot ? 'asset-over' : ''}`} data-id={f.id} draggable onClick={onClick}
-      onContextMenu={onContextMenu} onDragStart={onDragStart} {...drop.props} title={`${f.name} (drop an asset here to add it as a layer)`}>
-      <div className="ed-thumb-img" style={{ aspectRatio: `${f.width} / ${f.height}` }}>
-        {f.thumb && <img src={f.thumb} alt="" draggable={false} />}
-      </div>
-      <figcaption>{shot && <b className="ed-shot" title={`Shot ${shot} on the timeline`}>T{shot}</b>}<span>{f.name}</span></figcaption>
-    </figure>
-  )
 }
 
 /** A shot on the timeline; an asset dropped on it is added to that frame as a layer. */
@@ -2454,8 +2396,11 @@ function Duration({ seconds, onChange }: { seconds: number; onChange: (s: number
 }
 
 type OnionState = { prev: boolean; next: boolean; opacity: number }
-function Timeline({ project, openId, picked, onPick, onChange, onAddFrame, onMenu, onDuration, onExport, onPlay, onAsset, onion, onOnion, onTween }: {
+function Timeline({ project, openId, picked, onPick, onChange, onAddFrame, onArchive, onMenu, onDuration, onExport, onPlay, onAsset, onion, onOnion, onTween,
+  onNew, onImport, dupName, onDuplicate, onDelete, onArchived }: {
   onion: OnionState; onOnion: (o: Partial<OnionState>) => void; onTween: (e: React.MouseEvent) => void
+  onArchive: (id: string) => void; onNew: () => void; onImport: (f: FileList | File[]) => void
+  dupName: string | null; onDuplicate: () => void; onDelete: () => void; onArchived: () => void
   project: Project | null; openId?: string; picked: number | null; onPick: (i: number) => void; onChange: (t: string[]) => void
   onAddFrame: (frameId: string, at: number) => void; onMenu: (e: React.MouseEvent, id: string) => void
   onDuration: (id: string, seconds: number) => void; onExport: () => void; onPlay: () => void; onAsset: (frameId: string, assetId: string) => void
@@ -2487,13 +2432,25 @@ function Timeline({ project, openId, picked, onPick, onChange, onAddFrame, onMen
     else return
     onChange(next)
   }
-  const remove = (i: number) => { const next = [...timeline]; next.splice(i, 1); onChange(next) }
+  const remove = (i: number) => onArchive(timeline[i])
+  const archived = (project?.frames.length ?? 0) - timeline.length
+  const [files, setFiles] = useState(false) // (pictures dragged over: they become frames)
 
   return (
     <section className="ed-timeline">
       <div className="ed-panel-head">
         <span>Timeline <em>{timeline.length} shot{timeline.length === 1 ? '' : 's'}{project && timeline.length ? ` · ${fmtTime(runtime(project))}` : ''}</em></span>
-        <span className="ed-hint">Click to open · ← → scrub · drag frames in from Project frames · drag to reorder · Delete removes · click a length to change it</span>
+        <span className="ed-tl-tools">
+          <button className="ed-icon" onClick={onNew} disabled={!project} title="New frame, after the open one"><FilePlus2 size={15} /></button>
+          <button className="ed-icon" onClick={onDuplicate} disabled={!dupName} title={dupName ? `Duplicate “${dupName}” (the copy is next, and opens)` : 'Duplicate: open a frame first'}><Copy size={14} /></button>
+          <label className="ed-icon" title="Import pictures as frames, after the open one (or drop them on the timeline)">
+            <ImagePlus size={15} /><input type="file" accept="image/png,image/jpeg" multiple hidden onChange={(e) => { if (e.target.files) onImport(e.target.files); e.target.value = '' }} />
+          </label>
+          <button className="ed-icon" onClick={onDelete} disabled={!dupName} title={dupName ? `Delete “${dupName}” (moves it to the project's .trash folder)` : 'Delete: open a frame first'}><Trash2 size={14} /></button>
+          <button className="ed-btn ed-archived" onClick={onArchived} disabled={!project} title="The frames off the timeline: find them, and put them back">
+            <Archive size={14} /> Archived{archived > 0 ? <em>{archived}</em> : null}</button>
+        </span>
+        <span className="ed-hint">Click to open · ← → scrub · drag to reorder · Delete archives · click a length to change it</span>
         <span className="ed-onion" title="Onion skins: the frames either side of the open one on the timeline, shown see-through over it">
           <button className={`ed-btn ed-onion-prev ${onion.prev ? 'on' : ''}`} aria-pressed={onion.prev} onClick={() => onOnion({ prev: !onion.prev })}
             title="Onion skin of the frame before (red)">◀ Onion</button>
@@ -2512,14 +2469,15 @@ function Timeline({ project, openId, picked, onPick, onChange, onAddFrame, onMen
           <Film size={14} /> Export…
         </button>
       </div>
-      <div className="ed-strip" ref={strip}
+      <div className={`ed-strip ${files ? 'drop' : ''}`} ref={strip}
         onDragOver={(e) => {
+          if (e.dataTransfer.types.includes('Files')) { e.preventDefault(); setFiles(true); return }
           if (!e.dataTransfer.types.includes('text/frame-id') && !e.dataTransfer.types.includes('text/timeline-index')) return
           e.preventDefault()
           setInsertAt(indexAt(e.clientX))
         }}
-        onDragLeave={(e) => { if (!strip.current?.contains(e.relatedTarget as Node)) setInsertAt(null) }}
-        onDrop={onDrop}>
+        onDragLeave={(e) => { if (!strip.current?.contains(e.relatedTarget as Node)) { setInsertAt(null); setFiles(false) } }}
+        onDrop={(e) => { setFiles(false); if (e.dataTransfer.files.length) { e.preventDefault(); setInsertAt(null); return onImport(e.dataTransfer.files) } onDrop(e) }}>
         {timeline.map((id, i) => {
           const f = frames.get(id)
           return (
@@ -2534,13 +2492,13 @@ function Timeline({ project, openId, picked, onPick, onChange, onAddFrame, onMen
                 </div>
                 <figcaption><b>{i + 1}</b> <span>{f?.name ?? '(missing)'}</span>
                   <Duration seconds={project?.durations[id] ?? 2} onChange={(s) => onDuration(id, s)} /></figcaption>
-                <button className="ed-clip-x" onClick={(e) => { e.stopPropagation(); remove(i) }} title="Remove from the timeline"><X size={11} /></button>
+                <button className="ed-clip-x" onClick={(e) => { e.stopPropagation(); remove(i) }} title="Archive: off the timeline (Archived… brings it back)"><X size={11} /></button>
               </Clip>
             </div>
           )
         })}
         {insertAt === timeline.length && <div className="ed-insert" />}
-        {!timeline.length && <div className="ed-strip-empty">Drag frames here to build the animatic</div>}
+        {!timeline.length && <div className="ed-strip-empty">{archived ? 'No frames on the timeline: New frame, or bring some back from Archived…' : 'New frame (or drop pictures here) to start the board'}</div>}
       </div>
     </section>
   )
@@ -2589,8 +2547,8 @@ function AdjustPreview({ doc, layerId, preview }: { doc: FrameDoc; layerId: stri
   return <div className="am-picture"><canvas ref={ref} /></div>
 }
 
-/** A brief flash over the panel Ctrl+V pastes into (Layers, Project frames, Project assets). */
-const PASTE_PANEL: Record<PasteTo, string> = { layers: '.ed-layers', frames: '.ed-frames', assets: '.ed-assets' }
+/** A brief flash over the panel Ctrl+V pastes into (Layers, the timeline, Project assets). */
+const PASTE_PANEL: Record<PasteTo, string> = { layers: '.ed-layers', frames: '.ed-timeline', assets: '.ed-assets' }
 function flashPanel(to: PasteTo) {
   const el = document.querySelector<HTMLElement>(PASTE_PANEL[to])
   if (!el) return

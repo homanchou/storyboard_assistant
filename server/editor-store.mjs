@@ -467,7 +467,17 @@ export class EditorStore {
       list.splice(at > 0 ? at : list.length, 0, fid)
       p.reorder(list)
     })
+    if (kind === 'frames') this.stageFrame(id, fid, after)
     return this.frame(id, fid, kind)
+  }
+
+  /** A new frame goes on the timeline: right after `after` when that is on it, else at the end. (Frames off the
+   *  timeline are archived.) */
+  stageFrame(id, fid, after) {
+    const ids = this.p(id).timeline().map((r) => r.frame_id)
+    const i = after ? ids.indexOf(safeName(after)) : -1
+    ids.splice(i >= 0 ? i + 1 : ids.length, 0, fid)
+    this.setTimeline(id, ids)
   }
 
   /** A copy of a document (all its layers), listed right after it. */
@@ -488,6 +498,7 @@ export class EditorStore {
       list.splice(list.indexOf(src.id) + 1, 0, nid)
       p.reorder(list)
     })
+    if (kind === 'frames') this.stageFrame(id, nid, src.id)
     return this.frame(id, nid, kind)
   }
 
