@@ -1099,3 +1099,7 @@ input.inline-name { font: inherit; min-width: 0; width: 100%; padding: 1px 4px; 
 /* a layer's opacity: right under the Layers header */
 .ed-opacity.ed-opacity-top { border-top: 0; border-bottom: 1px solid var(--ed-line); }
 .ed-opacity:empty { display: none; }
+
+/* a 3D thing's inspector: its position and rotation, typed */
+.ch-inspect { display: flex; flex-direction: column; gap: 6px; margin-bottom: 8px; }
+.ch-inspect-label { display: block; font-size: 11px; font-weight: 600; color: var(--ed-dim, #8a8f98); text-transform: uppercase; letter-spacing: .04em; margin-bottom: 2px; }

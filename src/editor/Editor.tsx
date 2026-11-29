@@ -1633,14 +1633,14 @@ export default function Editor() {
     setStatus(`${l.name} is now ${fmtDist(l.depth ?? 0)} from the camera, ${heightNote(l.smart.pos[1] - ground)}`)
   }
   /** A character (a prop) moved or turned in 3D (the camera tool's gizmo): its layers go along, as when dragged. */
-  const placeAnchor = (l: Layer, pos: V3, yaw: number, tilt?: [number, number], undo = `Move ${l.name}`) => {
+  const placeAnchor = (l: Layer, pos: V3, yaw: number, tilt?: [number, number], undo = `Move ${l.name}`, snap = true) => {
     const d = docRef.current
     const sm = d && sceneOf(d)?.smart
     if (!d || (l.smart?.kind !== 'char' && l.smart?.kind !== 'prop') || sm?.kind !== '3d') return
     pushUndo(undo)
     const pose = poseOf(sm), ground = sm.ground ?? 0
     const F0 = feetAt(l.smart, pose, d), z0 = l.depth ?? 1, was = l.smart.pos, turn = yaw - yawOf(l.smart, pose)
-    l.smart = { ...l.smart, pos: [pos[0], snapFloor(pos[1], ground), pos[2]], yaw, tilt: tidyTilt(tilt) }
+    l.smart = { ...l.smart, pos: [pos[0], snap ? snapFloor(pos[1], ground) : pos[1], pos[2]], yaw, tilt: tidyTilt(tilt) }
     redrawChar(d, l)
     const F2 = feetAt(l.smart, pose, d), k = z0 / (l.depth ?? z0)
     if (F0.z > 0 && F2.z > 0) {
@@ -1651,11 +1651,16 @@ export default function Editor() {
     bump() // (the panel's height)
     setStatus(`${l.name} is now ${fmtDist(l.depth ?? 0)} from the camera, ${heightNote(l.smart.pos[1] - ground)}`)
   }
+  /** A set piece, character or prop placed from its inspector (numbers typed): as the gizmo does, but no floor snap. */
+  const inspectPlace = (l: Layer, pos: V3, yaw: number, tilt: [number, number]) => {
+    if (l.smart?.kind === 'set') void placeSet(l, pos, yaw, tilt)
+    else placeAnchor(l, pos, yaw, tilt, `Move ${l.name}`, false)
+  }
   const setStance = (l: Layer, stance: Stance) => {
     const d = docRef.current
-    if (!d || l.smart?.kind !== 'char' || stanceOf(l.smart.stance) === stance) return
+    if (!d || l.smart?.kind !== 'char' || (stanceOf(l.smart.stance) === stance && !l.smart.tilt)) return
     pushUndo('Stance')
-    l.smart = { ...l.smart, stance }
+    l.smart = { ...l.smart, stance, tilt: undefined } // (a pose stands upright again: only its turn about the upright stays)
     redrawChar(d, l)
     changed(l)
   }
@@ -2507,6 +2512,15 @@ export default function Editor() {
             const st = ch?.smart?.kind === 'set' ? ch.smart : null
             return (
               <div className="ed-opacity">
+                {ch && active === ch && (sm || pr || st) && (() => { // (a 3D thing's folder: where it is and how it is turned)
+                  const sc = sceneOf(doc!)?.smart
+                  if (sc?.kind !== '3d') return null
+                  const o = (sm ?? pr ?? st)!, g = st ? 0 : sc.ground ?? 0
+                  const yaw = st ? st.yaw ?? 0 : yawOf(o, poseOf(sc)), tilt: [number, number] = o.tilt ?? [0, 0]
+                  return <Inspector3D key={ch.id} pos={o.pos} up={o.pos[1] - g} yaw={yaw} tilt={tilt}
+                    onPos={(i, m) => { const p = [...o.pos] as V3; p[i] = i === 1 ? m + g : m; inspectPlace(ch, p, yaw, tilt) }}
+                    onRot={(i, r) => i === 1 ? inspectPlace(ch, o.pos, r, tilt) : inspectPlace(ch, o.pos, yaw, (i === 0 ? [r, tilt[1]] : [tilt[0], r]) as [number, number])} />
+                })()}
                 {ch && sm ? (active === ch && ( // (a character's folder: its pose)
                   <div className="ch-panel">
                     <div className="ed-seg ch-stances" role="group" aria-label="Stance">
@@ -3159,6 +3173,48 @@ const SNAP_FLOOR = 0.15
 const snapFloor = (y: number, ground: number) => (Math.abs(y - ground) < SNAP_FLOOR ? ground : y)
 const heightNote = (h: number) => (Math.abs(h) < 1e-4 ? 'on the floor' : h > 0 ? `${fmtDist(h)} above the floor` : `${fmtDist(-h)} below the floor`)
 
+/** A set piece's, character's or prop's place and turn, typed: X, Y (up from the floor) and Z; turns about X, Y (the
+ *  upright: which way it faces) and Z, in degrees. */
+function Inspector3D({ pos, up, yaw, tilt, onPos, onRot }: {
+  pos: V3; up: number; yaw: number; tilt: [number, number]; onPos: (i: 0 | 1 | 2, m: number) => void; onRot: (i: 0 | 1 | 2, rad: number) => void
+}) {
+  const rot = [tilt[0], yaw, tilt[1]]
+  return (
+    <div className="ch-inspect">
+      <div className="ch-inspect-row"><span className="ch-inspect-label">Position</span>
+        <div className="ch-size">
+          <DistInput label="X" value={pos[0]} signed onChange={(m) => onPos(0, m)} />
+          <DistInput label="Y (up)" value={up} signed onChange={(m) => onPos(1, m)} />
+          <DistInput label="Z" value={pos[2]} signed onChange={(m) => onPos(2, m)} />
+        </div>
+      </div>
+      <div className="ch-inspect-row"><span className="ch-inspect-label">Rotation</span>
+        <div className="ch-size">
+          {(['X', 'Y', 'Z'] as const).map((a, i) => (
+            <DegInput key={a} label={a} rad={rot[i]} onChange={(r) => onRot(i as 0 | 1 | 2, r)} />
+          ))}
+        </div>
+      </div>
+    </div>
+  )
+}
+/** An angle typed in degrees (shown from -180 to 180). */
+function DegInput({ label, rad, onChange }: { label: string; rad: number; onChange: (rad: number) => void }) {
+  const deg = (() => { let v = ((rad * 180) / Math.PI) % 360; if (v > 180) v -= 360; if (v <= -180) v += 360; return Math.round(v * 10) / 10 })()
+  const [text, setText] = useState<string | null>(null)
+  const commit = () => {
+    const n = text === null ? NaN : Number(text.replace(/°/g, '').trim())
+    setText(null)
+    if (Number.isFinite(n) && Math.abs(n - deg) > 1e-3) onChange((n * Math.PI) / 180)
+  }
+  return (
+    <label className="ch-dist"><span>{label}</span>
+      <input type="text" inputMode="decimal" value={text ?? `${deg}°`} onFocus={(e) => { setText(String(deg)); e.currentTarget.select() }}
+        onChange={(e) => setText(e.target.value)} onBlur={commit}
+        onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur(); else if (e.key === 'Escape') { setText(null); e.currentTarget.blur() } }} />
+    </label>
+  )
+}
 function DistInput({ label, value, onChange, signed }: { label: string; value: number; onChange: (m: number) => void; signed?: boolean }) {
   const [text, setText] = useState<string | null>(null)
   const commit = () => {
