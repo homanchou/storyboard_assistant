@@ -6,7 +6,11 @@
  * on the hip closes off between the arm and the body is 2 (in through the arm's outer line, out through its inner
  * one). A region an even number of lines deep that is big next to the figure is such a gap: it is left empty, like the
  * outside. Small ones (eyes, a mouth, a collar, a button) are details and are filled with the rest.
+ *
+ * First the lines' gaps are closed (gapclose.ts): an outline left open would let the outside in. A region whose rim is
+ * mostly those bridges is not a gap the drawing closes off, and is filled.
  */
+import { closeGaps } from './gapclose'
 
 /** Any of `m` within r px (a square), as a new mask. */
 export function dilate(m: Uint8Array, w: number, h: number, r: number) {
@@ -35,13 +39,17 @@ export function dilate(m: Uint8Array, w: number, h: number, r: number) {
 
 /** A gap between parts is left empty when it is at least this share of the figure's area (details are smaller). */
 export const MIN_GAP_SHARE = 0.02
+/** ...and when no more than this share of its rim is bridges over the lines' gaps. */
+const MAX_BRIDGED_RIM = 0.15
 
 /** Where the tone goes (1) for lines `ink` (1: drawn), `gap` px gaps bridged; null when the lines close no shape. */
-export function toneMask(ink: Uint8Array, w: number, h: number, gap = 4, minGap = MIN_GAP_SHARE): Uint8Array | null {
+export function toneMask(drawn: Uint8Array, w: number, h: number, gap = 4, minGap = MIN_GAP_SHARE, close = true): Uint8Array | null {
   const N = w * h
   let inked = 0
-  for (let i = 0; i < N; i++) inked += ink[i]
+  for (let i = 0; i < N; i++) inked += drawn[i]
   if (!inked) return null
+  const bridge = close ? closeGaps(drawn, w, h) : null
+  const ink = bridge ? Uint8Array.from(drawn, (v, i) => v | bridge[i]) : drawn
   const wall = dilate(ink, w, h, gap)
 
   // the regions between the (thickened) lines
@@ -108,9 +116,12 @@ export function toneMask(ink: Uint8Array, w: number, h: number, gap = 4, minGap 
   for (let k = 0; k < q.length; k++) for (const b of next[q[k]]) if (depth[b] < 0) { depth[b] = depth[q[k]] + 1; q.push(b) }
   let figure = 0
   for (let r = 0; r < n; r++) if (depth[r] !== 0) figure += area[r]
+  // how much of each region's rim is bridges (gaps closed), not drawn lines
+  const rim = new Float64Array(n), rimB = new Float64Array(n)
+  if (bridge) for (let i = 0; i < N; i++) if (lab[i] < 0 && own[i] >= 0) { rim[own[i]]++; if (bridge[i] && !drawn[i]) rimB[own[i]]++ }
   const empty = new Uint8Array(n)
   for (let r = 0; r < n; r++)
-    empty[r] = depth[r] === 0 || (depth[r] > 0 && depth[r] % 2 === 0 && area[r] >= Math.max(150, figure * minGap)) ? 1 : 0
+    empty[r] = depth[r] === 0 || (depth[r] > 0 && depth[r] % 2 === 0 && area[r] >= Math.max(150, figure * minGap) && rimB[r] <= MAX_BRIDGED_RIM * rim[r]) ? 1 : 0
 
   // the tone: everything but the empty regions, shrunk back by the gap (the thickening grew them past the lines)
   const out = new Uint8Array(N)
