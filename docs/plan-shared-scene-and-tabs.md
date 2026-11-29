@@ -97,22 +97,26 @@ The tabs sit at the top, in this order, after the project menu. They replace tod
 - **Top bar:** the Image menu (adjustments and filters) shows only in this tab.
 - **Bottom:** the timeline, with onion skins and Insert tween.
 
-### Preview: watching it as a flipbook
-- **Centre:** a large player.
-  - Animatic or Previz.
-  - Play and pause; scrub; loop; space plays.
-  - The timeline below highlights the shot that is playing.
-- **Dialogue and action:** the shot notes for each shot are edited here, beside the player. Today they sit under the frame in the editor; they move here.
-- **Shot length:** each shot's length is edited here too, as on the timeline now.
-- **"Stand-ins" switch:** turns all stand-ins on or off. It applies to playback and to exports, and is kept with the project.
-- **Export:** video and PDF, moved here from the timeline header.
+### Preview: work on every frame at once (as built)
+- **The list:** every shot on the timeline, each with its picture, its dialogue and its action, typed straight in.
+  - "Only shots without dialogue" keeps the shots that had none when it was ticked.
+  - Clicking a picture opens that frame in Storyboarding.
+- **Bulk actions:** "Fill tones in every frame" (every character in every timeline frame).
+- **Play:** opens the player over the editor (Animatic or Previz), from the open shot.
+- **Show stand-ins:** applies to playback and exports.
+- **Export.**
+
+### Drawing and 3D never mix (as built)
+- 3D Scout lets go of a drawn layer. Moving the camera moves everything, and picking a 3D object (in the view or in Layers) puts the gizmo on it.
+- Storyboarding lets go of a set, character or prop, and picks the top drawn layer.
+- Picking a drawn layer from 3D Scout goes to Storyboarding.
 
 ### Switching rules
 - **Picking a layer:**
   - a set, character or prop (in Layers or in the view) → 3D Scout;
   - a drawn layer, or a picture-asset layer (a flat image placed by its corners) → Storyboarding.
 - **Switching frames keeps the tab you're in.**
-- **Preview never switches on its own.** Picking a shot there only changes which shot is shown.
+- **Preview never switches on its own.**
 - The last tab is remembered per project.
 - **Keys:** Ctrl+1, Ctrl+2 and Ctrl+3 for the three tabs. (Today's tool keys keep working within Storyboarding.)
 
