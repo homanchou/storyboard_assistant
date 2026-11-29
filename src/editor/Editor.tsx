@@ -483,6 +483,13 @@ export default function Editor() {
         if (c.smart?.kind === 'set') restage(d).then(() => docRef.current === d && changed()).catch((e) => setStatus(`Could not redraw the sets: ${(e as Error).message}`))
         setStatus(`Deleted ${c.name}${kids.length ? ` and the ${kids.length} layer${kids.length > 1 ? 's' : ''} inside it` : ''}. Ctrl+Z brings it back`)
       }
+      const others = isObject(c) ? new Set(objects.find((o) => o.id === objectOf(c))?.frames.map((f) => f.frame).filter((f) => f !== d.id)).size : 0
+      if (others) {
+        const drawn = kids.some((k) => alphaBox(k.canvas)) ? ' The drawings inside it go with it.' : ''
+        return setAsk({ title: `Delete ${c.name}?`, text: `${c.name} is in ${others} other frame${others === 1 ? '' : 's'} too: delete it here only, or from every frame (${others + 1})?${drawn}`,
+          buttons: [{ label: 'Only this frame', danger: true, run: go }, { label: `Every frame (${others + 1})`, danger: true, run: () => removeEverywhere(c) },
+            { label: 'Cancel', run: () => {} }] })
+      }
       if (!kids.some((k) => alphaBox(k.canvas))) return go()
       return setAsk({ title: `Delete ${c.name} from this frame?`, text: `The drawings inside ${c.name} (${kids.length} layer${kids.length > 1 ? 's' : ''}) go with it. Ctrl+Z brings them back.`,
         buttons: [{ label: `Delete ${c.name} and drawings`, danger: true, run: go }, { label: 'Cancel', run: () => {} }] })
@@ -1671,14 +1678,12 @@ export default function Editor() {
       setStatus(`${o.name} is in this frame now, where it stands in "${short(p.frames.find((f) => f.id === src.frame)?.name ?? 'another frame', 24)}": move it here as you like`)
     } catch (e) { setStatus(`Could not bring in ${o.name}: ${(e as Error).message}`) }
   }
-  /** A set piece, character or prop out of every frame that has it (with the drawings inside it there). */
-  const deleteEverywhere = (c: Layer) => {
+  /** A set piece, character or prop out of every frame that has it (with the drawings inside it there). Asked first
+   *  (deleteLayer). */
+  const removeEverywhere = async (c: Layer) => {
     const p = projectRef.current
     if (!p || !isObject(c)) return
-    const o = objectOf(c), n = objects.find((x) => x.id === o)?.frames.length ?? 1
-    setAsk({ title: `Delete ${c.name} from every frame?`,
-      text: `${c.name} is in ${n} frame${n === 1 ? '' : 's'}. It goes from all of them, with the drawings inside it there. Ctrl+Z brings it back in the open frame only.`,
-      buttons: [{ label: `Delete from ${n} frame${n === 1 ? '' : 's'}`, danger: true, run: async () => {
+    const o = objectOf(c)
         setBusy(`Deleting ${c.name} from every frame`)
         try {
           await flushSave()
@@ -1704,7 +1709,6 @@ export default function Editor() {
           setObjects(await api.objects(p.slug))
           setStatus(`Deleted ${c.name} from ${ids.size} frame${ids.size === 1 ? '' : 's'}`)
         } catch (e) { setStatus(`Could not delete ${c.name} everywhere: ${(e as Error).message}`) } finally { setBusy('') }
-      } }, { label: 'Cancel', run: () => {} }] })
   }
   /** The character dialog: a new character, or one to change. */
   const newCharacter = () => {
@@ -2346,29 +2350,13 @@ export default function Editor() {
                 ) : ch && st ? (
                   <div className="ch-panel">
                     <p className="ed-hint">{active === ch
-                      ? <>A set piece in the frame's world. Its layers start at {fmtDist(ch.depth ?? DEFAULT_DEPTH)} from the camera (the middle of the set); each can have its own depth.</>
+                      ? <>{ch.name}, a set piece. Move or turn it with the gizmo in the view. Its layers start at {fmtDist(ch.depth ?? DEFAULT_DEPTH)} from the camera (the middle of the set); each can have its own depth.</>
                       : <>Inside {ch.name}: it goes where {ch.name} goes.</>}</p>
-                    {active === ch ? (
-                      <div className="ch-size">
-                        <DistInput key={`${ch.id}x${st.pos[0]}`} label="Left–right" value={st.pos[0]} signed onChange={(m) => placeSet(ch, [m, st.pos[1], st.pos[2]], st.yaw)} />
-                        <DistInput key={`${ch.id}z${st.pos[2]}`} label="Back–front" value={st.pos[2]} signed onChange={(m) => placeSet(ch, [st.pos[0], st.pos[1], m], st.yaw)} />
-                        <DistInput key={`${ch.id}y${st.pos[1]}`} label="Height" value={st.pos[1]} signed onChange={(m) => placeSet(ch, [st.pos[0], m, st.pos[2]], st.yaw)} />
-                        <label className="ch-dist"><span>Turn °</span>
-                          <input key={`${ch.id}t${st.yaw}`} type="number" step={15} defaultValue={Math.round((st.yaw * 180) / Math.PI)}
-                            onBlur={(e) => { const v = Number(e.target.value); if (Number.isFinite(v) && Math.abs((v * Math.PI) / 180 - st.yaw) > 1e-4) placeSet(ch, st.pos, (v * Math.PI) / 180) }}
-                            onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur() }} /></label>
-                      </div>
-                    ) : hasScene && <DepthBox key={active.id} value={active.depth} picking={picking} onPick={() => setPicking((x) => !x)}
+                    {active !== ch && hasScene && <DepthBox key={active.id} value={active.depth} picking={picking} onPick={() => setPicking((x) => !x)}
                       onStart={() => pushUndo('Layer depth')} onChange={(m) => setDepth(active, m)} />}
                   </div>
                 ) : hasScene && <DepthBox key={active.id} value={active.depth} picking={picking} onPick={() => setPicking((x) => !x)}
                   onStart={() => pushUndo('Layer depth')} onChange={(m) => setDepth(active, m)} />}
-                {ch && active === ch && isObject(ch) && (() => {
-                  const n = objects.find((o) => o.id === objectOf(ch))?.frames.length ?? 1
-                  return <button className="ed-btn ed-del-all" onClick={() => deleteEverywhere(ch)}
-                    title={`Take ${ch.name} out of every frame (${n}), with the drawings inside it there. The trash button above takes it out of this frame only.`}>
-                    <Trash2 size={14} /> Delete from every frame{n > 1 ? ` (${n})` : ''}…</button>
-                })()}
               </div>
             )
           })()}

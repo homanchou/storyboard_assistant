@@ -70,6 +70,18 @@ export const MOVES: MoveDef[] = [
     glyph: <><circle cx="12" cy="12" r="3.5" /><rect x="7" y="7" width="10" height="10" rx="2" /><path d="M5 8 A8.5 8.5 0 0 1 16 4" />{head(16, 4, 20)}</> },
 ]
 
+/** A pad of the camera pane: one move, or two (the drag's sideways part drives `x`, its up/down part `y`). */
+export type Pad = { name: string; x?: MoveDef; y?: MoveDef; glyph: ReactNode }
+const mv = (k: keyof CamMoves) => MOVES.find((d) => d.key === k)!
+export const PADS: Pad[] = [
+  { name: 'Pan / Tilt', x: mv('pan'), y: mv('tilt'), glyph: <>{TOP}<path d="M4 9 A9 9 0 0 1 20 9" />{head(4, 9, 115)}{head(20, 9, -115 + 360)}<path d="M12 21 V23" /></> },
+  { name: 'Truck / Pedestal', x: mv('truck'), y: mv('pedestal'), glyph: <>{TOP}<path d="M2 21 H22 M21 3 V8" />{head(2, 21, 180)}{head(22, 21, 0)}{head(21, 3, -90)}</> },
+  { name: 'Arc / Crane', x: mv('arc'), y: mv('crane'), glyph: mv('arc').glyph },
+  { name: 'Dolly', y: mv('dolly'), glyph: mv('dolly').glyph },
+  { name: 'Zoom', x: mv('zoom'), glyph: mv('zoom').glyph },
+  { name: 'Dutch', x: mv('roll'), glyph: mv('roll').glyph },
+]
+
 export const isMoved = (m: CamMoves) => MOVES.some((d) => m[d.key] !== NO_MOVE[d.key])
 
 /** The moves in crew language, e.g. "dolly in 0.40 m, pan R 12°" (for names and the HUD). */
@@ -82,17 +94,17 @@ export function describeMoves(m: CamMoves, s: CamScene) {
 
 /** One drag-to-change camera move: press, drag, release. With a mouse the pointer is locked while dragging (no edge,
  *  no end); a pen or touch drags normally (a pen is absolute: locking it gives no movement and can lose the release). */
-function Scrub({ def, value, scene, onChange }: { def: MoveDef; value: number; scene: CamScene; onChange: (v: number) => void }) {
+function Scrub({ pad, moves, scene, onChange }: { pad: Pad; moves: CamMoves; scene: CamScene; onChange: (m: Partial<CamMoves>) => void }) {
   const [drag, setDrag] = useState(false)
-  const latest = useRef(value)
-  latest.current = value
+  const latest = useRef(moves)
+  latest.current = moves
   const start = (e: React.PointerEvent<HTMLButtonElement>) => {
     if (e.button !== 0) return
     e.preventDefault()
     const el = e.currentTarget
     const id = e.pointerId
     const mouse = e.pointerType === 'mouse'
-    let v = latest.current
+    const v = { ...latest.current }
     let lx = e.clientX, ly = e.clientY
     setDrag(true)
     try { el.setPointerCapture(id) } catch { /* (the window listeners below follow the drag anyway) */ }
@@ -104,10 +116,10 @@ function Scrub({ def, value, scene, onChange }: { def: MoveDef; value: number; s
       lx = ev.clientX
       ly = ev.clientY
       if (!mouse && !ev.buttons) return end() // (a release that was missed: hovering never changes the value)
-      const d = (def.axis === 'x' ? dx : -dy) * (ev.shiftKey ? 0.2 : 1)
-      if (!d) return
-      v = def.step(v, d, scene.depth)
-      onChange(v)
+      const k = ev.shiftKey ? 0.2 : 1, out: Partial<CamMoves> = {}
+      if (pad.x && dx) out[pad.x.key] = v[pad.x.key] = pad.x.step(v[pad.x.key], dx * k, scene.depth)
+      if (pad.y && dy) out[pad.y.key] = v[pad.y.key] = pad.y.step(v[pad.y.key], -dy * k, scene.depth)
+      if (Object.keys(out).length) onChange(out)
     }
     const end = (ev?: PointerEvent) => {
       if (ev && ev.pointerId !== id) return
@@ -125,15 +137,18 @@ function Scrub({ def, value, scene, onChange }: { def: MoveDef; value: number; s
     window.addEventListener('pointercancel', end)
     window.addEventListener('blur', blur)
   }
-  const changed = value !== NO_MOVE[def.key]
+  const defs = [pad.x, pad.y].filter((d): d is MoveDef => !!d)
+  const changed = defs.some((d) => moves[d.key] !== NO_MOVE[d.key])
+  const how = pad.x && pad.y ? `drag left / right to ${pad.x.name.toLowerCase()} (${pad.x.hint}), up / down to ${pad.y.name.toLowerCase()} (${pad.y.hint}); diagonally, both`
+    : `${defs[0].hint}. Drag ${pad.x ? 'left / right' : 'up / down'}`
   return (
-    <button className={`ed-cam-move ${drag ? 'drag' : ''} ${changed ? 'on' : ''} axis-${def.axis}`} onPointerDown={start}
+    <button className={`ed-cam-move ${drag ? 'drag' : ''} ${changed ? 'on' : ''}`} onPointerDown={start}
       style={{ touchAction: 'none' }} // (a pen or finger drags the value; Windows Ink does not take it for a gesture)
-      onDoubleClick={() => onChange(NO_MOVE[def.key])}
-      title={`${def.name}: ${def.hint}. Drag ${def.axis === 'x' ? 'left / right' : 'up / down'} (Shift: fine); double-click resets.`}>
-      <svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">{def.glyph}</svg>
-      <b>{def.name}</b>
-      <span>{def.show(value, scene)}</span>
+      onDoubleClick={() => onChange(Object.fromEntries(defs.map((d) => [d.key, NO_MOVE[d.key]])))}
+      title={`${pad.name}: ${how} (Shift: fine); double-click resets.`}>
+      <svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">{pad.glyph}</svg>
+      <b>{pad.name}</b>
+      <span>{defs.map((d) => d.show(moves[d.key], scene)).join(' · ')}</span>
     </button>
   )
 }
@@ -142,11 +157,13 @@ function Scrub({ def, value, scene, onChange }: { def: MoveDef; value: number; s
 export function CameraControls({ moves, scene, onMoves }: {
   moves: CamMoves; scene: CamScene; onMoves: (m: CamMoves) => void
 }) {
+  const latestMoves = useRef(moves) // (two changes before a render both count)
+  latestMoves.current = moves
   return (
     <>
       <div className="ed-cam-moves">
-        {MOVES.map((d) => (
-          <Scrub key={d.key} def={d} value={moves[d.key]} scene={scene} onChange={(v) => onMoves({ ...moves, [d.key]: v })} />
+        {PADS.map((p) => (
+          <Scrub key={p.name} pad={p} moves={moves} scene={scene} onChange={(m) => { latestMoves.current = { ...latestMoves.current, ...m }; onMoves(latestMoves.current) }} />
         ))}
       </div>
       <p className="ed-hint">Drag a move to change it; the cursor never hits the screen edge. Shift: fine. Double-click: reset. They go on top of where the mouse put the camera.</p>

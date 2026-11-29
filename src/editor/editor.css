@@ -1034,4 +1034,12 @@ body.ed-resizing-y, body.ed-resizing-y * { cursor: row-resize !important; user-s
 .ed-layer.other:hover { opacity: .85; }
 .ed-layer.other .ed-layer-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ed-layer-kind { font-size: 10px; padding: 1px 5px; border-radius: 3px; background: var(--ed-panel-2); color: var(--ed-dim); }
-.ed-btn.ed-del-all { margin-top: 8px; color: #ff8a8d; }
+
+/* the camera pane: lens slider and primes, clipping planes */
+.m3-lens-slider { width: 100%; accent-color: var(--ed-accent); }
+.m3-primes { display: flex; gap: 3px; flex-wrap: wrap; }
+.m3-primes button { flex: 1; min-width: 34px; padding: 3px 0; font-size: 11px; background: var(--ed-panel-2); border: 1px solid var(--ed-line); border-radius: 4px; color: var(--ed-text); cursor: pointer; }
+.m3-primes button.on { background: var(--ed-accent); border-color: var(--ed-accent); color: #fff; }
+.m3-clip { display: flex; gap: 8px; margin-top: 8px; }
+.m3-clip-in { display: flex; flex-direction: column; gap: 2px; flex: 1; font-size: 11px; color: var(--ed-dim); }
+.m3-clip-in input { width: 100%; box-sizing: border-box; padding: 3px 6px; background: var(--ed-panel-2); border: 1px solid var(--ed-line); border-radius: 4px; color: var(--ed-text); }

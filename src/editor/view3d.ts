@@ -301,6 +301,7 @@ export class View3D {
   rig: Rig = { yaw: 0.65, pitch: 0.3, dist: 5, target: new THREE.Vector3(0, 1, 0) }
   moves: CamMoves = { ...NO_MOVE }
   lens = 35
+  clip: { near?: number; far?: number } = {} // the clipping planes (m), when set by hand (else from the scene's size)
   aspect = 16 / 9 // the frame's shape (the shot)
   style: StyleJson = { ...DEFAULT_STYLE }
   selected: THREE.Object3D | null = null
@@ -723,6 +724,9 @@ export class View3D {
     // (not too small inside the model: the far walls need the depth's precision, for edges and to tell them from paper)
     cam.near = Math.max(size / 3000, 0.005, Math.min(this.rig.dist / 200, (toCentre - size) / 2))
     cam.far = Math.max(cam.near * 1000, toCentre + size * 2)
+    if (this.clip.near && this.clip.near > 0) cam.near = this.clip.near
+    if (this.clip.far && this.clip.far > cam.near) cam.far = this.clip.far
+    else if (cam.far <= cam.near) cam.far = cam.near * 1000
     cam.updateProjectionMatrix()
   }
 

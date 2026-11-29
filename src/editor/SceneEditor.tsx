@@ -8,6 +8,7 @@
  *   The mouse: Maya or Blender (a setting); the crew's moves, the lens; the objects with their lights: pick, hide,
  *   move / turn / scale, opacity; the board look.
  */
+import { editDist, parseDist } from './units'
 import { useEffect, useRef, useState } from 'react'
 import { Box, Brush, Check, ChevronDown, ChevronRight, Eye, EyeOff, FilePlus2, Info, Layers, Lightbulb, LightbulbOff, ListTree,
   Loader2, Move3d, Rotate3d, Save, Scaling, Video, X } from 'lucide-react'
@@ -18,7 +19,7 @@ import { alphaBox, isAnchor, sceneOf, shown, DEFAULT_DEPTH, type FrameDoc } from
 import { plant, poseOf } from './cards'
 import { standIn } from './character'
 import * as THREE from 'three'
-import type { Asset, SceneEdits, Smart3D, SmartSet, StyleJson, V3 } from './api'
+import type { Clip, Asset, SceneEdits, Smart3D, SmartSet, StyleJson, V3 } from './api'
 
 const NAV = 'storyboard.nav3d'
 const TAB = 'storyboard.tab3d'
@@ -32,7 +33,7 @@ export type Shot = { canvas: HTMLCanvasElement; zbuf: Float32Array; smart: Smart
 
 /** A camera as compared for changes (whatever order its fields were saved in). */
 const sig = (s: Smart3D) => JSON.stringify([s.rig.yaw, s.rig.pitch, s.rig.dist, s.rig.target, { ...NO_MOVE, ...s.moves }, s.lens,
-  Object.entries(normStyle(s.style)).sort(([a], [b]) => a.localeCompare(b)), s.ground ?? 0].map((v) => (typeof v === 'number' ? Math.round(v * 1e5) / 1e5 : v)))
+  Object.entries(normStyle(s.style)).sort(([a], [b]) => a.localeCompare(b)), s.ground ?? 0, s.clip?.near ?? 0, s.clip?.far ?? 0].map((v) => (typeof v === 'number' ? Math.round(v * 1e5) / 1e5 : v)))
 
 const depthsOf = (x: View3D, pieces: SetPiece[]) => {
   const out: Record<string, number> = {}
@@ -72,7 +73,7 @@ export const GRID_RIG = { yaw: 0, pitch: 0.06, dist: 8, target: [0, 1.15, 0] as 
 
 const camOf = (x: View3D, moves: CamMoves, lens: number, style: StyleJson): Smart3D => {
   const p = x.pose()
-  return { kind: '3d', rig: x.rigJson(), moves, lens, style,
+  return { kind: '3d', rig: x.rigJson(), moves, lens, style, ...(x.clip.near || x.clip.far ? { clip: { ...x.clip } } : {}),
     cam: { pos: p.position.toArray() as V3, quat: p.quaternion.toArray() as [number, number, number, number], vfov: p.vfov, aspect: x.aspect },
     ground: x.floorY() }
 }
@@ -88,6 +89,7 @@ export async function shootSets(pieces: SetPiece[], assets: Asset[], cam: Smart3
     const c = typeof cam === 'object' ? cam : null
     x.moves = { ...NO_MOVE, ...c?.moves }
     x.lens = c?.lens ?? 35
+    x.clip = { ...c?.clip }
     x.style = normStyle(c?.style)
     if (c) x.setRig(c.rig)
     else if (cam === 'grid') x.setRig(GRID_RIG)
@@ -143,6 +145,7 @@ export default function SceneEditor(props: Props) {
   const [, tick] = useState(0)
   const [moves, setMoves] = useState<CamMoves>(start ? { ...NO_MOVE, ...start.moves } : { ...NO_MOVE })
   const [lens, setLens] = useState(start?.lens ?? 35)
+  const [clip, setClip] = useState<Clip>({ ...start?.clip })
   const [style, setStyle] = useState<StyleJson>(() => normStyle(start?.style))
   const [tab, setTab] = useState<Tab>(() => (store.get(TAB) as Tab) || 'camera')
   useEffect(() => { store.set(TAB, tab) }, [tab])
@@ -200,6 +203,7 @@ export default function SceneEditor(props: Props) {
     x.setRig(st.rig)
     setMoves({ ...NO_MOVE, ...st.moves })
     setLens(st.lens)
+    setClip({ ...st.clip })
     setStyle(normStyle(st.style))
     tick((n) => n + 1)
   }
@@ -253,6 +257,7 @@ export default function SceneEditor(props: Props) {
         if (stop) return
         view3.moves = moves
         view3.lens = lens
+        view3.clip = { ...clip }
         view3.style = style
         if (start) view3.setRig(start.rig)
         else view3.home()
@@ -285,10 +290,10 @@ export default function SceneEditor(props: Props) {
   useEffect(() => {
     const x = v.current
     if (!x) return
-    x.moves = moves; x.lens = lens; x.style = style
+    x.moves = moves; x.lens = lens; x.style = style; x.clip = { ...clip }
     x.draw()
     schedule()
-  }, [moves, lens, style]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [moves, lens, style, clip]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // the frame's scene changed elsewhere (an undo): the view follows
   useEffect(() => {
@@ -494,7 +499,17 @@ export default function SceneEditor(props: Props) {
             </label>
             {help && <NavHelp nav={nav} live={!!live} onClose={() => setHelp(false)} />}
             <CameraControls moves={moves} scene={{ depth: x?.rig.dist ?? 5, mm: lens }} onMoves={setMoves} />
-            <LensInput lens={lens} zoom={moves.zoom} onLens={setLens} />
+            <div className="m3-lens-wrap">
+              <LensInput lens={lens} zoom={moves.zoom} onLens={setLens} />
+              <input className="m3-lens-slider" type="range" min={12} max={200} value={Math.min(200, Math.max(12, lens))} onChange={(e) => setLens(Number(e.target.value))}
+                title="The lens: drag for wider (left) or longer (right)" />
+              <div className="m3-primes">{PRIMES.map((mm) => <button key={mm} className={Math.round(lens) === mm ? 'on' : ''} onClick={() => setLens(mm)}
+                title={`${mm} mm${mm <= 24 ? ': wide' : mm >= 85 ? ': long (portrait, tele)' : mm === 50 ? ': normal, close to the eye' : ''}`}>{mm}</button>)}</div>
+            </div>
+            <div className="m3-clip" title="The clipping planes: nothing nearer than Near or farther than Far is drawn (Near past a wall sees through it). Empty: automatic">
+              <ClipInput label="Near clip" value={clip.near} onChange={(m) => setClip((c) => ({ ...c, near: m }))} />
+              <ClipInput label="Far clip" value={clip.far} onChange={(m) => setClip((c) => ({ ...c, far: m }))} />
+            </div>
             {live && <p className="ed-hint">{sel
               ? `${live.doc.layers.find((l) => l.id === props.selected)?.name ?? 'It'}: drag its arrows in the view to move it, its ring to turn it. Its layers go with it. Esc lets go.`
               : 'Click a set piece, character or prop in the view (or its layer) to move or turn it.'}</p>}
@@ -557,6 +572,26 @@ export default function SceneEditor(props: Props) {
         </div>
       </main>
     </>
+  )
+}
+
+/** The usual prime lenses (mm). */
+const PRIMES = [18, 24, 35, 50, 85, 135]
+/** A clipping plane's distance, typed in the project's units; empty: automatic. */
+function ClipInput({ label, value, onChange }: { label: string; value?: number; onChange: (m: number | undefined) => void }) {
+  const [text, setText] = useState(value ? editDist(value) : '')
+  useEffect(() => setText(value ? editDist(value) : ''), [value])
+  const take = () => {
+    if (!text.trim()) return onChange(undefined)
+    const m = parseDist(text)
+    if (m !== null && m > 0) onChange(m)
+    else setText(value ? editDist(value) : '')
+  }
+  return (
+    <label className="m3-clip-in"><span>{label}</span>
+      <input value={text} placeholder="Auto" onChange={(e) => setText(e.target.value)} onBlur={take}
+        onKeyDown={(e) => { if (e.key === 'Enter') (e.target as HTMLInputElement).blur() }} />
+    </label>
   )
 }
 
