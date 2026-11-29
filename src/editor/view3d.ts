@@ -346,7 +346,7 @@ export class View3D {
       }
     })
     this.overlay.add(this.gizmo.getHelper())
-    this.overlay.add(this.actors)
+    this.overlay.add(this.actors, new THREE.HemisphereLight(0xffffff, 0x8a8478, 2.2)) // (the stand-ins lit; the gizmo is unlit)
     this.rt = makeTarget(2, 2)
     this.fillRt = new THREE.WebGLRenderTarget(2, 2)
     this.quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), new THREE.ShaderMaterial({

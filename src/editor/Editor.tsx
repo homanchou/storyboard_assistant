@@ -91,7 +91,7 @@ export default function Editor() {
   const [about, setAbout] = useState(false)
   const [filtering, setFiltering] = useState(false) // Image > Filters…
   const [projDlg, setProjDlg] = useState(false) // Project > Project settings…
-  const [scaleDlg, setScaleDlg] = useState<{ asset: Asset; docs: FrameDoc[] } | null>(null) // a 3D asset's scale
+  const [scaleDlg, setScaleDlg] = useState<{ asset: Asset; docs: FrameDoc[]; first?: boolean } | null>(null) // a 3D asset's scale (first: just imported)
   // the asset window (over the storyboard, which stays usable): a project asset to place in the open frame
   const [win, setWin] = useState<WindowOpen | null>(null)
   // the smart scene editor in place of the drawing tools and the frame: a frame's scene (live) or a 3D asset on its own
@@ -1001,11 +1001,12 @@ export default function Editor() {
     const blends = all.filter((f) => /\.blend$/i.test(f.name))
     if (!imgs.length && !glbs.length && !gltfs.length && !blends.length)
       return setStatus('Assets can be PNG or JPEG pictures, or 3D files: GLB, glTF (with its .bin and textures) or .blend')
-    let list = assets, n = 0
+    let list = assets, n = 0, firstModel = ''
     const add3d = async (name: string, glb: ArrayBuffer) => {
       setStatus(`Opening the 3D file "${name}"…`)
       const r = await api.addModelAsset(p.slug, name, await bufferToBase64(glb), await modelTile(glb))
       list = r.assets
+      firstModel ||= r.id
       n++
     }
     try {
@@ -1022,6 +1023,9 @@ export default function Editor() {
       setStatus(`Added ${n} asset${n === 1 ? '' : 's'}`)
     } catch (e) { setStatus(`Could not add every file: ${(e as Error).message}`) }
     setAssets(list)
+    assetsRef.current = list
+    const a = firstModel ? list.find((x) => x.id === firstModel) : null
+    if (a) setScaleDlg({ asset: a, docs: [], first: true }) // (a new set is sized against a person first)
   }
   /** An asset's visible layers, flattened at full size (transparent where it has nothing). */
   const assetImage = async (id: string, background?: string) => {
@@ -2125,7 +2129,7 @@ export default function Editor() {
           changed(l)
           setStatus(`${short(label, 40)}: applied to "${short(l.name, 24)}". Ctrl+Z undoes it`)
         }} />}
-      {scaleDlg && <ModelScaleDialog asset={scaleDlg.asset} frames={scaleDlg.docs.length}
+      {scaleDlg && <ModelScaleDialog asset={scaleDlg.asset} assets={assets} frames={scaleDlg.docs.length} first={scaleDlg.first}
         onSave={(k) => saveScale(scaleDlg.asset, k, scaleDlg.docs)} onClose={() => setScaleDlg(null)} />}
       {projDlg && <ProjectDialog title={project.title} file={project.file} units={project.units === 'ft' ? 'ft' : 'm'} pegs={pegMode}
         width={project.frameWidth} height={project.frameHeight} frames={project.frames.length}

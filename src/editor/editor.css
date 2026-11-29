@@ -938,3 +938,12 @@ input.ed-dur { width: 52px; background: var(--ed-panel-2); border-color: var(--e
 .pj-unit { font-style: normal; font-size: 12px; opacity: 0.75; }
 .pj-chips { display: flex; gap: 4px; margin-left: auto; }
 .pj-chips .ed-btn { padding: 2px 8px; }
+/* scale mode: the set in 3D with a person in it */
+.ed-dialog.pj.ms { width: min(820px, calc(100vw - 32px)); max-height: calc(100vh - 32px); overflow: auto; }
+.ms-view { position: relative; height: min(380px, 45vh); border-radius: 6px; overflow: hidden; background: #2a2c30; touch-action: none; }
+.ms-view canvas { display: block; width: 100%; height: 100%; }
+.ms-msg { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; gap: 8px; margin: 0; color: #d0d3d8; }
+.ms-home { position: absolute; right: 8px; top: 8px; padding: 3px 8px; font-size: 12px; }
+.pj-row > input[type=range] { flex: 1; }
+.ms .pj-row > select { flex: 1; min-width: 0; color: inherit; background: var(--ed-input, rgba(255,255,255,0.06)); border: 1px solid var(--ed-line, #3a3d42); border-radius: 4px; padding: 3px 6px; }
+.ms .pj-row > select option { color: #1d1d1d; }
