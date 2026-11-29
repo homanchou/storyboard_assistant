@@ -25,7 +25,7 @@ import AssetWindow, { type WindowOpen } from './AssetWindow'
 import { bake, movePlane, onPlaneAt, planeGrid, planeOf, poseOf, project as toPx, unproject, uprightAt } from './cards'
 import SceneEditor, { piecesKey, piecesOf, shootSets, type Shot } from './SceneEditor'
 import CharacterDialog from './CharacterDialog'
-import { CHAR_COLORS, DEFAULT_CHAR, STANCES, feetAt, floorAhead, floorAt, charDepth, gridGlb, renderAnchor, toneFill } from './character'
+import { CHAR_COLORS, DEFAULT_CHAR, STANCES, feetAt, floorAhead, floorAt, levelAt, liftAt, charDepth, gridGlb, renderAnchor, toneFill } from './character'
 import { editDist, fmtDist, parseDist, setUnits, unitLabel, units } from './units'
 import { gltfToGlb, modelTile } from './view3d'
 import ProjectPicker from './ProjectPicker'
@@ -1582,39 +1582,52 @@ export default function Editor() {
     redrawChar(d, l)
     changed(l)
   }
-  /** A character (a prop) dragged in the frame: it walks to the floor under its feet' new place (its size follows),
-   *  and the layers inside it go along (moved and scaled as it is). */
-  const moveChar = (l: Layer) => {
+  /** A character (a prop) dragged in the frame: it walks to the floor under its feet' new place (its size follows);
+   *  up in the air (a bird), it keeps its height; `lift` (Alt held): it goes straight up or down, snapping to the
+   *  floor near it. The layers inside it go along (moved and scaled as it is). */
+  const moveChar = (l: Layer, lift = false) => {
     const d = docRef.current
     const sm = d && sceneOf(d)?.smart
     if (!d || (l.smart?.kind !== 'char' && l.smart?.kind !== 'prop') || sm?.kind !== '3d') return changed(l, false)
-    const pose = poseOf(sm)
+    const pose = poseOf(sm), ground = sm.ground ?? 0, was = l.smart.pos
     const F0 = feetAt(l.smart, pose, d), F1 = apply(l.matrix, F0)
-    const pos = floorAt(pose, d, F1.x, F1.y, sm.ground ?? 0)
+    const up = was[1] - ground > SNAP_FLOOR
+    let pos: V3 | null
+    if (lift) { const h = liftAt(pose, d, F1.x, F1.y, was); pos = h === null ? null : [was[0], snapFloor(h, ground), was[2]] }
+    else pos = up ? levelAt(pose, d, F1.x, F1.y, was[1]) : floorAt(pose, d, F1.x, F1.y, ground)
     if (!pos) {
       l.matrix = [...IDENTITY]
       changed(l, false)
-      return setStatus(`No floor there (it is above the horizon): ${l.name} stays where it was`)
+      return setStatus(lift ? `${l.name} can't go up or down along that line from here: it stays where it was`
+        : up ? `Not at ${l.name}'s height there: it stays where it was` : `No floor there (it is above the horizon): ${l.name} stays where it was`)
     }
-    const z0 = l.depth ?? 1, was = l.smart.pos
-    l.smart = { ...l.smart, pos: inFront(d, pose, { ...l.smart, pos }) }
+    const z0 = l.depth ?? 1
+    l.smart = { ...l.smart, pos: lift ? pos : inFront(d, pose, { ...l.smart, pos }) }
     carryPlanes(d, l, was, l.smart.pos, 0)
     redrawChar(d, l)
     const F2 = feetAt(l.smart, pose, d), k = z0 / (l.depth ?? z0)
     const T = mul(translate(F2.x, F2.y), mul([k, 0, 0, k, 0, 0], translate(-F0.x, -F0.y)))
     for (const c of kidsOf(d, l)) { c.matrix = mul(T, c.matrix); c.bounds = null }
     changed(l)
-    setStatus(`${l.name} is now ${fmtDist(l.depth ?? 0)} from the camera`)
+    setStatus(`${l.name} is now ${fmtDist(l.depth ?? 0)} from the camera, ${heightNote(l.smart.pos[1] - ground)}`)
   }
-  /** A character (a prop) moved or turned in 3D (the camera tool's gizmo): its layers go along, as when dragged. */
-  const placeAnchor = (l: Layer, pos: V3, yaw: number) => {
+  /** A character (a prop) set to `h` m above the floor (0: on it), from its panel. */
+  const setLift = (l: Layer, h: number) => {
     const d = docRef.current
     const sm = d && sceneOf(d)?.smart
     if (!d || (l.smart?.kind !== 'char' && l.smart?.kind !== 'prop') || sm?.kind !== '3d') return
-    pushUndo(`Move ${l.name}`)
-    const pose = poseOf(sm)
+    const ground = sm.ground ?? 0
+    placeAnchor(l, [l.smart.pos[0], snapFloor(ground + h, ground), l.smart.pos[2]], l.smart.yaw ?? yawOf(l.smart, poseOf(sm)), `${l.name}'s height`)
+  }
+  /** A character (a prop) moved or turned in 3D (the camera tool's gizmo): its layers go along, as when dragged. */
+  const placeAnchor = (l: Layer, pos: V3, yaw: number, undo = `Move ${l.name}`) => {
+    const d = docRef.current
+    const sm = d && sceneOf(d)?.smart
+    if (!d || (l.smart?.kind !== 'char' && l.smart?.kind !== 'prop') || sm?.kind !== '3d') return
+    pushUndo(undo)
+    const pose = poseOf(sm), ground = sm.ground ?? 0
     const F0 = feetAt(l.smart, pose, d), z0 = l.depth ?? 1, was = l.smart.pos, turn = yaw - yawOf(l.smart, pose)
-    l.smart = { ...l.smart, pos: [pos[0], l.smart.pos[1], pos[2]], yaw }
+    l.smart = { ...l.smart, pos: [pos[0], snapFloor(pos[1], ground), pos[2]], yaw }
     carryPlanes(d, l, was, l.smart.pos, turn)
     redrawChar(d, l)
     const F2 = feetAt(l.smart, pose, d), k = z0 / (l.depth ?? z0)
@@ -1623,7 +1636,8 @@ export default function Editor() {
       for (const c of kidsOf(d, l)) { c.matrix = mul(T, c.matrix); c.bounds = null }
     }
     changed(l)
-    setStatus(`${l.name} is now ${fmtDist(l.depth ?? 0)} from the camera`)
+    bump() // (the panel's height)
+    setStatus(`${l.name} is now ${fmtDist(l.depth ?? 0)} from the camera, ${heightNote(l.smart.pos[1] - ground)}`)
   }
   const setStance = (l: Layer, stance: Stance) => {
     const d = docRef.current
@@ -2441,9 +2455,9 @@ export default function Editor() {
             fitSignal={fitSignal}
             onSelection={setSelection}
             onBeforeChange={pushUndo}
-            onChanged={(id, kind) => {
+            onChanged={(id, kind, mods) => {
               const l = docRef.current?.layers.find((x) => x.id === id)
-              if (l && isAnchor(l) && kind === 'matrix') return moveChar(l)
+              if (l && isAnchor(l) && kind === 'matrix') return moveChar(l, !!mods?.alt)
               changed(l, kind === 'pixels')
             }}
             onDrawOn={drawOn}
@@ -2547,8 +2561,9 @@ export default function Editor() {
                 {ch && sm ? (
                   <div className="ch-panel">
                     <p className="ed-hint">{active === ch
-                      ? <>{ch.name}: {fmtDist(sm.spec.height)} tall, standing {fmtDist(ch.depth ?? 0)} from the camera. Move or turn them with the gizmo in the view; draw on them to sketch them.</>
+                      ? <>{ch.name}: {fmtDist(sm.spec.height)} tall, standing {fmtDist(ch.depth ?? 0)} from the camera. Move or turn them with the gizmo in the view (its up arrow lifts them off the floor; near it, they land on it). Draw on them to sketch them.</>
                       : <>Inside {ch.name}, {fmtDist(ch.depth ?? 0)} from the camera: it goes where {ch.name} goes.</>}</p>
+                    {active === ch && <LiftBox key={ch.id} l={ch} pos={sm.pos} ground={sceneOf(doc!)?.smart?.kind === '3d' ? (sceneOf(doc!)!.smart as { ground?: number }).ground ?? 0 : 0} onSet={setLift} />}
                     <div className="ed-seg ch-stances" role="group" aria-label="Stance">
                       {STANCES.map((s) => <button key={s.id} className={sm.stance === s.id ? 'on' : ''} title={s.hint} onClick={() => setStance(ch, s.id)}>{s.label}</button>)}
                     </div>
@@ -2556,8 +2571,9 @@ export default function Editor() {
                 ) : ch && pr ? (
                   <div className="ch-panel">
                     <p className="ed-hint">{active === ch
-                      ? <>{ch.name}, {fmtDist(ch.depth ?? 0)} from the camera. Move or turn it with the gizmo in the view; draw on it.</>
+                      ? <>{ch.name}, {fmtDist(ch.depth ?? 0)} from the camera. Move or turn it with the gizmo in the view (its up arrow lifts it off the floor; near it, it lands on it). Draw on it.</>
                       : <>Inside {ch.name}, {fmtDist(ch.depth ?? 0)} from the camera: it goes where {ch.name} goes.</>}</p>
+                    {active === ch && <LiftBox key={ch.id} l={ch} pos={pr.pos} ground={sceneOf(doc!)?.smart?.kind === '3d' ? (sceneOf(doc!)!.smart as { ground?: number }).ground ?? 0 : 0} onSet={setLift} />}
                     <div className="ch-size">
                       {(['Width', 'Depth', 'Height'] as const).map((label, i) => (
                         <DistInput key={`${ch.id}${i}`} label={label} value={pr.size[i]} onChange={(m) => setPropSize(ch, i, m)} />
@@ -3221,6 +3237,22 @@ function medianZ(z: Float32Array) {
 }
 
 /** A distance typed in the project's units (5' 7", or 1.70 m). */
+/** A stand-in this near the floor (m) lands on it. */
+const SNAP_FLOOR = 0.15
+const snapFloor = (y: number, ground: number) => (Math.abs(y - ground) < SNAP_FLOOR ? ground : y)
+const heightNote = (h: number) => (Math.abs(h) < 1e-4 ? 'on the floor' : h > 0 ? `${fmtDist(h)} above the floor` : `${fmtDist(-h)} below the floor`)
+
+/** A stand-in's height above the floor (0: standing on it), and a button that puts it back down. */
+function LiftBox({ l, pos, ground, onSet }: { l: Layer; pos: V3; ground: number; onSet: (l: Layer, h: number) => void }) {
+  const h = Math.round((pos[1] - ground) * 1000) / 1000
+  return (
+    <div className="ch-lift">
+      <DistInput label="Above the floor" value={h} signed onChange={(m) => onSet(l, m)} />
+      <button className="ed-btn" disabled={h === 0} title="Back down, standing on the floor" onClick={() => onSet(l, 0)}>Drop to floor</button>
+    </div>
+  )
+}
+
 function DistInput({ label, value, onChange, signed }: { label: string; value: number; onChange: (m: number) => void; signed?: boolean }) {
   const [text, setText] = useState<string | null>(null)
   const commit = () => {

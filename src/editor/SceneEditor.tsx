@@ -511,7 +511,7 @@ export default function SceneEditor(props: Props) {
               <ClipInput label="Far clip" value={clip.far} onChange={(m) => setClip((c) => ({ ...c, far: m }))} />
             </div>
             {live && <p className="ed-hint">{sel
-              ? `${live.doc.layers.find((l) => l.id === props.selected)?.name ?? 'It'}: drag its arrows in the view to move it, its ring to turn it. Its layers go with it. Esc lets go.`
+              ? `${live.doc.layers.find((l) => l.id === props.selected)?.name ?? 'It'}: drag its arrows in the view to move it (the up arrow lifts it; near the floor it lands on it), its ring to turn it. Its layers go with it. Esc lets go.`
               : 'Click a set piece, character or prop in the view (or its layer) to move or turn it.'}</p>}
           </>}
 

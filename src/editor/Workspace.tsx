@@ -33,7 +33,7 @@ type Props = {
   fitSignal: number
   onSelection: (pts: Pt[] | null) => void
   onBeforeChange: (label: string) => void
-  onChanged: (layerId: string, kind: 'pixels' | 'matrix') => void
+  onChanged: (layerId: string, kind: 'pixels' | 'matrix', mods?: { alt: boolean }) => void // (alt: a stand-in lifted)
   onActivate: (id: string) => void
   onPickColor: (hex: string) => void
   onStatus: (text: string) => void
@@ -61,7 +61,7 @@ type Drag =
   | { kind: 'pan'; sx: number; sy: number; vx: number; vy: number }
   | { kind: 'paint'; layer: Layer; stroke: Stroke }
   | { kind: 'lasso' }
-  | { kind: 'move'; layer: Layer; start: Pt; m0: Mat }
+  | { kind: 'move'; layer: Layer; start: Pt; m0: Mat; alt?: boolean }
   | { kind: 'scale'; layer: Layer; h: Handle; m0: Mat }
   | { kind: 'rotate'; layer: Layer; start: Pt; m0: Mat; c: Pt }
 
@@ -281,6 +281,8 @@ export default function Workspace(props: Props) {
     } else if (d.kind === 'move') {
       let dx = f.x - d.start.x, dy = f.y - d.start.y
       if (e.shiftKey) { if (Math.abs(dx) > Math.abs(dy)) dy = 0; else dx = 0 }
+      d.alt = e.altKey && isAnchor(d.layer) // (a character or prop: straight up or down)
+      if (d.alt) dx = 0
       d.layer.matrix = mul(translate(dx, dy), d.m0)
       need.current = true
     } else if (d.kind === 'scale') {
@@ -319,7 +321,8 @@ export default function Workspace(props: Props) {
       const pts = lasso.current
       lasso.current = null
       p.current.onSelection(pts && pts.length > 2 ? pts : null)
-    } else if (d.kind === 'move' || d.kind === 'scale' || d.kind === 'rotate') p.current.onChanged(d.layer.id, 'matrix')
+    } else if (d.kind === 'move') p.current.onChanged(d.layer.id, 'matrix', { alt: !!d.alt })
+    else if (d.kind === 'scale' || d.kind === 'rotate') p.current.onChanged(d.layer.id, 'matrix')
     need.current = true
   }
 

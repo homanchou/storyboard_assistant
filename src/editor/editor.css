@@ -1071,3 +1071,7 @@ body.ed-resizing-y, body.ed-resizing-y * { cursor: row-resize !important; user-s
 /* a name being renamed in place */
 input.inline-name { font: inherit; min-width: 0; width: 100%; padding: 1px 4px; border: 1px solid var(--ed-accent, #3da5ff); border-radius: 3px;
   background: var(--ed-panel, #fff); color: inherit; outline: none; }
+
+/* a stand-in's height above the floor */
+.ch-lift { display: flex; gap: 6px; align-items: flex-end; margin-top: 6px; }
+.ch-lift .ch-dist { flex: 1; }

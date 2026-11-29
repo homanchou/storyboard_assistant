@@ -1192,13 +1192,13 @@ export class View3D {
     this.onChange()
   }
   setGizmo(mode: GizmoMode) { this.gizmo.setMode(mode); this.constrain(); this.draw() }
-  /** A set piece moves anywhere and turns about the upright; a stand-in slides on the floor and turns: one gizmo, the
-   *  arrows to move and a ring round them to turn. Neither scales (a set's size is its asset's, a prop's is typed). */
+  /** A set piece or a stand-in moves anywhere (a stand-in near the floor lands on it) and turns about the upright: one
+   *  gizmo, the arrows to move and a ring round them to turn. Neither scales (a set's size is its asset's, a prop's is typed). */
   private constrain() {
-    const o = this.selected, whole = !!o && keyOf(o) !== null, flat = !!o?.userData.actor
+    const o = this.selected, whole = !!o && keyOf(o) !== null, flat = false
     if (whole) {
       this.gizmo.setMode('translate')
-      this.gizmo.showX = true; this.gizmo.showZ = true; this.gizmo.showY = !flat
+      this.gizmo.showX = true; this.gizmo.showZ = true; this.gizmo.showY = true
       this.gizmo.setSpace('world')
       if (this.turner.object !== o) this.turner.attach(o!)
       return

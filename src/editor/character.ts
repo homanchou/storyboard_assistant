@@ -183,6 +183,27 @@ export function floorAt(cam: Pose, f: Frame, x: number, y: number, ground: numbe
   return [p.x, ground, p.z]
 }
 
+/** The level at height h (m) under or over a point of the frame (a stand-in up in the air slides on it); null when the
+ *  ray runs level with it, behind the camera or very far off. */
+export function levelAt(cam: Pose, f: Frame, x: number, y: number, h: number): V3 | null {
+  const a = cam.position, d = unproject(cam, f, x, y, 1).sub(a)
+  if (Math.abs(d.y) < 1e-6) return null
+  const t = (h - a.y) / d.y
+  if (t <= 0) return null
+  const p = a.clone().addScaledVector(d, t)
+  if (p.distanceTo(a) > 400) return null
+  return [p.x, h, p.z]
+}
+/** The height on the upright line through `at` that the ray through frame point (x, y) passes nearest (lifting a
+ *  stand-in straight up or down); null when the ray runs along the line. */
+export function liftAt(cam: Pose, f: Frame, x: number, y: number, at: V3): number | null {
+  const a = cam.position, d = unproject(cam, f, x, y, 1).sub(a).normalize()
+  const w = a.clone().sub(new THREE.Vector3(...at))
+  const b = d.y, den = 1 - b * b
+  if (den < 1e-6) return null
+  return at[1] + (w.y - b * d.dot(w)) / den
+}
+
 /** A spot on the floor straight ahead of the camera, `dist` m away (where a character goes when dropped above the
  *  horizon). */
 export function floorAhead(cam: Pose, ground: number, dist: number): V3 {
