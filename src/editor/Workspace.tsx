@@ -45,11 +45,13 @@ type Props = {
   onPickPoint?: ((at: Pt) => void) | null
   /** onion skins: timeline neighbours' drawings (frame size, already tinted), shown over the frame at `opacity` */
   onion?: { skins: { canvas: HTMLCanvasElement; alpha: number }[]; opacity: number } | null // (alpha: each one's share, the further the less)
-  /** the drawing plane's grid (frame px polylines); strong: while picking one */
-  guide?: { lines: Pt[][]; strong: boolean } | null
+  /** (beta) Alt-drag in the frame moves the frame's camera: orbit, Alt+Shift pan, Alt+Ctrl dolly (frame px) */
+  onCamDrag?: (phase: 'start' | 'move' | 'end', mode: CamDragMode, dx?: number, dy?: number) => void
   /** painting on a character layer: the layer inside it to draw on (made if need be), or null */
   onDrawOn?: (character: Layer) => Layer | null
 }
+
+export type CamDragMode = 'tumble' | 'pan' | 'dolly'
 
 type Handle = { id: string; fx: number; fy: number }
 const HANDLES: Handle[] = [
@@ -59,6 +61,7 @@ const HANDLES: Handle[] = [
 type Hit = { kind: 'handle'; h: Handle } | { kind: 'move' } | { kind: 'rotate' } | { kind: 'none' }
 type Drag =
   | { kind: 'pan'; sx: number; sy: number; vx: number; vy: number }
+  | { kind: 'cam'; sx: number; sy: number; lx: number; ly: number; going: boolean; at: Pt } // (Alt: the camera, or a colour picked)
   | { kind: 'paint'; layer: Layer; stroke: Stroke }
   | { kind: 'lasso' }
   | { kind: 'move'; layer: Layer; start: Pt; m0: Mat; alt?: boolean }
@@ -140,7 +143,7 @@ export default function Workspace(props: Props) {
     return () => ro.disconnect()
   }, [])
   useEffect(fit, [props.doc?.id, props.doc?.width, props.doc?.height, props.fitSignal])
-  useEffect(() => { need.current = true }, [props.version, props.selection, props.tool, props.doc?.activeId, props.brush.size, props.preview, props.onion, props.guide])
+  useEffect(() => { need.current = true }, [props.version, props.selection, props.tool, props.doc?.activeId, props.brush.size, props.preview, props.onion])
   const picking = !!props.onPickPoint
   useEffect(() => { setCursor(picking ? 'crosshair' : 'default') }, [picking])
 
@@ -187,6 +190,14 @@ export default function Workspace(props: Props) {
   /** pen pressure 0..1 (a mouse presses fully); the brush maps it to size and opacity */
   const pressureOf = (e: PointerEvent | React.PointerEvent) => (e.pointerType === 'pen' ? e.pressure || 0.5 : 1)
 
+  /** The colour of the frame (everything shown, on white) at frame point f becomes the brush's. */
+  const pickColor = (f: Pt) => {
+    const doc = p.current.doc
+    if (!doc) return
+    const px = composite(doc, { background: '#ffffff' })
+    const d = ctx2d(px).getImageData(Math.max(0, Math.min(doc.width - 1, Math.floor(f.x))), Math.max(0, Math.min(doc.height - 1, Math.floor(f.y))), 1, 1).data
+    p.current.onPickColor(`#${[d[0], d[1], d[2]].map((v) => v.toString(16).padStart(2, '0')).join('')}`)
+  }
   const onPointerDown = (e: React.PointerEvent) => {
     const s = local(e)
     const { doc, tool } = p.current
@@ -199,13 +210,12 @@ export default function Workspace(props: Props) {
     if (!doc || e.button !== 0) return
     const f = toFrame(s)
     if (p.current.onPickPoint) return p.current.onPickPoint(f)
+    if (e.altKey && p.current.onCamDrag && (isPaintTool(tool) || tool === 'lasso')) { // (beta) the camera; a click: a colour
+      drag.current = { kind: 'cam', sx: s.x, sy: s.y, lx: s.x, ly: s.y, going: false, at: f }
+      return
+    }
     if (isPaintTool(tool)) {
-      if (tool === 'brush' && e.altKey) { // eyedropper
-        const px = composite(doc, { background: '#ffffff' })
-        const d = ctx2d(px).getImageData(Math.max(0, Math.min(doc.width - 1, Math.floor(f.x))), Math.max(0, Math.min(doc.height - 1, Math.floor(f.y))), 1, 1).data
-        p.current.onPickColor(`#${[d[0], d[1], d[2]].map((v) => v.toString(16).padStart(2, '0')).join('')}`)
-        return
-      }
+      if (tool === 'brush' && e.altKey) return pickColor(f) // eyedropper
       let l = active()
       if (!l) return p.current.onStatus('Add a layer to draw on')
       if (l.scene) return p.current.onStatus(SCENE_NO_DRAW)
@@ -263,6 +273,16 @@ export default function Workspace(props: Props) {
       return
     }
     const f = toFrame(s)
+    if (d.kind === 'cam') {
+      if (!d.going && Math.hypot(s.x - d.sx, s.y - d.sy) < 4) return
+      const mode: CamDragMode = e.ctrlKey || e.metaKey ? 'dolly' : e.shiftKey ? 'pan' : 'tumble'
+      if (!d.going) { d.going = true; p.current.onCamDrag?.('start', mode); setCursor('move') }
+      const z = mode === 'pan' ? view.current.z : 1 // (a pan in frame px, to follow the pointer; a turn or a dolly in screen px, as in 3D Scout)
+      p.current.onCamDrag?.('move', mode, (s.x - d.lx) / z, (s.y - d.ly) / z)
+      d.lx = s.x
+      d.ly = s.y
+      return
+    }
     if (d.kind === 'pan') {
       view.current.x = d.vx + s.x - d.sx
       view.current.y = d.vy + s.y - d.sy
@@ -315,7 +335,9 @@ export default function Workspace(props: Props) {
     const d = drag.current
     drag.current = null
     if (!d) return
-    if (d.kind === 'pan') setCursor(space.current ? 'grab' : 'default')
+    if (d.kind === 'cam') {
+      if (d.going) { p.current.onCamDrag?.('end', 'tumble'); setCursor('default') } else if (p.current.tool === 'brush') pickColor(d.at)
+    } else if (d.kind === 'pan') setCursor(space.current ? 'grab' : 'default')
     else if (d.kind === 'paint') { d.stroke.end(); p.current.onChanged(d.layer.id, 'pixels') }
     else if (d.kind === 'lasso') {
       const pts = lasso.current
@@ -401,16 +423,6 @@ export default function Workspace(props: Props) {
       for (const l of doc.layers) {
         if (!shown(l, doc.layers)) continue
         drawLayer(x, doc, l, pv?.layerId === l.id ? pv : l) // (cut where the smart scene stands in front of it)
-      }
-      const guide = p.current.guide
-      if (guide?.lines.length) {
-        x.save()
-        x.lineWidth = 1 / v.z
-        x.strokeStyle = guide.strong ? 'rgba(61,165,255,.75)' : 'rgba(61,165,255,.3)'
-        x.beginPath()
-        for (const ln of guide.lines) ln.forEach((q, i) => (i ? x.lineTo(q.x, q.y) : x.moveTo(q.x, q.y)))
-        x.stroke()
-        x.restore()
       }
       const onion = p.current.onion
       if (onion?.skins.length) { // (over everything, see-through: the neighbours' poses to draw between)

@@ -8,6 +8,7 @@
 import * as THREE from 'three'
 import { alphaBox, apply, contentBounds, ctx2d, isAnchor, newCanvas, type DrawPlane, type Layer, type Mat, type Pt } from './doc'
 import type { Smart3D, V3 } from './api'
+import { betaOn } from './beta'
 import { inverse3, warpBy } from './warp'
 
 /** A camera in the world: position, rotation, vertical fov (degrees) at the frame's shape. */
@@ -68,11 +69,10 @@ export function uprightAt(at: V3, p: Pose): DrawPlane {
   n.normalize()
   return { o: o.toArray() as V3, n: n.toArray() as V3, on: 'upright' }
 }
-/** The plane a drawn layer lies on, seen from camera p: its own, its tone fill's layer's, or (inside a character or a
- *  prop) upright through the stand-in's feet; null: square to the view at its depth. */
+/** The plane a drawn layer lies on, seen from camera p (beta: standInPlanes): inside a character or a prop, upright
+ *  through the stand-in's feet (a tone fill: as its layer); null: square to the view at its depth. */
 export function planeOf(layers: Layer[], l: Layer, p: Pose): DrawPlane | null {
-  if (l.plane === 'view') return null
-  if (l.plane) return l.plane
+  if (!betaOn('standInPlanes')) return null
   if (l.of) { const s = layers.find((x) => x.id === l.of); return s && s !== l ? planeOf(layers, s, p) : null }
   const a = l.parent ? layers.find((x) => x.id === l.parent) : undefined
   if (a && isAnchor(a) && a.smart && 'pos' in a.smart) return uprightAt(a.smart.pos, p)
@@ -97,34 +97,6 @@ export function onPlaneAt(pl: DrawPlane, p: Pose, f: Frame, x: number, y: number
   const t = vec(pl.o).sub(p.position).dot(n) / den
   if (t <= 0 || t * d.length() > 500) return null
   return p.position.clone().addScaledVector(d, t)
-}
-/** The plane moved with what it is drawn on: from `from` to `to`, turned `turn` radians about the vertical. */
-export function movePlane(pl: DrawPlane, from: V3, to: V3, turn: number): DrawPlane {
-  const q = new THREE.Quaternion().setFromAxisAngle(UP, turn)
-  return { ...pl, o: vec(pl.o).sub(vec(from)).applyQuaternion(q).add(vec(to)).toArray() as V3, n: vec(pl.n).applyQuaternion(q).toArray() as V3 }
-}
-/** The plane's grid as camera p sees it (frame px): lines half a metre apart around its point (an upright plane: a
- *  person's width and height above its feet), none below the floor (at height `ground`). */
-export function planeGrid(pl: DrawPlane, p: Pose, f: Frame, ground = 0): Pt[][] {
-  const { u, v } = planeAxes(pl, p), o = vec(pl.o)
-  const up = pl.on === 'upright'
-  const [a0, a1, b0] = up ? [-1, 1, -2.5] : [-4, 4, -4]
-  const down = -v.y // (how far down a step along v goes)
-  const b1 = up ? 0 : down > 0.3 ? Math.max(0, Math.min(4, (o.y - ground) / down)) : 4
-  const lines: Pt[][] = []
-  const line = (pa: [number, number], pb: [number, number]) => {
-    let run: Pt[] = []
-    for (let i = 0; i <= 24; i++) {
-      const t = i / 24, a = pa[0] + (pb[0] - pa[0]) * t, b = pa[1] + (pb[1] - pa[1]) * t
-      const q = project(p, f, o.clone().addScaledVector(u, a).addScaledVector(v, b))
-      if (q.z > 0.05) run.push({ x: q.x, y: q.y })
-      else { if (run.length > 1) lines.push(run); run = [] }
-    }
-    if (run.length > 1) lines.push(run)
-  }
-  for (let a = a0; a <= a1 + 1e-6; a += 0.5) line([a, b0], [a, b1])
-  for (let b = b0; b <= b1 + 1e-6; b += 0.5) line([a0, b], [a1, b])
-  return lines
 }
 /** The layer's card on plane pl, as camera p sees it: the frame's picture of it straightened onto a rectangle of the
  *  plane; null when part of it misses the plane (above a floor's horizon, say). */

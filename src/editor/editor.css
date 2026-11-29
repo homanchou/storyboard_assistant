@@ -1079,3 +1079,7 @@ input.inline-name { font: inherit; min-width: 0; width: 100%; padding: 1px 4px; 
 /* a smart folder's stand-in shown or not: a checkbox on its row */
 .ed-standin-check { display: inline-flex; align-items: center; gap: 3px; margin-left: 4px; color: var(--ed-dim, #8a8f98); cursor: pointer; flex: none; }
 .ed-standin-check input { margin: 0; cursor: pointer; }
+
+/* Project settings: the beta switches */
+.pj-beta { display: flex; flex-direction: column; gap: 4px; }
+.pj-beta em { font-style: normal; font-weight: 400; color: var(--ed-dim, #8a8f98); margin-left: 6px; }

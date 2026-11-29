@@ -81,6 +81,12 @@ const camOf = (x: View3D, moves: CamMoves, lens: number, style: StyleJson): Smar
 /** A frame's sets through a camera, at w × h: the frame's own (its look too), a three-quarter view of them all
  *  ('home'), or the floor's level view ('grid'). */
 export async function shootSets(pieces: SetPiece[], assets: Asset[], cam: Smart3D | 'home' | 'grid', w: number, h: number): Promise<Shot> {
+  const x = await stageSets(pieces, assets, cam, w, h)
+  try { return shotOf(x, pieces, w, h) } finally { x.dispose() }
+}
+/** The sets staged in a view of their own (64 px tall, off screen) through a camera, as shootSets has them: to be
+ *  photographed (shotOf), moved (its drag) and photographed again. Dispose of it when done. */
+export async function stageSets(pieces: SetPiece[], assets: Asset[], cam: Smart3D | 'home' | 'grid', w: number, h: number) {
   const x = new View3D(document.createElement('canvas'))
   try {
     x.aspect = w / h
@@ -94,10 +100,14 @@ export async function shootSets(pieces: SetPiece[], assets: Asset[], cam: Smart3
     if (c) x.setRig(c.rig)
     else if (cam === 'grid') x.setRig(GRID_RIG)
     else x.home()
-    const smart = camOf(x, { ...x.moves }, x.lens, x.style)
-    const { canvas, zbuf } = x.captureShot(w, h)
-    return { canvas, zbuf, smart, name: `${Math.round(smart.lens * smart.moves.zoom)} mm`, depths: depthsOf(x, pieces) }
-  } finally { x.dispose() }
+    return x
+  } catch (e) { x.dispose(); throw e }
+}
+/** A staged view's picture at w × h, with its camera. */
+export function shotOf(x: View3D, pieces: SetPiece[], w: number, h: number): Shot {
+  const smart = camOf(x, { ...x.moves }, x.lens, x.style)
+  const { canvas, zbuf } = x.captureShot(w, h)
+  return { canvas, zbuf, smart, name: `${Math.round(smart.lens * smart.moves.zoom)} mm`, depths: depthsOf(x, pieces) }
 }
 
 type Props = {
@@ -500,11 +510,7 @@ export default function SceneEditor(props: Props) {
             {help && <NavHelp nav={nav} live={!!live} onClose={() => setHelp(false)} />}
             <CameraControls moves={moves} scene={{ depth: x?.rig.dist ?? 5, mm: lens }} onMoves={setMoves} />
             <div className="m3-lens-wrap">
-              <LensInput lens={lens} zoom={moves.zoom} onLens={setLens} />
-              <input className="m3-lens-slider" type="range" min={12} max={200} value={Math.min(200, Math.max(12, lens))} onChange={(e) => setLens(Number(e.target.value))}
-                title="The lens: drag for wider (left) or longer (right)" />
-              <div className="m3-primes">{PRIMES.map((mm) => <button key={mm} className={Math.round(lens) === mm ? 'on' : ''} onClick={() => setLens(mm)}
-                title={`${mm} mm${mm <= 24 ? ': wide' : mm >= 85 ? ': long (portrait, tele)' : mm === 50 ? ': normal, close to the eye' : ''}`}>{mm}</button>)}</div>
+              <LensInput mm={lens * moves.zoom} onMm={(mm) => setLens(mm / moves.zoom)} />
             </div>
             <div className="m3-clip" title="The clipping planes: nothing nearer than Near or farther than Far is drawn (Near past a wall sees through it). Empty: automatic">
               <ClipInput label="Near clip" value={clip.near} onChange={(m) => setClip((c) => ({ ...c, near: m }))} />
@@ -595,20 +601,24 @@ function ClipInput({ label, value, onChange }: { label: string; value?: number; 
   )
 }
 
-/** The lens (mm), typed: kept as it is typed, taken on Enter or leaving the box (8 to 600 mm). */
-function LensInput({ lens, zoom, onLens }: { lens: number; zoom: number; onLens: (mm: number) => void }) {
-  const [text, setText] = useState(String(Math.round(lens)))
-  useEffect(() => setText(String(Math.round(lens))), [lens])
-  const take = () => {
-    const n = Number(text.replace(/mm/i, '').trim())
-    if (Number.isFinite(n) && n > 0) onLens(Math.min(600, Math.max(8, Math.round(n))))
-    else setText(String(Math.round(lens)))
+/** The focal length (mm): the lens with the Zoom move on it, as the Zoom pad shows it. Typed (taken on Enter or leaving
+ *  the box, 8 to 600 mm) or picked from the usual primes; the Zoom pad keeps its share. */
+function LensInput({ mm, onMm }: { mm: number; onMm: (mm: number) => void }) {
+  const [text, setText] = useState(String(Math.round(mm)))
+  useEffect(() => setText(String(Math.round(mm))), [mm])
+  const take = (t = text) => {
+    const n = Number(t.replace(/mm/i, '').trim())
+    if (Number.isFinite(n) && n > 0) onMm(Math.min(600, Math.max(8, Math.round(n))))
+    else setText(String(Math.round(mm)))
   }
   return (
-    <label className="m3-lens" title="The lens's focal length: short is wide, long is tele (18 to 135 mm are the usual ones)">Lens
-      <input type="number" min={8} max={600} step={1} value={text} onChange={(e) => setText(e.target.value)} onBlur={take}
+    <label className="m3-lens" title="The focal length: short is wide, long is tele (18 to 135 mm are the usual ones). The Zoom pad changes it too">Focal length
+      <input type="text" inputMode="numeric" list="m3-primes" value={text} onChange={(e) => {
+        setText(e.target.value)
+        if ((e.nativeEvent as InputEvent).inputType === 'insertReplacementText' || !(e.nativeEvent as InputEvent).inputType) take(e.target.value) // (picked from the list)
+      }} onBlur={() => take()}
         onKeyDown={(e) => { if (e.key === 'Enter') { take(); (e.target as HTMLInputElement).blur() } }} /> mm
-      {zoom !== 1 && <em>with the zoom: {Math.round(lens * zoom)} mm</em>}
+      <datalist id="m3-primes">{PRIMES.map((p) => <option key={p} value={p}>{p <= 24 ? 'wide' : p >= 85 ? 'long (portrait, tele)' : p === 50 ? 'normal, close to the eye' : ''}</option>)}</datalist>
     </label>
   )
 }

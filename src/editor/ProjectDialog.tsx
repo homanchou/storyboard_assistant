@@ -7,6 +7,7 @@ import { useEffect, useState } from 'react'
 import { FolderOpen, Loader2, X } from 'lucide-react'
 import type { Units } from './api'
 import { SHAPES, ShapePicker, ratioText, shapeOf, type Shape } from './FrameShape'
+import { BETA, betaOn, setBeta } from './beta'
 
 export type ProjectChanges = { title?: string; units?: Units; shape?: Shape }
 
@@ -45,9 +46,11 @@ type Props = {
   onSave: (c: ProjectChanges, progress: (done: number) => void) => Promise<void>
   onReveal: () => void
   onClose: () => void
+  onBeta?: () => void // (a beta switch changed: at once, not on Save)
 }
 
-export default function ProjectDialog({ title: title0, file, units: units0, width, height, frames, onSave, onReveal, onClose }: Props) {
+export default function ProjectDialog({ title: title0, file, units: units0, width, height, frames, onSave, onReveal, onClose, onBeta }: Props) {
+  const [beta, setBetaState] = useState(() => Object.fromEntries(BETA.map((b) => [b.key, betaOn(b.key)])) as Record<string, boolean>)
   const [title, setTitle] = useState(title0)
   const [units, setUnits] = useState<Units>(units0)
   const [shape, setShape] = useState<Shape>(shapeOf(width, height) ?? SHAPES[0])
@@ -87,6 +90,15 @@ export default function ProjectDialog({ title: title0, file, units: units0, widt
         <div className="pj-row pj-file"><span>Kept in</span>
           <code title={file}>{file}</code>
           <button className="ed-btn" onClick={onReveal}><FolderOpen size={14} /> Show</button>
+        </div>
+        <div className="pj-block pj-beta">
+          <span>Beta <em>experiments: they change at once, in this browser</em></span>
+          {BETA.map((b) => (
+            <label key={b.key} className="m3-check" title={b.hint}>
+              <input type="checkbox" checked={!!beta[b.key]} disabled={busy}
+                onChange={(e) => { setBeta(b.key, e.target.checked); setBetaState((x) => ({ ...x, [b.key]: e.target.checked })); onBeta?.() }} /> {b.label}
+            </label>
+          ))}
         </div>
         {error && <p className="ex-error">{error}</p>}
         {busy && <p className="ed-hint"><Loader2 size={12} className="spin" /> {changes.shape ? `Resizing frame ${Math.min(done! + 1, frames)} of ${frames}…` : 'Saving…'}</p>}
