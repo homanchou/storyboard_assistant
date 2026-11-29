@@ -1104,7 +1104,11 @@ input.inline-name { font: inherit; min-width: 0; width: 100%; padding: 1px 4px; 
 .ch-inspect { display: flex; flex-direction: column; gap: 6px; margin-bottom: 8px; }
 .ch-inspect-label { display: block; font-size: 11px; font-weight: 600; color: var(--ed-dim, #8a8f98); text-transform: uppercase; letter-spacing: .04em; margin-bottom: 2px; }
 
-/* Storyboarding over the frame's live 3D view: clear around the frame (the scene shows there, dimmed); an Alt-drag of
-   the camera shows the 3D view itself while it goes */
+/* Storyboarding over the frame's live 3D view: an Alt-drag of the camera shows the 3D view itself while it goes */
 .ed-main.ws-over { background: transparent; }
 .ed-main.peek .ws > canvas { opacity: 0; }
+
+/* 3D Scout as Storyboarding: only the frame, on the same dark ground with the same shadow (nothing of the scene past
+   its edges) */
+.sc-main, .sc-main .aw-view { background: #232323; }
+.sc-main .aw-border { outline: none; box-shadow: 0 0 12px rgba(0, 0, 0, 0.5), 0 0 0 100vmax #232323; }

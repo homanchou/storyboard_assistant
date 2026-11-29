@@ -10,7 +10,7 @@
  */
 import { useEffect, useRef, useState } from 'react'
 import {
-  alphaAt, apply, composite, contentBounds, ctx2d, drawLayer, invert, mul, rotateAbout, scaleAbout, skewAbout, translate,
+  alphaAt, apply, composite, contentBounds, ctx2d, drawLayer, invert, mul, newCanvas, rotateAbout, scaleAbout, skewAbout, translate,
   type FrameDoc, type Layer, type Mat, type Pt, shown, isAnchor, isGroup } from './doc'
 import { Stroke, type Brush } from './brushes'
 import { borderIn } from './AssetWindow'
@@ -48,8 +48,6 @@ type Props = {
   onion?: { skins: { canvas: HTMLCanvasElement; alpha: number }[]; opacity: number } | null // (alpha: each one's share, the further the less)
   /** (beta) Alt-drag in the frame moves the frame's camera: orbit, Alt+Shift pan, Alt+Ctrl dolly (frame px) */
   onCamDrag?: (phase: 'start' | 'move' | 'end', mode: CamDragMode, dx?: number, dy?: number) => void
-  /** the frame's live 3D view is under this one: clear around the frame (the scene shows there, dimmed) */
-  see3d?: boolean
   /** the view moved or zoomed: where the frame's top left is (screen px, in the work area) and its zoom */
   onView?: (v: { x: number; y: number; z: number }) => void
   /** painting on a character layer: the layer inside it to draw on (made if need be), or null */
@@ -57,6 +55,24 @@ type Props = {
 }
 
 export type CamDragMode = 'tumble' | 'pan' | 'dolly'
+
+/** A layer's pixels grown to cover the whole frame, so a stroke can go anywhere in it (a drawing redrawn for a new
+ *  camera keeps only the box its strokes take). Kept as it is when it covers the frame already. */
+function growToFrame(l: Layer, d: FrameDoc) {
+  const inv = invert(l.matrix)
+  const cs = [{ x: 0, y: 0 }, { x: d.width, y: 0 }, { x: 0, y: d.height }, { x: d.width, y: d.height }].map((q) => apply(inv, q))
+  const w = l.canvas.width, h = l.canvas.height
+  const x0 = Math.floor(Math.min(0, ...cs.map((q) => q.x)) + 1e-6), y0 = Math.floor(Math.min(0, ...cs.map((q) => q.y)) + 1e-6)
+  const x1 = Math.ceil(Math.max(w, ...cs.map((q) => q.x)) - 1e-6), y1 = Math.ceil(Math.max(h, ...cs.map((q) => q.y)) - 1e-6)
+  if (x0 >= 0 && y0 >= 0 && x1 <= w && y1 <= h) return
+  if ((x1 - x0) * (y1 - y0) > 40e6) return // (a layer scaled far down: kept, not made huge)
+  const c = newCanvas(x1 - x0, y1 - y0)
+  ctx2d(c).drawImage(l.canvas, -x0, -y0)
+  l.canvas = c
+  l.matrix = mul(l.matrix, translate(x0, y0))
+  l.bounds = null
+  l.dirty = true
+}
 
 type Handle = { id: string; fx: number; fy: number }
 const HANDLES: Handle[] = [
@@ -149,7 +165,7 @@ export default function Workspace(props: Props) {
     return () => ro.disconnect()
   }, [])
   useEffect(fit, [props.doc?.id, props.doc?.width, props.doc?.height, props.fitSignal])
-  useEffect(() => { need.current = true }, [props.version, props.selection, props.tool, props.doc?.activeId, props.brush.size, props.preview, props.onion, props.see3d])
+  useEffect(() => { need.current = true }, [props.version, props.selection, props.tool, props.doc?.activeId, props.brush.size, props.preview, props.onion])
   const picking = !!props.onPickPoint
   useEffect(() => { setCursor(picking ? 'crosshair' : 'default') }, [picking])
 
@@ -232,6 +248,7 @@ export default function Workspace(props: Props) {
       }
       if (!shown(l, doc.layers)) return p.current.onStatus(`"${l.name}" is hidden${l.visible ? ' (its folder is)' : ''}: show it to draw on it`)
       p.current.onBeforeChange(STROKE_LABEL[tool])
+      growToFrame(l, doc)
       const stroke = new Stroke(l, p.current.brush, STROKE_MODE[tool], p.current.color, p.current.selection)
       stroke.down(f, pressureOf(e))
       stroke.flush()
@@ -403,13 +420,14 @@ export default function Workspace(props: Props) {
       const animate = (selection || lasso.current) && now - antsAt > 90
       if (!need.current && !animate) return
       if (animate) antsAt = now
+      const c = canvas.current
+      if (!c) return // (closing: the canvas is gone before the loop is stopped)
       need.current = false
-      const c = canvas.current!
       const x = ctx2d(c)
       const dpr = window.devicePixelRatio || 1
       x.setTransform(dpr, 0, 0, dpr, 0, 0)
-      if (p.current.see3d) x.clearRect(0, 0, c.width, c.height)
-      else { x.fillStyle = '#232323'; x.fillRect(0, 0, c.width, c.height) }
+      x.fillStyle = '#232323'
+      x.fillRect(0, 0, c.width, c.height)
       if (!doc) return
       const v = view.current
       // transparency shows as a checkerboard (screen-sized squares, like Photoshop)

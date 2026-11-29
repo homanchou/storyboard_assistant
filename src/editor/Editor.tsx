@@ -2189,7 +2189,7 @@ export default function Editor() {
     return a?.model ? { key: `a:${a.id}`, asset: a, live: null, start: null } : null
   })()
   // Storyboarding (and a frame without the camera tool): the frame's live 3D view kept under the drawing, the same
-  // view as 3D Scout's (so switching is instant, and the scene shows around the frame there too)
+  // view as 3D Scout's (switching is instant; an Alt-drag of the camera shows it)
   const liveSmart = doc?.kind === 'frames' ? sceneOf(doc)?.smart : undefined
   const underStage = !sceneStage && tab !== 'preview' && doc?.kind === 'frames' && liveSmart?.kind === '3d'
     ? { key: 'live', asset: null, live: { doc, version }, start: liveSmart } : null
@@ -2420,7 +2420,6 @@ export default function Editor() {
             onPickPoint={picking === 'depth' ? pickDepthAt : null}
             onCamDrag={hasScene && tab === 'board' && betaOn('altCamera') ? camDragTo : undefined}
             onion={skins}
-            see3d={!!underStage}
             onView={(v) => { wsView.current = v; alignScene() }}
           />
         </main>

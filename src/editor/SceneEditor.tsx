@@ -202,13 +202,15 @@ export default function SceneEditor(props: Props) {
   const committed = useRef(start ? sig(start) : '')
   const timer = useRef(0)
   const held = useRef(false)
+  const driving = useRef(false) // (under the drawing: an Alt-drag going)
   const schedule = () => {
-    if (!cur.current.props.live) return
+    if (!cur.current.props.live || (cur.current.props.under && !driving.current)) return
     window.clearTimeout(timer.current)
     timer.current = window.setTimeout(commit, 300)
   }
   const commit = () => {
     if (switching.current) return // (the view still shows the frame left: nothing of it goes into the one opened)
+    if (cur.current.props.under && !driving.current) return // (under the drawing: only an Alt-drag moves the camera)
     if (held.current) return schedule()
     const m = meta()
     if (!m || cur.current.state !== 'ready') return
@@ -392,7 +394,6 @@ export default function SceneEditor(props: Props) {
   }
 
   // under the drawing: lined up with it (its zoom and scroll too), and moved by its Alt-drag
-  const driving = useRef(false)
   const alignTo = useRef<{ x: number; y: number; w: number } | null>(null)
   const alignK = useRef(1) // (screen px per px of the view)
   const applyAlign = () => {
@@ -428,10 +429,10 @@ export default function SceneEditor(props: Props) {
       },
       end: () => {
         if (!driving.current) return
-        driving.current = false
         held.current = false
         window.clearTimeout(timer.current)
         commit()
+        driving.current = false
         tick((n) => n + 1)
       },
       align: (r) => { alignTo.current = cur.current.props.under ? r : null; applyAlign() }, // (3D Scout: its own view)
