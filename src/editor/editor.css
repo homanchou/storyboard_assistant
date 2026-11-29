@@ -995,3 +995,15 @@ body.ed-resizing-y, body.ed-resizing-y * { cursor: row-resize !important; user-s
 .m3-lens input[type=number] { width: 64px; margin: 0 2px 0 8px; }
 .m3-lens:has(em) { flex-wrap: wrap; }
 .m3-lens em { flex-basis: 100%; font-style: normal; opacity: .7; font-size: 12px; margin-top: 2px; }
+
+/* the three workspaces: tabs in the top bar; Preview's player in the page */
+.ed-tabs { display: inline-flex; gap: 2px; padding: 2px; background: var(--ed-panel); border: 1px solid var(--ed-line); border-radius: 6px; margin: 0 6px; }
+.ed-tab { display: inline-flex; align-items: center; gap: 5px; padding: 3px 10px; border: 0; border-radius: 4px; background: transparent; color: var(--ed-dim); white-space: nowrap; }
+.ed-tab:hover { color: var(--ed-text); }
+.ed-tab.on { background: var(--ed-accent); color: #fff; }
+.ed.tab-preview .ed-split-right { display: none; }
+.pv-main { display: flex; background: var(--ed-bg); }
+.pv-main > .pv-embed { flex: 1; width: auto; height: auto; max-width: none; max-height: none; border: 0; border-radius: 0; box-shadow: none; }
+.pv-empty { margin: auto; color: var(--ed-dim); }
+.pv-side .ed-options { display: flex; flex-direction: column; gap: 8px; }
+@media (max-width: 900px) { .ed-tab { padding: 3px 6px; } .ed-tab svg { display: none; } }

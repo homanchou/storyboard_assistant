@@ -14,6 +14,7 @@ import { Box, Brush as BrushIcon, ChevronDown as Caret, Copy, Eraser, Eye, EyeOf
 import AdjustPanel, { ADJUSTMENTS, type AdjKind, type Preview, type Target } from './Adjust'
 import { api, readFileAsDataUrl, type Asset, type DocKind, type FrameInfo, type FrameJson, type FrameText, type LayerJson, type Project, type Smart3D, type SmartMeta, type CharSpec, type SmartChar, type SmartProp, type SmartSet, type Stance, type V3 } from './api'
 import ShotNotes from './ShotNotes'
+import { DuplicateIcon } from './icons'
 import { refit, type Shape } from './FrameShape'
 import ProjectDialog, { type ProjectChanges } from './ProjectDialog'
 import ModelScaleDialog from './ModelScaleDialog'
@@ -65,6 +66,9 @@ type MenuItem = { label: string; icon?: React.ReactNode; run: () => void; danger
 type Menu = { x: number; y: number; title?: string; items: MenuItem[] }
 
 
+const TAB_KEY = 'storyboard.tab' // (+ '.' + project: the workspace last used in it)
+const STANDINS_KEY = 'storyboard.standins' // (+ '.' + project: Preview's stand-ins switch)
+type WorkTab = 'scout' | 'board' | 'preview'
 const PREVIEW_MODE = 'storyboard.preview' // (the Preview mode used last: the timeline's Play button opens it)
 
 export default function Editor() {
@@ -107,7 +111,11 @@ export default function Editor() {
   const assetsRef = useRef(assets)
   assetsRef.current = assets
   const [menu, setMenu] = useState<Menu | null>(null)
-  const [player, setPlayer] = useState<{ mode: PreviewMode; at: number } | null>(null) // Preview: the timeline played
+  // the three workspaces: 3D Scout (the 3D scene and its camera), Storyboarding (drawing), Preview (the timeline played)
+  const [tab, setTabState] = useState<WorkTab>('board')
+  const [pvKey, setPvKey] = useState(0) // (the player loads the shots again each time Preview opens: they may have changed)
+  const [playReq, setPlayReq] = useState(0) // (Play on the timeline: Preview opens playing)
+  const [standIns, setStandInsState] = useState(true) // (Preview: the stand-ins in playback and exports)
   const closeMenu = useCallback(() => setMenu(null), [])
   const [delAsk, setDelAsk] = useState<Asset | null>(null)
   const [ask, setAsk] = useState<Ask | null>(null)
@@ -659,21 +667,32 @@ export default function Editor() {
   }
   // another frame opened (or the project closed): the adjustment ends, unapplied
   useEffect(() => { if (adjust && doc?.id !== adjust.target.docId) cancelAdjust() }, [doc?.id, adjust])
-  /** Play the timeline (Preview.tsx) from shot `at` (else the picked or open one); `mode` else the one used last. */
-  const playTimeline = (mode?: PreviewMode, at?: number) => {
-    const p = projectRef.current
-    if (!p?.timeline.length) return
-    const m = mode ?? ((store.get(PREVIEW_MODE) as PreviewMode) || 'animatic')
-    const i = at ?? (nav?.where === 'timeline' ? nav.index : Math.max(0, p.timeline.indexOf(docRef.current?.id ?? '')))
-    setPlayer({ mode: m, at: i })
+  /** One of the three workspaces (kept for the project). Preview loads the shots afresh each time it opens. */
+  const setTab = (t: WorkTab) => {
+    setTabState((was) => { if (t === 'preview' && was !== 'preview') setPvKey((n) => n + 1); return t })
+    const slug = projectRef.current?.slug
+    if (slug) store.set(`${TAB_KEY}.${slug}`, t)
   }
-  const previewMenu = (e: React.MouseEvent) => {
-    const r = (e.currentTarget as HTMLElement).getBoundingClientRect()
-    const none = !projectRef.current?.timeline.length
-    setMenu({ x: r.left, y: r.bottom + 4, title: none ? 'Put frames on the timeline first' : 'Play the timeline', items: [
-      { label: 'Animatic (each frame as drawn, held for its length)', icon: <Film size={14} />, disabled: none, run: () => playTimeline('animatic') },
-      { label: 'Previz (the camera flies through the 3D sets)', icon: <Box size={14} />, disabled: none, run: () => playTimeline('previz') },
-    ] })
+  useEffect(() => {
+    const slug = project?.slug
+    if (!slug) return
+    const t = store.get(`${TAB_KEY}.${slug}`) as WorkTab | null
+    setTabState(t === 'scout' || t === 'preview' ? t : 'board')
+    setStandInsState(store.get(`${STANDINS_KEY}.${slug}`) !== '0')
+  }, [project?.slug])
+  const setStandIns = (on: boolean) => {
+    setStandInsState(on)
+    const slug = projectRef.current?.slug
+    if (slug) store.set(`${STANDINS_KEY}.${slug}`, on ? '1' : '0')
+  }
+  /** Play the timeline: Preview, playing from the open shot. */
+  const playTimeline = () => { if (projectRef.current?.timeline.length) { setTab('preview'); setPlayReq((n) => n + 1) } }
+  /** A frame as played and exported: without the stand-ins when they are switched off in Preview. */
+  const playDoc = async (id: string) => {
+    const p = projectRef.current!
+    if (docRef.current?.id === id) await flushSave()
+    const d = await loadDoc(p.slug, id)
+    return standIns ? d : { ...d, layers: d.layers.map((l) => (isAnchor(l) ? { ...l, visible: false } : l)) }
   }
   const imageMenu = (e: React.MouseEvent) => {
     const r = (e.currentTarget as HTMLElement).getBoundingClientRect()
@@ -846,7 +865,7 @@ export default function Editor() {
     const f = projectRef.current?.frames.find((x) => x.id === id)
     const t = projectRef.current?.timeline ?? [], i = t.indexOf(id)
     setMenu({ x: e.clientX, y: e.clientY, title: f?.name, items: [
-      { label: 'Duplicate frame', icon: <Copy size={14} />, run: () => duplicateFrame(id) },
+      { label: 'Duplicate frame', icon: <DuplicateIcon size={14} />, run: () => duplicateFrame(id) },
       ...tweenItems(id, i),
       { label: 'Archive (off the timeline)', icon: <Archive size={14} />, run: () => archiveFrame(id) },
       { label: 'Delete frame…', icon: <Trash2 size={14} />, danger: true, run: () => deleteFrame(id) },
@@ -1525,8 +1544,8 @@ export default function Editor() {
   /** A click on a smart layer opens its asset again, as the layer was made: a placed picture in the asset window, the
    *  smart scene in the scene editor (live). */
   const openSmart = (l: Layer) => {
-    if (isGroup(l)) { closeWin(); setStage(null); setTool('camera'); return } // (moved in 3D: the camera tool's gizmo)
-    if (l.scene) { closeWin(); setPicking(false); return setTool('camera') }
+    if (isGroup(l)) { closeWin(); setStage(null); if (tab !== 'preview') setTab('scout'); return } // (moved in 3D: 3D Scout's gizmo)
+    if (l.scene) { closeWin(); setPicking(false); if (tab !== 'preview') setTab('scout'); return }
     const sm = l.smart!
     const a = sm.kind === '3d' ? null : assetsRef.current.find((x) => x.id === sm.asset)
     if (!a) return setStatus(`The asset "${short(l.name, 24)}" was made from is gone`)
@@ -1739,6 +1758,10 @@ export default function Editor() {
     if (t instanceof HTMLInputElement || t instanceof HTMLTextAreaElement || t instanceof HTMLSelectElement) return
     const mod = e.ctrlKey || e.metaKey
     const k = e.key.toLowerCase()
+    if (mod && !e.shiftKey && !e.altKey && (k === '1' || k === '2' || k === '3')) { // (the workspaces)
+      e.preventDefault()
+      return setTab(k === '1' ? 'scout' : k === '2' ? 'board' : 'preview')
+    }
     if (adjust) { // an adjustment is open: Esc cancels it (even from its text box), other shortcuts wait
       if (k === 'escape') { e.preventDefault(); cancelAdjust() }
       return
@@ -1765,7 +1788,6 @@ export default function Editor() {
     else if (k === 'e') setTool('eraser')
     else if (k === 'o') setTool(tool === 'dodge' ? 'burn' : 'dodge')
     else if (k === 'l') setTool('lasso')
-    else if (k === 'c' && doc?.kind === 'frames') setTool('camera')
     else if (k === 'x') { setFg(bg); setBg(fg) }
     else if (k === 'd') { setFg('#1a1a1a'); setBg('#ffffff') }
     else if (k === '[' || k === ']') {
@@ -1781,6 +1803,10 @@ export default function Editor() {
 
   const curBrush = brushTools.get(isPaintTool(tool) ? tool : 'brush')
   const sceneStage = (() => {
+    if (stage?.kind === 'asset') {
+      const a = assets.find((x) => x.id === stage.assetId)
+      if (a?.model) return { key: `a:${a.id}`, asset: a, live: null, start: null }
+    }
     if (tool === 'camera' && doc?.kind === 'frames') {
       const sc = sceneOf(doc)
       // (one view for every frame: another frame opened goes into it, its sets loaded only when they differ, so going
@@ -1792,17 +1818,26 @@ export default function Editor() {
     return a?.model ? { key: `a:${a.id}`, asset: a, live: null, start: null } : null
   })()
   const hasScene = !!sceneOf(doc)
-  // a drawn layer became the active one (picked, added, pasted): the drawing tools come back. Not when another frame
-  // opened: the tool stays as it was (the camera tool along the timeline, or the drawing tools).
+  // The workspace follows the layer picked (in Layers, in the view, added or pasted): a set piece, character or prop is
+  // 3D Scout's, a drawn layer (or a placed picture) Storyboarding's. Not when another frame opened: the workspace stays.
+  // Preview never switches.
   const activeOf = useRef<string | undefined>(undefined)
   useEffect(() => {
     const sameFrame = activeOf.current === doc?.id
     activeOf.current = doc?.id
-    if (!sameFrame) return
-    if (stage && active && !active.scene) setStage(null)
-    if (tool === 'camera' && active && !active.scene && !isGroup(active)) setTool('move')
-    if (tool !== 'camera' && active && isGroup(active) && doc?.kind === 'frames' && sceneOf(doc)?.smart?.kind === '3d' && !stage) setTool('camera')
+    if (!sameFrame || tab === 'preview' || !active || active.scene) return
+    if (isGroup(active) && doc?.kind === 'frames') { if (tab !== 'scout') setTab('scout') }
+    else if (!isGroup(active) && tab !== 'board') setTab('board')
   }, [doc?.id, doc?.activeId]) // eslint-disable-line react-hooks/exhaustive-deps
+  // each workspace's tools: 3D Scout is the frame's camera (or a 3D asset's view); the others draw
+  useEffect(() => {
+    if (tab === 'scout' && doc?.kind === 'assets') return setTab('board') // (a picture asset: drawn on)
+    if (tab === 'scout') { if (doc?.kind === 'frames' && tool !== 'camera') setTool('camera') }
+    else {
+      if (tool === 'camera') setTool('move')
+      if (stage) setStage(null)
+    }
+  }, [tab, doc?.id, doc?.kind]) // eslint-disable-line react-hooks/exhaustive-deps
   // the camera tool on a frame with no 3D world yet: it gets the floor
   useEffect(() => {
     const d = docRef.current
@@ -1852,8 +1887,8 @@ export default function Editor() {
   if (!project) return ready ? <ProjectPicker error={pickerError} onOpen={(info) => openProject(info.slug)} /> : <div className="pp" />
 
   return (
-    <div className={`ed paste-${pasteTo} ${clip ? 'has-clip' : ''} ${sceneStage ? 'scene-on' : ''}`}
-      style={{ '--tools-w': `${sceneStage ? camW : toolsW}px`, '--right-w': `${rightW}px`, '--tl-h': `${timelineH}px`, '--notes-h': `${notesH}px`, '--assets-h': `${assetsH}px` } as React.CSSProperties}
+    <div className={`ed paste-${pasteTo} ${clip ? 'has-clip' : ''} ${sceneStage ? 'scene-on' : ''} tab-${tab}`}
+      style={{ '--tools-w': `${sceneStage ? camW : toolsW}px`, '--right-w': `${tab === 'preview' ? 0 : rightW}px`, '--tl-h': `${timelineH}px`, '--notes-h': `${notesH}px`, '--assets-h': `${assetsH}px` } as React.CSSProperties}
       onPointerDownCapture={(e) => {
       const t = e.target as HTMLElement
       if (t.closest('.aw')) return
@@ -1867,14 +1902,17 @@ export default function Editor() {
         <button className="ed-project" onClick={projectMenu} title={`${project.file}\nClick for project options`}>
           {project.title} <Caret size={13} />
         </button>
-        <button className="ed-project" onClick={imageMenu} disabled={!doc}
+        <nav className="ed-tabs" role="tablist" aria-label="Workspace">
+          {([['scout', <Box size={14} key="s" />, '3D Scout', 'Lay out the 3D scene of each frame: sets, characters, props and the camera; import and manage assets (Ctrl+1)'],
+            ['board', <BrushIcon size={14} key="b" />, 'Storyboarding', 'Draw on each frame: pen, eraser, dodge and burn, lasso (Ctrl+2)'],
+            ['preview', <Play size={14} key="p" />, 'Preview', 'Watch the timeline as a flipbook or previz, add dialogue, export (Ctrl+3)']] as const).map(([t, icon, label, hint]) => (
+            <button key={t} role="tab" aria-selected={tab === t} className={`ed-tab ${tab === t ? 'on' : ''}`} onClick={() => setTab(t)} title={hint}>{icon} {label}</button>
+          ))}
+        </nav>
+        {tab === 'board' && <button className="ed-project" onClick={imageMenu} disabled={!doc}
           title="Image adjustments for the active layer (or the asset): brightness / contrast, filters">
           Image <Caret size={13} />
-        </button>
-        <button className="ed-project" onClick={previewMenu} disabled={!project.timeline.length}
-          title="Play the timeline: as an animatic, or as previz through the 3D sets">
-          Preview <Caret size={13} />
-        </button>
+        </button>}
         <span className="ed-sep" />
         {doc && <input className="ed-frame-name" key={doc.id} defaultValue={doc.name} onBlur={(e) => renameFrame(e.target.value)}
           onKeyDown={(e) => { if (e.key === 'Enter') (e.target as HTMLInputElement).blur() }} title="Frame name" />}
@@ -1885,7 +1923,27 @@ export default function Editor() {
       </header>
       {busy && <BusyCard label={busy} stage="" />}
 
-      {sceneStage ? (
+      {tab === 'preview' ? <>
+        <aside className="ed-tools pv-side">
+          <div className="ed-options">
+            <h4>Preview</h4>
+            <label className="m3-check" title="The characters' and props' stand-ins as they play and in exports (on: each as its eye in its frame; off: none)">
+              <input type="checkbox" checked={standIns} onChange={(e) => setStandIns(e.target.checked)} /> Show stand-ins</label>
+            <p className="ed-hint">In playback and in exports. Off: no character's or prop's stand-in shows (the drawings on them do).</p>
+            <button className="ed-btn" onClick={() => setExporting(true)} disabled={!project.timeline.length}
+              title="Export an animatic movie or image files into the project's outputs folder"><Film size={14} /> Export…</button>
+            <p className="ed-hint">Space plays or pauses, ← → go shot to shot. Under the player: the shown shot's dialogue and action. Click a shot on the timeline to show it.</p>
+          </div>
+        </aside>
+        <main className="ed-main pv-main">
+          {project.timeline.length ? (
+            <Player key={`${pvKey}|${project.timeline.join()}|${standIns ? 1 : 0}`} embedded project={project} assets={assetsRef.current}
+              startAt={Math.max(0, project.timeline.indexOf(doc?.id ?? ''))} goTo={doc?.kind === 'frames' ? doc.id : null} playSignal={playReq}
+              mode={(store.get(PREVIEW_MODE) as PreviewMode) || 'animatic'} onMode={(m) => store.set(PREVIEW_MODE, m)}
+              onShot={(id) => { if (docRef.current?.id !== id) pickFrame(id) }} onClose={() => setTab('board')} getDoc={playDoc} />
+          ) : <p className="pv-empty">Put frames on the timeline to play them.</p>}
+        </main>
+      </> : sceneStage ? (
         <SceneEditor key={sceneStage.key} asset={sceneStage.asset} assets={assets} live={sceneStage.live} start={sceneStage.start}
           frame={{ width: project.frameWidth, height: project.frameHeight }}
           openFrame={!sceneStage.live && doc?.kind === 'frames' ? short(doc.name, 22) : null}
@@ -1894,7 +1952,7 @@ export default function Editor() {
           selected={sceneStage.live && active && isGroup(active) ? active.id : null}
           onPick={(key) => { const d = docRef.current, l = key ? d?.layers.find((x) => x.id === key) : null; if (d && l && d.activeId !== l.id) { d.activeId = l.id; bump() } else if (d && !key && active && isGroup(active)) { d.activeId = sceneOf(d)?.id ?? d.activeId; bump() } }}
           onPlace={(key, pos, yaw) => { const l = docRef.current?.layers.find((x) => x.id === key); if (!l) return; if (l.smart?.kind === 'set') placeSet(l, pos, yaw); else placeAnchor(l, pos, yaw) }}
-          onSaveModel={saveModel} onStatus={setStatus} onClose={() => { setStage(null); if (tool === 'camera') setTool('move') }} />
+          onSaveModel={saveModel} onStatus={setStatus} onClose={() => { if (stage) setStage(null); else setTab('board') }} />
       ) : <>
         <aside className="ed-tools">
           <div className="ed-toolgrid">
@@ -1904,8 +1962,6 @@ export default function Editor() {
             <ToolButton on={tool === 'dodge'} onClick={() => setTool('dodge')} label="Dodge: lighten (O)"><SunDim size={18} /></ToolButton>
             <ToolButton on={tool === 'burn'} onClick={() => setTool('burn')} label="Burn: darken (O)"><Flame size={18} /></ToolButton>
             <ToolButton on={tool === 'lasso'} onClick={() => setTool('lasso')} label="Lasso (L)"><Lasso size={18} /></ToolButton>
-            <ToolButton on={tool === 'camera'} onClick={() => { if (doc?.kind !== 'frames') return setStatus('Open a frame to move its camera'); setTool('camera') }}
-              label="Camera: the frame's 3D camera, for all its sets, characters and props (C)"><Video size={18} /></ToolButton>
           </div>
           <div className="ed-options">
             {isPaintTool(tool) && <BrushOptions tool={tool} tools={brushTools} color={fg} selection={!!selection} onStatus={setStatus} />}
@@ -1968,7 +2024,7 @@ export default function Editor() {
         </main>
       </>}
 
-      {doc?.kind === 'frames' && (() => {
+      {tab === 'preview' && doc?.kind === 'frames' && (() => {
         const info = project.frames.find((f) => f.id === doc.id)
         const at = project.timeline.indexOf(doc.id)
         return info && (
@@ -1977,7 +2033,7 @@ export default function Editor() {
         )
       })()}
 
-      <aside className="ed-right">
+      {tab !== 'preview' && <aside className="ed-right">
         {doc?.kind === 'assets' ? (
           <section className="ed-panel ed-layers ed-asset-info">
             <div className="ed-panel-head"><span>Asset</span></div>
@@ -1993,7 +2049,7 @@ export default function Editor() {
             <span>Layers</span>
             <button className="ed-icon" onClick={addLayer} disabled={!doc} title="New layer (Ctrl+Shift+N): inside the selected character or prop, else a free layer"><Plus size={15} /></button>
             <button className="ed-icon" onClick={addProp} disabled={doc?.kind !== 'frames'} title="Add a prop: a box standing on the floor, to draw a thing on where it is in the set"><Box size={14} /></button>
-            <button className="ed-icon" onClick={duplicateLayer} disabled={!active} title="Duplicate layer (Ctrl+J)"><Copy size={14} /></button>
+            <button className="ed-icon" onClick={duplicateLayer} disabled={!active} title="Duplicate layer (Ctrl+J)"><DuplicateIcon size={14} /></button>
             <button className="ed-icon" onClick={() => moveLayer(1)} disabled={!active} title="Move up"><ChevronUp size={15} /></button>
             <button className="ed-icon" onClick={() => moveLayer(-1)} disabled={!active} title="Move down"><ChevronDown size={15} /></button>
             <button className="ed-icon" onClick={deleteLayer} disabled={!doc || doc.layers.length < 2 || !!active?.scene} title="Delete layer"><Trash2 size={14} /></button>
@@ -2100,14 +2156,16 @@ export default function Editor() {
           })()}
         </section>
         )}
-        <Splitter axis="y" className="ed-split-assets" value={assetsH} min={90} max={() => window.innerHeight - 300} def={240} sign={-1} onChange={setAssetsH} />
-        <AssetsPanel assets={assets} openId={win?.asset.id ?? null} picked={nav?.where === 'assets' ? nav.id : null}
-          onPick={pickAsset} onImport={importAssets} onMenu={assetMenu} onNewChar={newCharacter} />
-      </aside>
+        {tab === 'scout' && <>
+          <Splitter axis="y" className="ed-split-assets" value={assetsH} min={90} max={() => window.innerHeight - 300} def={240} sign={-1} onChange={setAssetsH} />
+          <AssetsPanel assets={assets} openId={win?.asset.id ?? null} picked={nav?.where === 'assets' ? nav.id : null}
+            onPick={pickAsset} onImport={importAssets} onMenu={assetMenu} onNewChar={newCharacter} />
+        </>}
+      </aside>}
 
       <Timeline project={project} openId={doc?.id} picked={nav?.where === 'timeline' ? nav.index : null} onPick={pickTimeline} onAsset={addAssetToFrame}
         onChange={(t) => { setTimeline(t); if (nav?.where === 'timeline') setNav(null) }} onAddFrame={addToTimeline} onArchive={archiveFrame}
-        onMenu={frameMenu} onDuration={setDuration} onExport={() => setExporting(true)} onPlay={() => playTimeline()}
+        onMenu={frameMenu} onDuration={setDuration} onPlay={playTimeline} drawing={tab === 'board'}
         onion={onion} onOnion={setOnion} onTween={tweenMenu}
         onNew={() => newFrame().catch((e) => setStatus(`Could not make a frame: ${(e as Error).message}`))} onImport={importFiles}
         dupName={doc?.kind === 'frames' ? doc.name : null}
@@ -2116,9 +2174,9 @@ export default function Editor() {
       {/* (the edges between the panels: grid items over the panels' edges) */}
       <Splitter axis="x" className="ed-split-tools" value={sceneStage ? camW : toolsW} min={sceneStage ? 230 : 150} max={sceneStage ? 520 : 360}
         def={sceneStage ? 272 : 176} sign={1} onChange={sceneStage ? setCamW : setToolsW} />
-      <Splitter axis="x" className="ed-split-right" value={rightW} min={230} max={620} def={300} sign={-1} onChange={setRightW} />
+      {tab !== 'preview' && <Splitter axis="x" className="ed-split-right" value={rightW} min={230} max={620} def={300} sign={-1} onChange={setRightW} />}
       <Splitter axis="y" className="ed-split-timeline" value={timelineH} min={104} max={() => window.innerHeight - 260} def={150} sign={-1} onChange={setTimelineH} />
-      {doc?.kind === 'frames' && <Splitter axis="y" className="ed-split-notes" value={notesH} min={28} max={() => window.innerHeight - 420} def={46} sign={-1} onChange={setNotesH} />}
+      {tab === 'preview' && doc?.kind === 'frames' && <Splitter axis="y" className="ed-split-notes" value={notesH} min={28} max={() => window.innerHeight - 420} def={46} sign={-1} onChange={setNotesH} />}
       {archive && project && (
         <ArchiveDialog frames={project.frames.filter((f) => !project.timeline.includes(f.id))}
           openName={doc?.kind === 'frames' && project.timeline.includes(doc.id) ? short(doc.name, 22) : null}
@@ -2170,11 +2228,7 @@ export default function Editor() {
         width={project.frameWidth} height={project.frameHeight} frames={project.frames.length}
         onSave={saveProject} onReveal={() => api.reveal(project.slug)} onClose={() => setProjDlg(false)} />}
 
-      {player && <Player project={project} assets={assetsRef.current} startAt={player.at} mode={player.mode}
-        onMode={(m) => store.set(PREVIEW_MODE, m)} onClose={() => setPlayer(null)}
-        getDoc={async (id) => { if (docRef.current?.id === id) await flushSave(); return loadDoc(project.slug, id) }} />}
-      {exporting && <ExportDialog project={project} onClose={() => setExporting(false)}
-        getDoc={async (id) => { if (docRef.current?.id === id) await flushSave(); return loadDoc(project.slug, id) }} />}
+      {exporting && <ExportDialog project={project} onClose={() => setExporting(false)} getDoc={playDoc} />}
       {delAsk && (
         <div className="ed-modal" onMouseDown={(e) => { if (e.target === e.currentTarget) setDelAsk(null) }}>
           <div className="ed-dialog" onKeyDown={(e) => { if (e.key === 'Escape') setDelAsk(null) }}>
@@ -2434,14 +2488,14 @@ function OnionCount({ value, onChange, label }: { value: number; onChange: (n: n
     onChange={(e) => { const n = Math.round(Number(e.target.value)); if (n >= 1 && n <= 9) onChange(n) }} />
 }
 type OnionState = { prev: boolean; next: boolean; opacity: number; before: number; after: number } // (before, after: how many frames each way)
-function Timeline({ project, openId, picked, onPick, onChange, onAddFrame, onArchive, onMenu, onDuration, onExport, onPlay, onAsset, onion, onOnion, onTween,
+function Timeline({ project, openId, picked, onPick, onChange, onAddFrame, onArchive, onMenu, onDuration, onPlay, drawing, onAsset, onion, onOnion, onTween,
   onNew, onImport, dupName, onDuplicate, onDelete, onArchived }: {
   onion: OnionState; onOnion: (o: Partial<OnionState>) => void; onTween: (e: React.MouseEvent) => void
   onArchive: (id: string) => void; onNew: () => void; onImport: (f: FileList | File[]) => void
   dupName: string | null; onDuplicate: () => void; onDelete: () => void; onArchived: () => void
   project: Project | null; openId?: string; picked: number | null; onPick: (i: number) => void; onChange: (t: string[]) => void
   onAddFrame: (frameId: string, at: number) => void; onMenu: (e: React.MouseEvent, id: string) => void
-  onDuration: (id: string, seconds: number) => void; onExport: () => void; onPlay: () => void; onAsset: (frameId: string, assetId: string) => void
+  onDuration: (id: string, seconds: number) => void; onPlay: () => void; drawing: boolean; onAsset: (frameId: string, assetId: string) => void
 }) {
   const [insertAt, setInsertAt] = useState<number | null>(null)
   const strip = useRef<HTMLDivElement>(null)
@@ -2483,7 +2537,7 @@ function Timeline({ project, openId, picked, onPick, onChange, onAddFrame, onArc
         <span>Timeline <em>{timeline.length} shot{timeline.length === 1 ? '' : 's'}{project && timeline.length ? ` · ${fmtTime(runtime(project))}` : ''}</em></span>
         <span className="ed-tl-tools">
           <button className="ed-icon" onClick={onNew} disabled={!project} title="New frame, after the open one"><FilePlus2 size={15} /></button>
-          <button className="ed-icon" onClick={onDuplicate} disabled={!dupName} title={dupName ? `Duplicate “${dupName}” (the copy is next, and opens)` : 'Duplicate: open a frame first'}><Copy size={14} /></button>
+          <button className="ed-icon" onClick={onDuplicate} disabled={!dupName} title={dupName ? `Duplicate “${dupName}” (the copy is next, and opens)` : 'Duplicate: open a frame first'}><DuplicateIcon size={15} /></button>
           <label className="ed-icon" title="Import pictures as frames, after the open one (or drop them on the timeline)">
             <ImagePlus size={15} /><input type="file" accept="image/png,image/jpeg" multiple hidden onChange={(e) => { if (e.target.files) onImport(e.target.files); e.target.value = '' }} />
           </label>
@@ -2492,7 +2546,7 @@ function Timeline({ project, openId, picked, onPick, onChange, onAddFrame, onArc
             <Archive size={14} /> Archived{archived > 0 ? <em>{archived}</em> : null}</button>
         </span>
         <span className="ed-hint">Click to open · ← → scrub · drag to reorder · Delete archives · click a length to change it</span>
-        <span className="ed-onion" title="Onion skins: the frames either side of the open one on the timeline, shown see-through over it (the further, the fainter)">
+        {drawing && <span className="ed-onion" title="Onion skins: the frames either side of the open one on the timeline, shown see-through over it (the further, the fainter)">
           <OnionCount value={onion.before} onChange={(n) => onOnion({ before: n, prev: true })} label="Onion skins before" />
           <button className={`ed-btn ed-onion-prev ${onion.prev ? 'on' : ''}`} aria-pressed={onion.prev} onClick={() => onOnion({ prev: !onion.prev })}
             title={`Onion skins of the ${onion.before === 1 ? 'frame' : `${onion.before} frames`} before (red)`}>◀ Onion</button>
@@ -2501,15 +2555,12 @@ function Timeline({ project, openId, picked, onPick, onChange, onAddFrame, onArc
           <OnionCount value={onion.after} onChange={(n) => onOnion({ after: n, next: true })} label="Onion skins after" />
           <input type="range" min={0.1} max={0.8} step={0.05} value={onion.opacity} disabled={!onion.prev && !onion.next}
             onChange={(e) => onOnion({ opacity: Number(e.target.value) })} title={`Onion skin strength: ${Math.round(onion.opacity * 100)}%`} aria-label="Onion skin strength" />
-        </span>
-        <button className="ed-btn" onClick={onTween} disabled={at < 0} title="A new frame between the open one and its neighbour, to draw the in-between on">
+        </span>}
+        {drawing && <button className="ed-btn" onClick={onTween} disabled={at < 0} title="A new frame between the open one and its neighbour, to draw the in-between on">
           <ArrowLeftRight size={14} /> Insert tween
-        </button>
-        <button className="ed-btn ed-play" onClick={onPlay} disabled={!timeline.length} title="Play the timeline (Preview: animatic or previz, whichever you used last)">
+        </button>}
+        <button className="ed-btn ed-play" onClick={onPlay} disabled={!timeline.length} title="Play the timeline in Preview (animatic or previz, whichever you used last)">
           <Play size={14} /> Play
-        </button>
-        <button className="ed-btn ed-export" onClick={onExport} disabled={!timeline.length} title="Export an animatic movie or image files into the project's outputs folder">
-          <Film size={14} /> Export…
         </button>
       </div>
       <div className={`ed-strip ${files ? 'drop' : ''}`} ref={strip} style={{ '--th': `${thumbH}px` } as React.CSSProperties}

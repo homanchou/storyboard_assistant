@@ -28,9 +28,13 @@ const FLY = 1 // s: the camera's flight to the next shot, over the end of a shot
 const NAV = 'storyboard.nav3d' // (the scene editor's mouse style)
 const ease = (k: number) => k * k * (3 - 2 * k)
 
-export default function Preview({ project, assets, getDoc, startAt, mode: mode0, onMode, onClose }: {
+export default function Preview({ project, assets, getDoc, startAt, mode: mode0, onMode, onClose, embedded, goTo, playSignal, onShot }: {
   project: Project; assets: Asset[]; getDoc: (id: string) => Promise<FrameDoc>; startAt: number
   mode: PreviewMode; onMode: (m: PreviewMode) => void; onClose: () => void
+  embedded?: boolean // (the Preview workspace: in the page, not over it)
+  goTo?: string | null // (a frame: show its shot, when it is not the one shown)
+  playSignal?: number // (it changed: play from the shot shown)
+  onShot?: (id: string) => void // (the shot shown, when it is not playing)
 }) {
   const [mode, setModeState] = useState<PreviewMode>(mode0)
   const setMode = (m: PreviewMode) => { setModeState(m); onMode(m) }
@@ -125,6 +129,36 @@ export default function Preview({ project, assets, getDoc, startAt, mode: mode0,
   }
   const cur = shotAt(t)
 
+  // a shot's length changed on the timeline: the times follow (the pictures stay loaded)
+  const lengths = JSON.stringify(project.timeline.map((id) => project.durations[id] ?? 2))
+  useEffect(() => {
+    if (!shots) return
+    let at = 0, moved = false
+    const out = shots.map((s) => {
+      const seconds = project.durations[s.id] ?? 2
+      const z = s.start === at && s.seconds === seconds ? s : (moved = true, { ...s, start: at, seconds })
+      at += seconds
+      return z
+    })
+    if (moved) { const i = cur; setShots(out); if (i >= 0) setT(out[i].start) }
+  }, [lengths]) // eslint-disable-line react-hooks/exhaustive-deps
+  // another frame opened (a shot clicked on the timeline): it is shown
+  useEffect(() => {
+    if (!shots || !goTo || shots[cur]?.id === goTo) return
+    const i = shots.findIndex((s) => s.id === goTo)
+    if (i >= 0) { setPlaying(false); setT(shots[i].start) }
+  }, [goTo, shots]) // eslint-disable-line react-hooks/exhaustive-deps
+  // Play pressed on the timeline (now or before the shots were loaded)
+  const played = useRef(0)
+  useEffect(() => {
+    if (!shots || !playSignal || played.current === playSignal) return
+    played.current = playSignal
+    setPlaying(true)
+  }, [playSignal, shots])
+  // the shot shown, once it stays (not while it plays): its frame opens, for its notes
+  const shownId = shots && cur >= 0 ? shots[cur].id : null
+  useEffect(() => { if (shownId && !playing) onShot?.(shownId) }, [shownId, playing]) // eslint-disable-line react-hooks/exhaustive-deps
+
   // the picture at time t
   useEffect(() => {
     if (!shots?.length) return
@@ -188,12 +222,14 @@ export default function Preview({ project, assets, getDoc, startAt, mode: mode0,
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
       if (e.target instanceof HTMLInputElement && e.target.type !== 'range') return
+      if (e.target instanceof HTMLTextAreaElement || e.target instanceof HTMLSelectElement || (e.target as HTMLElement)?.isContentEditable) return
+      if (embedded && (e.ctrlKey || e.metaKey || e.altKey)) return
       let done = true
       if (e.key === ' ') setPlaying((p) => !p)
       else if (e.key === 'ArrowLeft') prev()
       else if (e.key === 'ArrowRight') next()
       else if (e.key === 'Home') goShot(0)
-      else if (e.key === 'Escape') onClose()
+      else if (e.key === 'Escape' && !embedded) onClose()
       else done = false
       if (done) { e.preventDefault(); e.stopImmediatePropagation() }
     }
@@ -218,10 +254,10 @@ export default function Preview({ project, assets, getDoc, startAt, mode: mode0,
   }
 
   const s = cur >= 0 ? shots![cur] : null
+  const text = s ? project.frames.find((f) => f.id === s.id)?.text ?? {} : {} // (as now: edited under the player)
   const any3d = !!shots?.some((z) => z.smart)
-  return (
-    <div className="ed-modal" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose() }}>
-      <div className="pv-body" role="dialog" aria-label="Preview">
+  const body = (
+      <div className={`pv-body ${embedded ? 'pv-embed' : ''}`} role={embedded ? 'region' : 'dialog'} aria-label="Preview">
         <div className="pv-head">
           <b>Preview</b>
           <div className="ed-seg pv-seg" role="radiogroup" aria-label="What plays">
@@ -236,7 +272,7 @@ export default function Preview({ project, assets, getDoc, startAt, mode: mode0,
               title="Look around the set while it plays (drag to orbit, as in the scene editor), the shot's camera shown flying through it"><Box size={13} /> Free view</button>
           </div>}
           {mode === 'previz' && shots && !any3d && <span className="ed-hint">No shot has a 3D scene: they play as drawn.</span>}
-          <button className="ed-icon pv-close" onClick={onClose} title="Close (Esc)"><X size={16} /></button>
+          {!embedded && <button className="ed-icon pv-close" onClick={onClose} title="Close (Esc)"><X size={16} /></button>}
         </div>
         <div className="pv-stage" ref={stage}>
           <div className="pv-shot" ref={host} style={{ left: box.x, top: box.y, width: box.w, height: box.h }} onPointerDown={down}
@@ -257,9 +293,14 @@ export default function Preview({ project, assets, getDoc, startAt, mode: mode0,
           <span className="pv-time">{fmtTime(t)} / {fmtTime(total)}</span>
         </div>
         <div className="pv-notes">
-          {s && <><b>{s.n} · {s.name}</b>{s.dialogue && <span>{s.dialogue}</span>}{s.action && <em>{s.action}</em>}</>}
+          {s && <><b>{s.n} · {s.name}</b>{text.dialogue && <span>{text.dialogue}</span>}{text.action && <em>{text.action}</em>}</>}
         </div>
       </div>
+  )
+  if (embedded) return body
+  return (
+    <div className="ed-modal" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose() }}>
+      {body}
     </div>
   )
 }
