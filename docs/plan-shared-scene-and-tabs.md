@@ -67,6 +67,22 @@ Drawn layers stay per frame, as now. That includes the ones inside a character o
 4. The live view keeps all of the project's sets loaded and only places, shows and hides them per frame.
 5. Tweens move objects by identity between the two keyframes.
 
+### As built (steps 1–3)
+- **Storage, deliberately different from the plan above:** there is no `objects` table. Each frame still keeps its full smart layer, and the copies are kept the same by sharing on save. When a frame is saved with an object's shared part changed, every other frame that has the object takes the change, is redrawn and is saved (`shareOut` in Editor.tsx).
+  - This is safer: older builds can still read upgraded projects, and no frame's picture depends on another table.
+- **Identity:** an object is its layer id, which a duplicated frame keeps, or `smart.object` when set (`src/editor/objects.ts`). Duplicating a layer makes a new object.
+- **Schema 2 upgrade** (`toObjects` in server/editor-store.mjs):
+  - The project file is first backed up to `<name>.sba.v1-backup`.
+  - Copies that differ in a shared part get an object of their own. Copies that are alike stay one object, and the frame first on the timeline keeps the original id.
+  - Tested on copies of testing2, test3 and test4: no frame changed, and none needed splitting.
+  - A made-up split (Bob taller in frames 3–4) became one second object for those two frames.
+- **`GET /api/ed/objects`** lists each object and the frames it is in.
+- **3D Scout Layers:**
+  - "In other frames" lists the project's objects that this frame lacks. An object's eye brings it in where it stands in the nearest earlier frame, else the nearest later one.
+  - "Delete from every frame…" appears on a picked set, character or prop.
+- **Undo:** a shared change is undone in the open frame only. Undoing it saves again, which shares the old value back out.
+- **Not done yet:** step 4 (the live view keeping every set loaded) and step 5 (tweens by identity).
+
 ---
 
 ## Part B: three tabs — 3D Scout, Storyboarding, Preview

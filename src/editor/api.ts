@@ -30,12 +30,16 @@ export type CharSpec = { height: number; color: string; heads: number; shoulders
 export type Stance = 'stand' | 'sit' | 'kneel' | 'crouch' | 'floor'
 /** A character in a frame: its stand-in (a copy of the asset's, as it was when placed or last updated), how it stands,
  *  and where its feet are on the floor of the frame's scene (m, the scene's world). */
-export type SmartChar = { kind: 'char'; asset: string; spec: CharSpec; stance: Stance; pos: V3; yaw?: number } // (yaw: turned, radians; none: facing the camera)
+export type SmartChar = { kind: 'char'; asset: string; spec: CharSpec; stance: Stance; pos: V3; yaw?: number; object?: string } // (yaw: turned, radians; none: facing the camera)
 /** A prop: a placeholder box standing on the scene's floor (w, d, h in m), to draw a thing on at its place in the set. */
-export type SmartProp = { kind: 'prop'; asset: ''; size: V3; pos: V3; yaw?: number }
+export type SmartProp = { kind: 'prop'; asset: ''; size: V3; pos: V3; yaw?: number; object?: string }
 /** A set piece in a frame: a 3D asset standing in the frame's world, its floor at pos (m), turned by yaw (radians),
  *  with its objects' edits and lights (paths and keys as in its own file). */
-export type SmartSet = { kind: 'set'; asset: string; pos: V3; yaw: number; edits: SceneEdits; lights: Record<string, boolean> }
+export type SmartSet = { kind: 'set'; asset: string; pos: V3; yaw: number; edits: SceneEdits; lights: Record<string, boolean>; object?: string }
+/** (object: the scene object it is a keyframe of, when that is not its layer's id: see objects.ts) */
+/** A set piece, character or prop of the project's scene: its latest name and smart, and each frame it is in. */
+export type SceneObject = { id: string; kind: 'set' | 'char' | 'prop'; name: string; smart: SmartChar | SmartProp | SmartSet
+  frames: { frame: string; layer: string; visible: boolean; smart: SmartChar | SmartProp | SmartSet }[] }
 export type SmartMeta = Smart3D | Smart2D | SmartChar | SmartProp | SmartSet
 
 /** An open project. `slug` is its id; `file` is its .sba project file and `home` the folder it lives in. */
@@ -114,6 +118,8 @@ export const api = {
     call<ExportResult>('POST', '/api/ed/export/finish', { slug, job, ...body }),
   exportCancel: (slug: string, job: string) => call<{ ok: boolean }>('POST', '/api/ed/export/cancel', { slug, job }),
   project: (slug: string) => call<Project>('GET', `/api/ed/project?${q({ slug })}`),
+  /** The project's scene objects and the frames each is in (objects.ts). */
+  objects: (slug: string) => call<SceneObject[]>('GET', `/api/ed/objects?${q({ slug })}`),
   frame: (slug: string, id: string, kind: DocKind = 'frames') => call<FrameJson>('GET', `/api/ed/frame?${q({ slug, id, kind })}`),
   saveFrame: (slug: string, frame: FrameJson, thumb?: string, kind: DocKind = 'frames') =>
     call<FrameJson>('PUT', '/api/ed/frame', { slug, frame, thumb, kind }),

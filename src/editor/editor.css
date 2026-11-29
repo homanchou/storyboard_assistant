@@ -1026,3 +1026,12 @@ body.ed-resizing-y, body.ed-resizing-y * { cursor: row-resize !important; user-s
 .sl-row textarea { flex: 1; min-height: 70px; resize: vertical; background: var(--ed-panel-2); border: 1px solid var(--ed-line); border-radius: 4px; padding: 5px 7px; font-size: 13px; line-height: 1.35; color: var(--ed-text); }
 .sl-empty { color: var(--ed-dim); margin: 20px auto; }
 @media (max-width: 900px) { .sl-row { grid-template-columns: 1fr; } }
+
+/* 3D Scout: the project's objects this frame does not have */
+.ed-others { border-top: 1px solid var(--ed-line); padding-top: 4px; }
+.ed-others h5 { margin: 4px 10px; font-size: 11px; font-weight: 600; color: var(--ed-dim); text-transform: uppercase; letter-spacing: .04em; }
+.ed-layer.other { opacity: .55; }
+.ed-layer.other:hover { opacity: .85; }
+.ed-layer.other .ed-layer-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ed-layer-kind { font-size: 10px; padding: 1px 5px; border-radius: 3px; background: var(--ed-panel-2); color: var(--ed-dim); }
+.ed-btn.ed-del-all { margin-top: 8px; color: #ff8a8d; }

@@ -18,7 +18,7 @@ import { spawn, execFileSync } from 'node:child_process'
 import { DatabaseSync } from 'node:sqlite'
 
 const EXT = '.sba'
-const SCHEMA = 1
+const SCHEMA = 2 // 2: frames are keyframes of one scene (each set piece, character and prop is one object: objectOf)
 const DEFAULT_SECONDS = 2
 const KINDS = ['frames', 'assets']
 
@@ -122,6 +122,39 @@ class Project {
     if (!this.db.prepare('PRAGMA table_info(docs)').all().some((c) => c.name === 'text'))
       this.db.exec(`ALTER TABLE docs ADD COLUMN text TEXT NOT NULL DEFAULT '{}'`)
     this.id = this.get('id')
+    if (Number(this.get('schema') || 1) < 2) this.toObjects()
+  }
+
+  /** Schema 2: every set piece, character and prop is one object across the frames (objectOf). Copies made by
+   *  duplicating a frame share their layer id, so they are one object already; copies that differ in what an object
+   *  shares (its name, asset, a set's edits and lights, a character's build, a prop's size) become objects of their own,
+   *  so no frame changes. The project file is copied first (<name>.sba.v1-backup). */
+  toObjects() {
+    const backup = `${this.file}.v1-backup`
+    if (!fs.existsSync(backup)) this.db.exec(`VACUUM INTO '${backup.replace(/'/g, "''")}'`)
+    const rows = this.docs('frames').map((r) => ({ id: r.id, updated: r.updated, layers: JSON.parse(r.layers) }))
+    const seen = new Map() // object id -> the shared signature it stands for
+    const timeline = new Map(this.timeline().map((r, i) => [r.frame_id, i]))
+    rows.sort((a, b) => (timeline.get(a.id) ?? 1e9) - (timeline.get(b.id) ?? 1e9) || a.updated - b.updated) // (the first on the timeline keeps the id)
+    const changed = new Set()
+    for (const r of rows) {
+      for (const l of r.layers) {
+        if (!isObject(l)) continue
+        const sig = sharedSig(l), o = objectOf(l)
+        if (!seen.has(o)) { seen.set(o, sig); continue }
+        if (seen.get(o) === sig) continue
+        // a copy that differs: the object with that signature (made for an earlier copy), else a new one
+        let twin = [...seen].find(([id, s]) => s === sig && id.startsWith(`${o}-`))?.[0]
+        if (!twin) { twin = `${o}-${newId()}`; seen.set(twin, sig) }
+        l.smart = { ...l.smart, object: twin }
+        changed.add(r)
+      }
+    }
+    this.transaction(() => {
+      const st = this.db.prepare('UPDATE docs SET layers = ? WHERE id = ?')
+      for (const r of changed) st.run(JSON.stringify(r.layers), r.id)
+      this.set('schema', String(SCHEMA))
+    })
   }
 
   get(key) { return this.db.prepare('SELECT value FROM meta WHERE key = ?').get(key)?.value ?? null }
@@ -377,6 +410,23 @@ export class EditorStore {
     const t = p.timeline()
     return { ...this.info(p), frames: this.docList(p, 'frames'), assets: this.docList(p, 'assets'),
       timeline: t.map((r) => r.frame_id), durations: Object.fromEntries(t.map((r) => [r.frame_id, r.seconds])) }
+  }
+
+  /** The project's objects (set pieces, characters, props) and the frames each one is in: its keyframes. */
+  objects(id) {
+    const p = this.p(id)
+    const out = new Map()
+    for (const r of p.docs('frames')) {
+      for (const l of JSON.parse(r.layers)) {
+        if (!isObject(l)) continue
+        const o = objectOf(l)
+        let e = out.get(o)
+        if (!e) out.set(o, (e = { id: o, kind: l.smart.kind, name: l.name, smart: l.smart, updated: r.updated, frames: [] }))
+        else if (r.updated > e.updated) Object.assign(e, { name: l.name, smart: l.smart, updated: r.updated })
+        e.frames.push({ frame: r.id, layer: l.id, visible: l.visible !== false, smart: l.smart })
+      }
+    }
+    return [...out.values()].map(({ updated, ...e }) => e) // eslint-disable-line no-unused-vars
   }
 
   frame(id, fid, kind) {
@@ -711,6 +761,18 @@ function run(cmd, args, cwd) {
     child.on('error', (e) => reject(e.code === 'ENOENT' ? new Error(`${cmd} is not installed`) : e))
     child.on('close', (code) => (code === 0 ? resolve() : reject(new Error(`${cmd} failed: ${err.trim().slice(-400)}`))))
   })
+}
+
+/** A set piece, character or prop: one object of the project's scene, in each frame it is in (a keyframe). */
+const isObject = (l) => ['set', 'char', 'prop'].includes(l?.smart?.kind)
+/** Its object: named in its smart (a copy that differed when the project was upgraded), else its layer's id. */
+const objectOf = (l) => (typeof l.smart?.object === 'string' && l.smart.object) || l.id
+/** What an object shares across its frames (its placement and stance are each frame's own). Keep with sharedOf in
+ *  src/editor/objects.ts. */
+function sharedSig(l) {
+  const s = l.smart
+  return JSON.stringify(s.kind === 'set' ? [l.name, s.asset, s.edits ?? {}, s.lights ?? {}]
+    : s.kind === 'char' ? [l.name, s.asset, s.spec ?? null] : [l.name, s.size ?? null])
 }
 
 /** A smart layer's source (see SmartMeta in src/editor/api.ts): the asset it was made from and how (a 3D camera and

@@ -73,6 +73,7 @@ async function editorRoute(request, response, url) {
     return json(response, 200, editor.reveal(b.slug, b.path))
   }
   if (route === 'GET /api/ed/project') return json(response, 200, editor.project(q('slug')))
+  if (route === 'GET /api/ed/objects') return json(response, 200, editor.objects(q('slug')))
   if (route === 'GET /api/ed/frame') return json(response, 200, editor.frame(q('slug'), q('id'), q('kind') || 'frames'))
   if (route === 'PUT /api/ed/frame') {
     const b = await body(request)

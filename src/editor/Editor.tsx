@@ -12,9 +12,10 @@ import { Box, Brush as BrushIcon, ChevronDown as Caret, Copy, Eraser, Eye, EyeOf
   Info, Plus, RectangleHorizontal, Settings, Ruler, Redo2, RotateCcw, SunMedium, Trash2, Undo2, Wand2, Sparkles, X, ArrowLeftRight, ChevronUp, ChevronDown, Loader2,
   Image as ImageIcon, Crosshair, Play, UserPlus, PaintBucket, Video, Archive } from 'lucide-react'
 import AdjustPanel, { ADJUSTMENTS, type AdjKind, type Preview, type Target } from './Adjust'
-import { api, readFileAsDataUrl, type Asset, type DocKind, type FrameInfo, type FrameJson, type FrameText, type LayerJson, type Project, type Smart3D, type SmartMeta, type CharSpec, type SmartChar, type SmartProp, type SmartSet, type Stance, type V3 } from './api'
+import { api, readFileAsDataUrl, type SceneObject, type Asset, type DocKind, type FrameInfo, type FrameJson, type FrameText, type LayerJson, type Project, type Smart3D, type SmartMeta, type CharSpec, type SmartChar, type SmartProp, type SmartSet, type Stance, type V3 } from './api'
 import ShotList from './ShotList'
 import { DuplicateIcon } from './icons'
+import { isObject, objectOf, sharedSigs, takeShared } from './objects'
 import { refit, type Shape } from './FrameShape'
 import ProjectDialog, { type ProjectChanges } from './ProjectDialog'
 import ModelScaleDialog from './ModelScaleDialog'
@@ -138,6 +139,10 @@ export default function Editor() {
   // --- loading ----------------------------------------------------------------------------------------------
   // Every frame of the project is loaded into memory in the background, so opening one is instant.
   const cache = useRef(new Map<string, Promise<FrameDoc>>())
+  // each frame's objects' shared parts as last loaded or saved: a save that changed one sends it to the other frames
+  const sharedBase = useRef(new Map<string, Map<string, string>>())
+  const shareJob = useRef<Promise<void>>(Promise.resolve()) // (the sharing under way: a frame opens after it)
+  const [objects, setObjects] = useState<SceneObject[]>([]) // the project's scene objects (3D Scout lists the ones not in the open frame)
   const histories = useRef(new Map<string, { undo: Snapshot[]; redo: Snapshot[] }>())
   const opening = useRef<string | null>(null)
 
@@ -172,6 +177,7 @@ export default function Editor() {
           const flat = composite({ id: f.id, kind, name: f.name, width: f.width, height: f.height, layers, activeId: null })
           layers.splice(0, layers.length, { id: 'bg', name: 'Image', visible: true, opacity: 1, matrix: [...IDENTITY], canvas: flat, dirty: true })
         }
+        if (kind === 'frames') sharedBase.current.set(f.id, sharedSigs(layers))
         return { id: f.id, kind, name: f.name, width: f.width, height: f.height, layers,
           activeId: layers.some((l) => l.id === f.activeLayer) ? f.activeLayer : layers[layers.length - 1].id }
       })()
@@ -249,6 +255,7 @@ export default function Editor() {
     if (docRef.current?.id === id) return setStage(null) // (back from the scene editor to the frame)
     opening.current = id
     if (saveTimer.current !== undefined) saveRef.current() // saves the frame being left; no need to wait
+    await shareJob.current // (a change still going to the other frames: this one opens with it)
     try {
       const d = await loadDoc(slug, id, kind)
       if (opening.current !== id || projectRef.current?.slug !== slug) return // another frame was picked meanwhile
@@ -278,6 +285,7 @@ export default function Editor() {
     const body: FrameJson = { id: d.id, name: d.name, width: d.width, height: d.height, activeLayer: d.activeId, layers: d.layers.map(layerJson) }
     sent.forEach((l) => (l.dirty = false))
     const thumb = composite(d, { background: '#ffffff', scale: Math.min(1, 320 / d.width) }).toDataURL('image/jpeg', 0.85)
+    const sigs = d.kind === 'frames' ? sharedSigs(d.layers) : null, objs = d.layers.filter(isObject).map((l) => ({ ...l }))
     setSaveState('saving')
     try {
       const saved = await api.saveFrame(p.slug, body, thumb, d.kind)
@@ -286,11 +294,51 @@ export default function Editor() {
       const fresh = <T extends FrameInfo>(f: T): T => (f.id === saved.id ? { ...f, updated: saved.updated ?? Date.now(), thumb: thumbUrl } : f)
       if (d.kind === 'assets') setAssets((as) => as.map((a) => (a.id === saved.id ? { ...fresh(a), url: thumbUrl } : a)))
       else setProject((pr) => pr && { ...pr, frames: pr.frames.map(fresh) })
+      if (sigs) {
+        const base = sharedBase.current.get(d.id)
+        sharedBase.current.set(d.id, sigs)
+        const moved = objs.filter((l) => base?.has(objectOf(l)) && base.get(objectOf(l)) !== sigs.get(objectOf(l)))
+        if (moved.length) shareOut(p.slug, d.id, moved)
+      }
     } catch (e) {
       sent.forEach((l) => (l.dirty = true))
       setSaveState('error')
       setStatus(`Save failed: ${(e as Error).message}`)
     }
+  }
+  /** Objects whose shared part changed in frame `from` (its name, a character's build, a prop's size, a set's edits):
+   *  every other frame that has them takes the change, drawn again and saved (one after another, in the background). */
+  const shareOut = (slug: string, from: string, layers: Layer[]) => {
+    shareJob.current = shareJob.current.then(async () => {
+      const all = await api.objects(slug)
+      let frames = 0
+      for (const src of layers) {
+        if (!isObject(src)) continue
+        const o = all.find((x) => x.id === objectOf(src))
+        for (const fid of new Set(o?.frames.map((f) => f.frame).filter((f) => f !== from) ?? [])) {
+          if (projectRef.current?.slug !== slug) return
+          const d = await loadDoc(slug, fid)
+          let any = false, sets = false
+          for (const t of d.layers) {
+            if (!isObject(t) || objectOf(t) !== objectOf(src) || !takeShared(t, src)) continue
+            any = true
+            if (t.smart.kind === 'set') sets = true
+            else redrawChar(d, t)
+          }
+          if (!any) continue
+          if (sets) await restage(d).catch(() => null)
+          sharedBase.current.set(d.id, sharedSigs(d.layers))
+          frames++
+          if (docRef.current === d) changed()
+          else await saveOther(d, true)
+        }
+      }
+      if (!frames || projectRef.current?.slug !== slug) return
+      const fresh = await api.project(slug)
+      projectRef.current = fresh
+      setProject(fresh)
+      setStatus(`${layers.map((l) => l.name).join(', ')}: changed in ${frames} other frame${frames === 1 ? '' : 's'} too (the same ${layers.length === 1 ? 'object' : 'objects'} there)`)
+    }).catch((e) => setStatus(`Could not update the other frames: ${(e as Error).message}`))
   }
   const saveRef = useRef(saveNow)
   saveRef.current = saveNow
@@ -370,6 +418,7 @@ export default function Editor() {
     if (isAssetOpen()) return setStatus(NO_ASSET_LAYERS)
     pushUndo('Duplicate layer')
     const l = { ...cloneLayer(active), id: uid(), name: `${active.name} copy`, dirty: true }
+    if (isObject(l)) l.smart = { ...l.smart, object: undefined } // (a new object of its own)
     insertAbove(l, active)
     groupKids(docRef.current!)
     changed(l)
@@ -1526,6 +1575,77 @@ export default function Editor() {
     } catch (e) { setStatus(`Could not redraw the sets: ${(e as Error).message}`) }
     changed(l)
   }
+  /** An object of the project that the open frame does not have, brought in: where it stands in the nearest frame
+   *  before this one on the timeline that has it (else after, else any). Its drawings stay in their frames. */
+  const bringIn = async (o: SceneObject) => {
+    const d = docRef.current, p = projectRef.current
+    if (!d || !p || d.kind !== 'frames') return
+    const tl = p.timeline, here = tl.indexOf(d.id), at = (f: { frame: string }) => tl.indexOf(f.frame)
+    const on = o.frames.filter((f) => at(f) >= 0)
+    const src = (here >= 0 ? on.filter((f) => at(f) < here).sort((a, b) => at(b) - at(a))[0] ?? on.filter((f) => at(f) > here).sort((a, b) => at(a) - at(b))[0] : undefined)
+      ?? on[0] ?? o.frames[0]
+    if (!src) return
+    try {
+      if (!(await ensureStage(d))) return
+      const smart = { ...src.smart, object: o.id } as SmartChar | SmartProp | SmartSet
+      if (smart.kind === 'set') {
+        pushUndo(`Show ${o.name}`)
+        const l: Layer = { id: uid(), name: o.name, visible: true, opacity: 1, matrix: [...IDENTITY], canvas: newCanvas(d.width, d.height), dirty: true, note: 'set', smart }
+        const last = d.layers.reduce((n, x, i) => (x.scene || x.smart?.kind === 'set' || (x.parent && d.layers.find((y) => y.id === x.parent)?.smart?.kind === 'set') ? i : n), 0)
+        d.layers.splice(last + 1, 0, l)
+        groupKids(d)
+        d.activeId = l.id
+        await restage(d)
+        if (docRef.current === d) changed(l)
+      } else {
+        const c = await sceneCam(d)
+        if (!c || docRef.current !== d) return
+        const r = renderAnchor(smart, c.pose, d)
+        pushUndo(`Show ${o.name}`)
+        const l: Layer = { id: uid(), name: o.name, visible: true, opacity: 1, matrix: [...IDENTITY], canvas: r.canvas, dirty: true,
+          note: smart.kind === 'char' ? 'character' : 'prop', smart, depth: r.depth }
+        d.layers.push(l)
+        d.activeId = l.id
+        changed(l)
+      }
+      setStatus(`${o.name} is in this frame now, where it stands in "${short(p.frames.find((f) => f.id === src.frame)?.name ?? 'another frame', 24)}": move it here as you like`)
+    } catch (e) { setStatus(`Could not bring in ${o.name}: ${(e as Error).message}`) }
+  }
+  /** A set piece, character or prop out of every frame that has it (with the drawings inside it there). */
+  const deleteEverywhere = (c: Layer) => {
+    const p = projectRef.current
+    if (!p || !isObject(c)) return
+    const o = objectOf(c), n = objects.find((x) => x.id === o)?.frames.length ?? 1
+    setAsk({ title: `Delete ${c.name} from every frame?`,
+      text: `${c.name} is in ${n} frame${n === 1 ? '' : 's'}. It goes from all of them, with the drawings inside it there. Ctrl+Z brings it back in the open frame only.`,
+      buttons: [{ label: `Delete from ${n} frame${n === 1 ? '' : 's'}`, danger: true, run: async () => {
+        setBusy(`Deleting ${c.name} from every frame`)
+        try {
+          await flushSave()
+          await shareJob.current
+          const all = await api.objects(p.slug)
+          const ids = new Set([...(all.find((x) => x.id === o)?.frames.map((f) => f.frame) ?? []), docRef.current?.id ?? ''].filter(Boolean))
+          for (const fid of ids) {
+            const d = await loadDoc(p.slug, fid), here = docRef.current === d
+            const gone = new Set(d.layers.filter((l) => isObject(l) && objectOf(l) === o).map((l) => l.id))
+            if (!gone.size) continue
+            if (here) pushUndo(`Delete ${c.name} everywhere`)
+            const sets = d.layers.some((l) => gone.has(l.id) && l.smart?.kind === 'set')
+            d.layers = d.layers.filter((l) => !gone.has(l.id) && !(l.parent && gone.has(l.parent)))
+            if (!d.layers.some((l) => l.id === d.activeId)) d.activeId = sceneOf(d)?.id ?? d.layers[d.layers.length - 1]?.id ?? null
+            if (sets) await restage(d).catch(() => null)
+            sharedBase.current.set(d.id, sharedSigs(d.layers))
+            if (here) changed()
+            else await saveOther(d, true)
+          }
+          const fresh = await api.project(p.slug)
+          projectRef.current = fresh
+          setProject(fresh)
+          setObjects(await api.objects(p.slug))
+          setStatus(`Deleted ${c.name} from ${ids.size} frame${ids.size === 1 ? '' : 's'}`)
+        } catch (e) { setStatus(`Could not delete ${c.name} everywhere: ${(e as Error).message}`) } finally { setBusy('') }
+      } }, { label: 'Cancel', run: () => {} }] })
+  }
   /** The character dialog: a new character, or one to change. */
   const newCharacter = () => {
     const used = new Set(assetsRef.current.map((a) => a.character?.color))
@@ -1899,6 +2019,16 @@ export default function Editor() {
     }
     return out
   })()
+  // the project's objects (3D Scout lists the ones the open frame does not have, to bring in)
+  const framesKey = project?.frames.map((f) => f.updated).join() ?? ''
+  useEffect(() => {
+    const slug = project?.slug
+    if (tab !== 'scout' || !slug) return
+    let gone = false
+    api.objects(slug).then((o) => { if (!gone) setObjects(o) }).catch(() => {})
+    return () => { gone = true }
+  }, [tab, project?.slug, framesKey])
+  const others = doc?.kind === 'frames' ? objects.filter((o) => !doc.layers.some((l) => isObject(l) && objectOf(l) === o.id)) : []
   // the panels' sizes (each edge between them can be dragged)
   const [toolsW, setToolsW] = usePanelSize('storyboard.size.tools', 176, 150, 360)
   const [camW, setCamW] = usePanelSize('storyboard.size.camera', 272, 230, 520)
@@ -2104,6 +2234,20 @@ export default function Editor() {
               </li>
             )}
           </ul>
+          {tab === 'scout' && others.length > 0 && (
+            <div className="ed-others">
+              <h5 title="The project's set pieces, characters and props that this frame does not have">In other frames</h5>
+              <ul className="ed-layer-list">
+                {others.map((o) => (
+                  <li key={o.id} className="ed-layer other" title={`${o.name}: in ${o.frames.length} other frame${o.frames.length === 1 ? '' : 's'}. Its eye brings it into this frame`}>
+                    <button className="ed-eye" onClick={() => bringIn(o)} title="Show it in this frame (where it stands in the nearest frame)"><EyeOff size={14} /></button>
+                    <span className="ed-layer-name">{o.name}</span>
+                    <span className="ed-layer-kind">{o.kind === 'set' ? 'Set' : o.kind === 'char' ? 'Char' : 'Prop'}</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
           {active && !active.scene && (() => {
             const ch = doc ? anchorOf(doc, active) : null
             const sm = ch?.smart?.kind === 'char' ? ch.smart : null
@@ -2157,6 +2301,12 @@ export default function Editor() {
                   </div>
                 ) : hasScene && <DepthBox key={active.id} value={active.depth} picking={picking} onPick={() => setPicking((x) => !x)}
                   onStart={() => pushUndo('Layer depth')} onChange={(m) => setDepth(active, m)} />}
+                {ch && active === ch && isObject(ch) && (() => {
+                  const n = objects.find((o) => o.id === objectOf(ch))?.frames.length ?? 1
+                  return <button className="ed-btn ed-del-all" onClick={() => deleteEverywhere(ch)}
+                    title={`Take ${ch.name} out of every frame (${n}), with the drawings inside it there. The trash button above takes it out of this frame only.`}>
+                    <Trash2 size={14} /> Delete from every frame{n > 1 ? ` (${n})` : ''}…</button>
+                })()}
               </div>
             )
           })()}
