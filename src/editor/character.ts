@@ -16,63 +16,126 @@ export const DEFAULT_CHAR: CharSpec = { height: 1.7, color: '#d9895f', heads: 7.
 /** New characters' colours, in turn (one not yet used first). */
 export const CHAR_COLORS = ['#d9895f', '#5f9bd9', '#7cc46a', '#c46ab8', '#d9c35f', '#5fc9c0', '#d95f6e', '#8f7cd9']
 
-/** How tall the stand-in is in each stance: the top of the head, as a share of the standing height. */
-export const STANCES: { id: Stance; label: string; k: number; hint: string }[] = [
-  { id: 'stand', label: 'Stand', k: 1, hint: 'Standing or walking' },
-  { id: 'sit', label: 'Sit', k: 0.77, hint: 'Sitting on a chair' },
-  { id: 'kneel', label: 'Kneel', k: 0.72, hint: 'Kneeling upright' },
-  { id: 'crouch', label: 'Crouch', k: 0.6, hint: 'Crouching, or sitting on the heels' },
-  { id: 'floor', label: 'On floor', k: 0.53, hint: 'Sitting on the floor' },
+/** The stances of a character's stand-in (its panel's buttons, in order). */
+export const STANCES: { id: Stance; label: string; hint: string }[] = [
+  { id: 'stand', label: 'Stand', hint: 'Standing or walking' },
+  { id: 'sit', label: 'Sit', hint: 'Sitting: bent at the hips and the knees, as on a chair' },
+  { id: 'kneel', label: 'Kneel', hint: 'Kneeling, leaning a little forward' },
+  { id: 'crouch', label: 'Crouch', hint: 'Crouching low, leaning forward' },
+  { id: 'lie', label: 'Lying', hint: 'Lying face down, as for a push-up' },
 ]
-export const stanceK = (s: Stance | undefined) => STANCES.find((x) => x.id === s)?.k ?? 1
+/** A stance as the stand-in takes it (an older frame's 'On floor': sitting). */
+export const stanceOf = (s: Stance | undefined): Stance => (s === 'floor' ? 'sit' : s && STANCES.some((x) => x.id === s) ? s : 'stand')
+
+const DEG = Math.PI / 180
+/** Each stance's lean of the shins, the thighs and the body above the hips (radians from upright; +: toward the front),
+ *  from the feet up. */
+const POSES: Record<string, [number, number, number]> = {
+  stand: [0, 0, 0], lie: [0, 0, 0],
+  sit: [0, -90 * DEG, 3 * DEG], // (shins down, thighs level back to the hips, as on a chair nobody drew)
+  kneel: [90 * DEG, 0, 15 * DEG], // (shins along the floor, thighs up, leaning forward a little)
+  crouch: [40 * DEG, -105 * DEG, 35 * DEG], // (knees forward, hips down behind them, leaning well forward)
+}
 
 type Frame = { width: number; height: number }
 
-/** The stand-in, feet at the origin, facing +z. */
+/** The stand-in in its stance, facing +z, its origin on the floor under its hips (a standing one: at its feet). The
+ *  body is the old peg broken at the hips and the knees: its width at each height is what the standing peg has there. */
 function peg(spec: CharSpec, stance: Stance) {
-  const H = spec.height, top = H * stanceK(stance)
+  const st = stanceOf(stance)
+  const H = spec.height
   const hh = H / spec.heads // the head's height
   const col = new THREE.Color(spec.color)
   const mat = new THREE.MeshLambertMaterial({ color: col, flatShading: true })
   const edge = new THREE.LineBasicMaterial({ color: col.clone().multiplyScalar(0.55) })
   const ink = new THREE.LineBasicMaterial({ color: 0x1d1d1d })
-  const g = new THREE.Group()
-  const add = (geo: THREE.BufferGeometry, at: THREE.Vector3, scale?: THREE.Vector3) => {
+  const g = new THREE.Group(), body = new THREE.Group()
+  g.add(body)
+  const add = (to: THREE.Object3D, geo: THREE.BufferGeometry, at?: THREE.Vector3, scale?: THREE.Vector3) => {
     const m = new THREE.Mesh(geo, mat)
     const e = new THREE.LineSegments(new THREE.EdgesGeometry(geo, 25), edge)
-    for (const o of [m, e]) { o.position.copy(at); if (scale) o.scale.copy(scale) }
-    g.add(m, e)
+    for (const o of [m, e]) { if (at) o.position.copy(at); if (scale) o.scale.copy(scale) }
+    to.add(m, e)
   }
-  // the head: a few-sided ball, taller than wide
-  const rx = hh * 0.38, ry = hh * 0.5, rz = hh * 0.44, cy = top - ry
-  add(new THREE.SphereGeometry(1, 8, 6), new THREE.Vector3(0, cy, 0), new THREE.Vector3(rx, ry, rz))
-  // the neck, then the peg: shoulders wide, down to the floor, narrowing (to a point by default)
-  const ySh = Math.max(top * 0.2, top - hh * 1.35)
-  add(new THREE.CylinderGeometry(hh * 0.13, hh * 0.15, hh * 0.45, 5), new THREE.Vector3(0, top - hh * 1.12, 0))
+  const line = (to: THREE.Object3D, pts: THREE.Vector3[], loop = false) =>
+    to.add(new (loop ? THREE.LineLoop : THREE.Line)(new THREE.BufferGeometry().setFromPoints(pts), ink))
+  // heights on the standing figure: the head right on the shoulders (no neck), the hips, the knees
+  const rx = hh * 0.38, ry = hh * 0.5, rz = hh * 0.44, cy = H - ry
+  const ySh = H - ry * 1.8, yHip = H * 0.5, yKnee = H * 0.27, yMark = Math.max(0.02, ySh - 0.29 * H)
   const hw = (spec.shoulders * H) / 2, hd = hw * 0.55, tp = Math.max(0.002, spec.taper)
-  const body = new THREE.CylinderGeometry(hw * Math.SQRT2, hw * Math.SQRT2 * tp, ySh, 4, 1)
-  body.rotateY(Math.PI / 4)
-  body.scale(1, 1, hd / hw)
-  add(body, new THREE.Vector3(0, ySh / 2, 0))
-  // landmarks (off unless asked for: they can steer the drawing)
-  const at = (y: number) => { const f = tp + (1 - tp) * Math.max(0, y) / ySh; return { w: hw * f, d: hd * f } }
-  if (spec.marks?.eye) {
-    const pts = Array.from({ length: 18 }, (_, i) => { const a = (i / 18) * Math.PI * 2; return new THREE.Vector3(Math.sin(a) * rx * 1.03, cy, Math.cos(a) * rz * 1.03) })
-    g.add(new THREE.LineLoop(new THREE.BufferGeometry().setFromPoints(pts), ink))
+  const bent = st !== 'stand' && st !== 'lie'
+  const wAt = (y: number, leg: boolean) => { const f = tp + (1 - tp) * Math.max(0, y) / ySh; return bent && leg ? Math.max(f, 0.3) : f } // (× the shoulders; bent legs: blocks)
+  const [a1, a2, a3] = POSES[st]
+  // the pieces, each over a stretch of the standing height; pieces at the same lean are one
+  const segs: { y0: number; y1: number; a: number; at: THREE.Vector3 }[] = []
+  for (const x of [{ y0: 0, y1: yKnee, a: a1 }, { y0: yKnee, y1: yHip, a: a2 }, { y0: yHip, y1: ySh, a: a3 }]) {
+    const last = segs.at(-1)
+    if (last && Math.abs(last.a - x.a) < 1e-6) last.y1 = x.y1
+    else segs.push({ ...x, at: new THREE.Vector3() })
   }
-  if (spec.marks?.hip) {
-    const y = Math.max(0.02, ySh - 0.29 * H), s = at(y), k = 1.02
-    const pts = [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([a, b]) => new THREE.Vector3(a * s.w * k, y, b * s.d * k))
-    g.add(new THREE.LineLoop(new THREE.BufferGeometry().setFromPoints(pts), ink))
+  const joint = new THREE.Vector3()
+  for (const sg of segs) {
+    sg.at.copy(joint)
+    const len = sg.y1 - sg.y0, leg = sg.y1 <= yHip + 1e-6
+    const part = new THREE.Group()
+    part.position.copy(joint)
+    part.rotation.x = sg.a
+    body.add(part)
+    const wb = wAt(sg.y0, leg), wt = wAt(sg.y1, leg)
+    const geo = new THREE.CylinderGeometry(hw * Math.SQRT2 * wt, hw * Math.SQRT2 * wb, len, 4, 1)
+    geo.rotateY(Math.PI / 4)
+    geo.scale(1, 1, hd / hw)
+    geo.translate(0, len / 2, 0)
+    add(part, geo)
+    // landmarks (off unless asked for: they can steer the drawing)
+    if (spec.marks?.hip && yMark >= sg.y0 && yMark <= sg.y1) {
+      const f = wAt(yMark, leg), y = yMark - sg.y0, k = 1.02
+      line(part, [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([a, b]) => new THREE.Vector3(a * hw * f * k, y, b * hd * f * k)), true)
+    }
+    if (spec.marks?.front) line(part, [new THREE.Vector3(0, 0, hd * wb * 1.02), new THREE.Vector3(0, len, hd * wt * 1.02)])
+    joint.add(new THREE.Vector3(0, Math.cos(sg.a), Math.sin(sg.a)).multiplyScalar(len))
   }
-  if (spec.marks?.front) {
-    const s0 = at(ySh), s1 = at(0)
-    const head = Array.from({ length: 9 }, (_, i) => { const a = -Math.PI / 2 + (i / 8) * Math.PI; return new THREE.Vector3(0, cy + Math.sin(-a) * ry * 1.02, Math.cos(a) * rz * 1.03) })
-    g.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(head), ink))
-    g.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(0, ySh, s0.d * 1.02), new THREE.Vector3(0, 0, s1.d * 1.02)]), ink))
-  }
+  // the head, on the shoulders, leaning with the body
+  const head = new THREE.Group()
+  head.position.copy(joint)
+  head.rotation.x = a3
+  body.add(head)
+  const hy = cy - ySh
+  add(head, new THREE.SphereGeometry(1, 8, 6), new THREE.Vector3(0, hy, 0), new THREE.Vector3(rx, ry, rz))
+  if (spec.marks?.eye)
+    line(head, Array.from({ length: 18 }, (_, i) => { const a = (i / 18) * Math.PI * 2; return new THREE.Vector3(Math.sin(a) * rx * 1.03, hy, Math.cos(a) * rz * 1.03) }), true)
+  if (spec.marks?.front)
+    line(head, Array.from({ length: 9 }, (_, i) => { const a = -Math.PI / 2 + (i / 8) * Math.PI; return new THREE.Vector3(0, hy + Math.sin(-a) * ry * 1.02, Math.cos(a) * rz * 1.03) }))
+  // lying: the standing figure tipped onto its front, head forward; then on the floor, the hips over the origin
+  if (st === 'lie') body.rotation.x = Math.PI / 2
+  body.updateMatrixWorld(true)
+  const box = new THREE.Box3().setFromObject(body)
+  const hs = segs.find((x) => yHip >= x.y0 - 1e-6 && yHip <= x.y1 + 1e-6)!
+  const hip = hs.at.clone().add(new THREE.Vector3(0, Math.cos(hs.a), Math.sin(hs.a)).multiplyScalar(yHip - hs.y0)).applyEuler(body.rotation)
+  body.position.set(0, -box.min.y, -hip.z)
   return g
 }
+
+const mids = new Map<string, THREE.Vector3>()
+/** The point of the stand-in its distance is taken at, from its origin (not yet turned): over the middle of its box,
+ *  a little above half its height. */
+function pegMid(spec: CharSpec, stance: Stance) {
+  const k = JSON.stringify([spec.height, spec.heads, spec.shoulders, spec.taper, stanceOf(stance)])
+  let m = mids.get(k)
+  if (!m) {
+    const g = peg({ ...spec, marks: { eye: false, front: false, hip: false } }, stance)
+    g.updateMatrixWorld(true)
+    const b = new THREE.Box3().setFromObject(g), c = b.getCenter(new THREE.Vector3())
+    m = new THREE.Vector3(c.x, b.min.y + (b.max.y - b.min.y) * 0.55, c.z)
+    dispose(g)
+    mids.set(k, m)
+  }
+  return m.clone()
+}
+
+/** How a character or a prop is turned: its yaw (else facing the camera), then its tilt. */
+export const turnOf = (sm: { pos: V3; yaw?: number; tilt?: [number, number] }, cam: Pose) =>
+  new THREE.Euler(sm.tilt?.[0] ?? 0, sm.yaw ?? Math.atan2(cam.position.x - sm.pos[0], cam.position.z - sm.pos[2]), sm.tilt?.[1] ?? 0, 'YXZ')
 
 function dispose(o: THREE.Object3D) {
   o.traverse((x) => {
@@ -108,7 +171,7 @@ function lit(scene: THREE.Scene, cam: THREE.Camera, at: THREE.Vector3) {
 export function standIn(sm: SmartChar | SmartProp, cam: Pose) {
   const g = sm.kind === 'char' ? peg(sm.spec, sm.stance) : propBox(sm)
   g.position.set(...sm.pos)
-  g.rotation.y = sm.yaw ?? Math.atan2(cam.position.x - sm.pos[0], cam.position.z - sm.pos[2])
+  g.rotation.copy(turnOf(sm, cam))
   return g
 }
 
@@ -134,8 +197,8 @@ export function renderChar(sm: SmartChar, cam: Pose, f: Frame) {
 
 /** How far in front of the camera the stand-in's middle is (m). */
 export function charDepth(sm: SmartChar | SmartProp, cam: Pose, f: Frame) {
-  const top = sm.kind === 'char' ? sm.spec.height * stanceK(sm.stance) : sm.size[2]
-  const z = project(cam, f, new THREE.Vector3(sm.pos[0], sm.pos[1] + top * 0.55, sm.pos[2])).z
+  const m = sm.kind === 'char' ? pegMid(sm.spec, sm.stance) : new THREE.Vector3(0, sm.size[2] * 0.55, 0)
+  const z = project(cam, f, m.applyEuler(turnOf(sm, cam)).add(new THREE.Vector3(...sm.pos))).z
   return Math.round(Math.max(0.1, z) * 100) / 100
 }
 

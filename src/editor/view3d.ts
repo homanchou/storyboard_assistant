@@ -319,7 +319,7 @@ export class View3D {
   // the camera tool: the frame's characters and props as stand-ins over the view (picked and moved with the gizmo; their
   // pictures, cut by the sets, are the frame's layers), keyed by their layers like the set pieces
   private actors = new THREE.Group()
-  onPlaced: (key: string, pos: V3, yaw: number) => void = () => {}
+  onPlaced: (key: string, pos: V3, yaw: number, tilt: [number, number]) => void = () => {}
 
   constructor(canvas: HTMLCanvasElement) {
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: false, preserveDrawingBuffer: true })
@@ -339,7 +339,7 @@ export class View3D {
     this.turner.setMode('rotate')
     this.turner.setSpace('local')
     this.turner.size = 2.1 // (the ring outside the arrows' tips, so the two never overlap)
-    this.turner.showX = false; this.turner.showZ = false; this.turner.showE = false; this.turner.showXYZE = false
+    this.turner.showE = false; this.turner.showXYZE = false // (its three rings: turned upright, or tipped over)
     for (const g of [this.gizmo, this.turner]) {
       g.addEventListener('change', () => this.draw())
       g.addEventListener('dragging-changed', (e) => {
@@ -348,8 +348,8 @@ export class View3D {
           this.updateBox()
           const o = this.selected, key = o ? keyOf(o) : null
           if (o && key !== null) {
-            const f = new THREE.Vector3(0, 0, 1).applyQuaternion(o.quaternion)
-            this.onPlaced(key, o.position.toArray() as V3, Math.atan2(f.x, f.z))
+            const e = new THREE.Euler().setFromQuaternion(o.quaternion, 'YXZ')
+            this.onPlaced(key, o.position.toArray() as V3, e.y, [e.x, e.z])
           }
           this.onChange()
         }
@@ -484,12 +484,12 @@ export class View3D {
   hasFile(file: string) {
     return !!this.pool.get(file)?.length || !!this.root?.children.some((c) => c.userData.file === file)
   }
-  /** A set piece's place: its floor at pos (m), turned by yaw (radians) about its own origin. */
-  placePiece(key: string, pos: V3, yaw: number) {
+  /** A set piece's place: its floor at pos (m), turned by yaw (radians) about its own origin, then tilted. */
+  placePiece(key: string, pos: V3, yaw: number, tilt?: [number, number]) {
     const p = this.piece(key)
     if (!p) return
     p.position.set(...pos)
-    p.rotation.set(0, yaw, 0)
+    p.rotation.set(tilt?.[0] ?? 0, yaw, tilt?.[1] ?? 0, 'YXZ')
     this.draw()
   }
   piece(key: string) { return this.root?.children.find((c) => c.userData.piece === key) ?? null }

@@ -1075,3 +1075,7 @@ input.inline-name { font: inherit; min-width: 0; width: 100%; padding: 1px 4px; 
 /* a stand-in's height above the floor */
 .ch-lift { display: flex; gap: 6px; align-items: flex-end; margin-top: 6px; }
 .ch-lift .ch-dist { flex: 1; }
+
+/* a smart folder's stand-in shown or not: a checkbox on its row */
+.ed-standin-check { display: inline-flex; align-items: center; gap: 3px; margin-left: 4px; color: var(--ed-dim, #8a8f98); cursor: pointer; flex: none; }
+.ed-standin-check input { margin: 0; cursor: pointer; }

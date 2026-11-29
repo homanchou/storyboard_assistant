@@ -62,7 +62,7 @@ export async function loadSets(x: View3D, pieces: SetPiece[], assets: Asset[]) {
     const a = assets.find((y) => y.id === p.smart.asset)
     if (!p.visible || !a?.model) continue
     if (!x.usePiece(p.key, fileKey(a))) await x.addPiece(p.key, (await glbOf(a)).slice(0), a.scale, fileKey(a))
-    x.placePiece(p.key, p.smart.pos, p.smart.yaw)
+    x.placePiece(p.key, p.smart.pos, p.smart.yaw, p.smart.tilt)
     x.applyPieceEdits(p.key, p.smart.edits ?? {}, p.smart.lights)
   }
   x.refresh()
@@ -114,7 +114,7 @@ type Props = {
   onUseInFrame: () => void // (not live) the asset into the open frame, as a set piece
   selected?: string | null // (live) the set piece, character or prop (its layer) with the gizmo on it
   onPick?: (key: string | null) => void // (live) a set piece or stand-in clicked in the view (null: nothing there)
-  onPlace?: (key: string, pos: V3, yaw: number) => void // (live) one moved or turned with the gizmo
+  onPlace?: (key: string, pos: V3, yaw: number, tilt: [number, number]) => void // (live) one moved or turned with the gizmo
   onSaveModel: (name: string, glb: ArrayBuffer) => Promise<void>
   onStatus: (s: string) => void
   onClose: () => void
@@ -248,7 +248,7 @@ export default function SceneEditor(props: Props) {
     view3.aspect = frame.width / frame.height
     view3.setSize(view.current!.clientWidth, view.current!.clientHeight)
     view3.onChange = () => { tick((n) => n + 1); schedule() }
-    view3.onPlaced = (key, pos, yaw) => cur.current.props.onPlace?.(key, pos, yaw)
+    view3.onPlaced = (key, pos, yaw, tilt) => cur.current.props.onPlace?.(key, pos, yaw, tilt)
     let stop = false
     ;(async () => {
       try {
@@ -309,15 +309,15 @@ export default function SceneEditor(props: Props) {
     const x = v.current
     if (!x || !live || state !== 'ready') return
     const d = live.doc, sm = sceneOf(d)?.smart
-    const ps = piecesOf(d), now = JSON.stringify(ps.map((p) => [p.key, p.smart.pos, p.smart.yaw]))
+    const ps = piecesOf(d), now = JSON.stringify(ps.map((p) => [p.key, p.smart.pos, p.smart.yaw, p.smart.tilt]))
     let moved = now !== placed.current // (moved with the gizmo: in place already, but the floor is found again)
     placed.current = now
     for (const p of ps) {
       const o = x.piece(p.key)
       if (!o) continue
-      const f = new THREE.Vector3(0, 0, 1).applyQuaternion(o.quaternion)
-      if (o.position.distanceTo(new THREE.Vector3(...p.smart.pos)) > 1e-4 || Math.abs(Math.atan2(f.x, f.z) - p.smart.yaw) > 1e-4) {
-        x.placePiece(p.key, p.smart.pos, p.smart.yaw)
+      const q = new THREE.Quaternion().setFromEuler(new THREE.Euler(p.smart.tilt?.[0] ?? 0, p.smart.yaw, p.smart.tilt?.[1] ?? 0, 'YXZ'))
+      if (o.position.distanceTo(new THREE.Vector3(...p.smart.pos)) > 1e-4 || o.quaternion.angleTo(q) > 1e-4) {
+        x.placePiece(p.key, p.smart.pos, p.smart.yaw, p.smart.tilt)
         moved = true
       }
     }
@@ -477,7 +477,7 @@ export default function SceneEditor(props: Props) {
           <Box size={14} />
           {live ? <Video size={14} /> : null}
           <b title={title}>{title}</b>
-          <button className="ed-icon" onClick={props.onClose} title={live ? 'Back to the drawing tools' : 'Close'}><X size={15} /></button>
+          {!live && <button className="ed-icon" onClick={props.onClose} title="Close"><X size={15} /></button>}
         </header>
         <nav className="aw-tabs" role="tablist">
           {([['camera', <Video size={13} key="c" />, 'Camera'], ['objects', <ListTree size={13} key="o" />, 'Objects'], ['style', <Brush size={13} key="s" />, 'Style']] as const)
@@ -511,7 +511,7 @@ export default function SceneEditor(props: Props) {
               <ClipInput label="Far clip" value={clip.far} onChange={(m) => setClip((c) => ({ ...c, far: m }))} />
             </div>
             {live && <p className="ed-hint">{sel
-              ? `${live.doc.layers.find((l) => l.id === props.selected)?.name ?? 'It'}: drag its arrows in the view to move it (the up arrow lifts it; near the floor it lands on it), its ring to turn it. Its layers go with it. Esc lets go.`
+              ? `${live.doc.layers.find((l) => l.id === props.selected)?.name ?? 'It'}: drag its arrows in the view to move it (the up arrow lifts it; near the floor it lands on it), its rings to turn it (the green one: about the upright; the red and blue ones tip it over). Its layers go with it. Esc lets go.`
               : 'Click a set piece, character or prop in the view (or its layer) to move or turn it.'}</p>}
           </>}
 

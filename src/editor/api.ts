@@ -30,15 +30,17 @@ export type Smart2D = { kind: '2d'; asset: string; corners: Corners } // tl, tr,
 /** A character's stand-in (character.ts): its height (m), colour, head size (heads tall), shoulder width (a share of
  *  the height), how much the peg narrows toward the feet (1 none .. 0 a point), and landmarks drawn on it. */
 export type CharSpec = { height: number; color: string; heads: number; shoulders: number; taper: number; marks: { eye: boolean; front: boolean; hip: boolean } }
-export type Stance = 'stand' | 'sit' | 'kneel' | 'crouch' | 'floor'
+export type Stance = 'stand' | 'sit' | 'kneel' | 'crouch' | 'lie' | 'floor' // ('floor': older frames' sitting on the floor, shown as 'sit')
+/** Turned about the across and the front axes too (radians, after the yaw: Euler YXZ), for a thing tipped over. */
+export type Tilt = [number, number]
 /** A character in a frame: its stand-in (a copy of the asset's, as it was when placed or last updated), how it stands,
  *  and where its feet are on the floor of the frame's scene (m, the scene's world). */
-export type SmartChar = { kind: 'char'; asset: string; spec: CharSpec; stance: Stance; pos: V3; yaw?: number; object?: string } // (yaw: turned, radians; none: facing the camera)
+export type SmartChar = { kind: 'char'; asset: string; spec: CharSpec; stance: Stance; pos: V3; yaw?: number; tilt?: Tilt; object?: string } // (yaw: turned, radians; none: facing the camera)
 /** A prop: a placeholder box standing on the scene's floor (w, d, h in m), to draw a thing on at its place in the set. */
-export type SmartProp = { kind: 'prop'; asset: ''; size: V3; pos: V3; yaw?: number; object?: string }
+export type SmartProp = { kind: 'prop'; asset: ''; size: V3; pos: V3; yaw?: number; tilt?: Tilt; object?: string }
 /** A set piece in a frame: a 3D asset standing in the frame's world, its floor at pos (m), turned by yaw (radians),
  *  with its objects' edits and lights (paths and keys as in its own file). */
-export type SmartSet = { kind: 'set'; asset: string; pos: V3; yaw: number; edits: SceneEdits; lights: Record<string, boolean>; object?: string }
+export type SmartSet = { kind: 'set'; asset: string; pos: V3; yaw: number; tilt?: Tilt; edits: SceneEdits; lights: Record<string, boolean>; object?: string }
 /** (object: the scene object it is a keyframe of, when that is not its layer's id: see objects.ts) */
 /** A set piece, character or prop of the project's scene: its latest name and smart, and each frame it is in. */
 export type SceneObject = { id: string; kind: 'set' | 'char' | 'prop'; name: string; smart: SmartChar | SmartProp | SmartSet

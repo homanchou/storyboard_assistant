@@ -25,7 +25,7 @@ import AssetWindow, { type WindowOpen } from './AssetWindow'
 import { bake, movePlane, onPlaneAt, planeGrid, planeOf, poseOf, project as toPx, unproject, uprightAt } from './cards'
 import SceneEditor, { piecesKey, piecesOf, shootSets, type Shot } from './SceneEditor'
 import CharacterDialog from './CharacterDialog'
-import { CHAR_COLORS, DEFAULT_CHAR, STANCES, feetAt, floorAhead, floorAt, levelAt, liftAt, charDepth, gridGlb, renderAnchor, toneFill } from './character'
+import { CHAR_COLORS, DEFAULT_CHAR, STANCES, stanceOf, feetAt, floorAhead, floorAt, levelAt, liftAt, charDepth, gridGlb, renderAnchor, toneFill } from './character'
 import { editDist, fmtDist, parseDist, setUnits, unitLabel, units } from './units'
 import { gltfToGlb, modelTile } from './view3d'
 import ProjectPicker from './ProjectPicker'
@@ -626,6 +626,28 @@ export default function Editor() {
     active.matrix = [...IDENTITY]
     changed(active, false)
   }
+  /** The selection (without one: the whole layer) filled with `color` on the active layer: Alt+Backspace the
+   *  foreground colour, Ctrl+Backspace (Cmd+Delete) the background, as in Photoshop. */
+  const fillSelection = (color: string, label: string) => {
+    if (!active || !doc) return
+    if (active.scene || isGroup(active)) return setStatus('Pick a drawn layer to fill')
+    if (!active.visible) return setStatus(`"${active.name}" is hidden`)
+    pushUndo(label)
+    const x = ctx2d(active.canvas)
+    x.save()
+    if (selection) {
+      const inv = new DOMMatrix(active.matrix).inverse()
+      x.setTransform(inv.a, inv.b, inv.c, inv.d, inv.e, inv.f)
+      polygonPath(x, selection)
+      x.clip()
+      x.setTransform(1, 0, 0, 1, 0, 0)
+    }
+    x.fillStyle = color
+    x.fillRect(0, 0, active.canvas.width, active.canvas.height)
+    x.restore()
+    active.bounds = null
+    changed(active)
+  }
   const clearSelection = (label = 'Clear selection') => {
     if (!active || !selection) return
     if (!active.visible) return setStatus(`"${active.name}" is hidden`)
@@ -1197,8 +1219,9 @@ export default function Editor() {
           if (!o || !isObject(l) || o.smart.kind !== l.smart.kind) continue
           const a = l.smart, b = o.smart
           const pos = a.pos.map((v, k) => (v + b.pos[k]) / 2) as V3, yaw = midAngle(a.yaw ?? 0, b.yaw ?? 0)
-          if (pos.every((v, k) => Math.abs(v - a.pos[k]) < 1e-4) && Math.abs(yaw - (a.yaw ?? 0)) < 1e-4) continue
-          l.smart = { ...a, pos, yaw } as typeof a
+          const tilt = tidyTilt([0, 1].map((k) => midAngle(a.tilt?.[k] ?? 0, b.tilt?.[k] ?? 0)) as [number, number])
+          if (pos.every((v, k) => Math.abs(v - a.pos[k]) < 1e-4) && Math.abs(yaw - (a.yaw ?? 0)) < 1e-4 && JSON.stringify(tilt) === JSON.stringify(a.tilt)) continue
+          l.smart = { ...a, pos, yaw, tilt } as typeof a
           objs++
         }
       }
@@ -1617,17 +1640,17 @@ export default function Editor() {
     const sm = d && sceneOf(d)?.smart
     if (!d || (l.smart?.kind !== 'char' && l.smart?.kind !== 'prop') || sm?.kind !== '3d') return
     const ground = sm.ground ?? 0
-    placeAnchor(l, [l.smart.pos[0], snapFloor(ground + h, ground), l.smart.pos[2]], l.smart.yaw ?? yawOf(l.smart, poseOf(sm)), `${l.name}'s height`)
+    placeAnchor(l, [l.smart.pos[0], snapFloor(ground + h, ground), l.smart.pos[2]], l.smart.yaw ?? yawOf(l.smart, poseOf(sm)), l.smart.tilt, `${l.name}'s height`)
   }
   /** A character (a prop) moved or turned in 3D (the camera tool's gizmo): its layers go along, as when dragged. */
-  const placeAnchor = (l: Layer, pos: V3, yaw: number, undo = `Move ${l.name}`) => {
+  const placeAnchor = (l: Layer, pos: V3, yaw: number, tilt?: [number, number], undo = `Move ${l.name}`) => {
     const d = docRef.current
     const sm = d && sceneOf(d)?.smart
     if (!d || (l.smart?.kind !== 'char' && l.smart?.kind !== 'prop') || sm?.kind !== '3d') return
     pushUndo(undo)
     const pose = poseOf(sm), ground = sm.ground ?? 0
     const F0 = feetAt(l.smart, pose, d), z0 = l.depth ?? 1, was = l.smart.pos, turn = yaw - yawOf(l.smart, pose)
-    l.smart = { ...l.smart, pos: [pos[0], snapFloor(pos[1], ground), pos[2]], yaw }
+    l.smart = { ...l.smart, pos: [pos[0], snapFloor(pos[1], ground), pos[2]], yaw, tilt: tidyTilt(tilt) }
     carryPlanes(d, l, was, l.smart.pos, turn)
     redrawChar(d, l)
     const F2 = feetAt(l.smart, pose, d), k = z0 / (l.depth ?? z0)
@@ -1641,7 +1664,7 @@ export default function Editor() {
   }
   const setStance = (l: Layer, stance: Stance) => {
     const d = docRef.current
-    if (!d || l.smart?.kind !== 'char' || l.smart.stance === stance) return
+    if (!d || l.smart?.kind !== 'char' || stanceOf(l.smart.stance) === stance) return
     pushUndo('Stance')
     l.smart = { ...l.smart, stance }
     redrawChar(d, l)
@@ -1722,13 +1745,13 @@ export default function Editor() {
     } catch (e) { setStatus(`Could not add "${a.name}": ${(e as Error).message}`) }
   }
   /** A set piece moved or turned (its panel): the layers drawn inside it go along (moved and scaled as its base is). */
-  const placeSet = async (l: Layer, pos: V3, yaw: number) => {
+  const placeSet = async (l: Layer, pos: V3, yaw: number, tilt?: [number, number]) => {
     const d = docRef.current
     if (!d || l.smart?.kind !== 'set') return
     const c = await sceneCam(d)
     pushUndo(`Move ${l.name}`)
     const old = l.smart.pos, turn = yaw - (l.smart.yaw ?? 0)
-    l.smart = { ...l.smart, pos, yaw }
+    l.smart = { ...l.smart, pos, yaw, tilt: tidyTilt(tilt) }
     carryPlanes(d, l, old, pos, turn)
     if (c) {
       const F0 = feetAt({ pos: old }, c.pose, d), F2 = feetAt({ pos }, c.pose, d)
@@ -2199,6 +2222,10 @@ export default function Editor() {
     if (mod && k === 'j') { e.preventDefault(); return duplicateLayer() }
     if (mod && e.shiftKey && k === 'n') { e.preventDefault(); return addLayer() }
     if (mod && k === '0') { e.preventDefault(); return setFitSignal((n) => n + 1) }
+    if ((k === 'backspace' || k === 'delete') && (mod || e.altKey) && !e.shiftKey) {
+      e.preventDefault()
+      return mod ? fillSelection(bg, 'Fill with background') : fillSelection(fg, 'Fill with foreground')
+    }
     if (mod) return
     if (k === 'escape' && picking) return setPicking(false)
     if (k.startsWith('arrow') && nav) { e.preventDefault(); return step(k.slice(5) as 'left' | 'right' | 'up' | 'down') }
@@ -2398,7 +2425,7 @@ export default function Editor() {
           onUseInFrame={() => { const a = sceneStage.asset; setStage(null); if (a) addSet(a) }}
           selected={sceneStage.live && active && isGroup(active) ? active.id : null}
           onPick={(key) => { const d = docRef.current, l = key ? d?.layers.find((x) => x.id === key) : null; if (d && l && d.activeId !== l.id) { d.activeId = l.id; bump() } else if (d && !key && active && isGroup(active)) { d.activeId = sceneOf(d)?.id ?? d.activeId; bump() } }}
-          onPlace={(key, pos, yaw) => { const l = docRef.current?.layers.find((x) => x.id === key); if (!l) return; if (l.smart?.kind === 'set') placeSet(l, pos, yaw); else placeAnchor(l, pos, yaw) }}
+          onPlace={(key, pos, yaw, tilt) => { const l = docRef.current?.layers.find((x) => x.id === key); if (!l) return; if (l.smart?.kind === 'set') placeSet(l, pos, yaw, tilt); else placeAnchor(l, pos, yaw, tilt) }}
           onSaveModel={saveModel} onStatus={setStatus} onClose={() => { if (stage) setStage(null); else setTab('board') }} />
       ) : <>
         <aside className="ed-tools">
@@ -2424,10 +2451,14 @@ export default function Editor() {
             {tool === 'lasso' && (
               <>
                 <h4>Lasso</h4>
-                <p className="ed-hint">Draw around an area. Copy and cut, the brush and the adjustments then work inside it.</p>
+                <p className="ed-hint">Draw around an area. Copy and cut, the brush, fills and the adjustments then work inside it.</p>
                 <button className="ed-btn" onClick={selectAll} disabled={!doc}>Select all (Ctrl+A)</button>
                 <button className="ed-btn" onClick={() => setSelection(null)} disabled={!selection}>Deselect (Ctrl+D)</button>
                 <button className="ed-btn" onClick={() => clearSelection()} disabled={!selection || !active}>Clear inside (Del)</button>
+                <button className="ed-btn" onClick={() => fillSelection(fg, 'Fill with foreground')} disabled={!active}
+                  title="Fill the selection (or the whole layer) with the foreground colour">Fill with foreground (Alt+Backspace)</button>
+                <button className="ed-btn" onClick={() => fillSelection(bg, 'Fill with background')} disabled={!active}
+                  title="Fill the selection (or the whole layer) with the background colour">Fill with background (Ctrl+Backspace)</button>
                 {clipButtons}
               </>
             )}
@@ -2510,14 +2541,7 @@ export default function Editor() {
                   const i = doc!.layers.indexOf(l) // bottom first: below a row = above the layer under it
                   addAssetLayer(assetId, undefined, above ? l : (doc!.layers[i - 1] ?? null))
                 }}
-                onDragEnd={() => setLayerDrop(null)} />
-              {(() => { // a folder's own picture: its last row (after its layers)
-                const g = isGroup(l) ? l : l.parent ? doc!.layers.find((x) => x.id === l.parent && isGroup(x)) : undefined
-                const next = layersTopFirst[i + 1]
-                if (!g || (next && next.parent === g.id)) return null
-                return <StandInRow key={`${g.id}-si`} group={g} active={g.id === doc?.activeId} folderHidden={!g.visible}
-                  onSelect={() => { setActive(g.id); setPicking(false); openSmart(g); setStage(null) }} onToggle={() => toggleStandIn(g)} />
-              })()}
+                onDragEnd={() => setLayerDrop(null)} onStandIn={isGroup(l) ? () => toggleStandIn(l) : undefined} />
               </Fragment>
             ))}
             {doc?.kind === 'frames' && (
@@ -2565,7 +2589,7 @@ export default function Editor() {
                       : <>Inside {ch.name}, {fmtDist(ch.depth ?? 0)} from the camera: it goes where {ch.name} goes.</>}</p>
                     {active === ch && <LiftBox key={ch.id} l={ch} pos={sm.pos} ground={sceneOf(doc!)?.smart?.kind === '3d' ? (sceneOf(doc!)!.smart as { ground?: number }).ground ?? 0 : 0} onSet={setLift} />}
                     <div className="ed-seg ch-stances" role="group" aria-label="Stance">
-                      {STANCES.map((s) => <button key={s.id} className={sm.stance === s.id ? 'on' : ''} title={s.hint} onClick={() => setStance(ch, s.id)}>{s.label}</button>)}
+                      {STANCES.map((s) => <button key={s.id} className={stanceOf(sm.stance) === s.id ? 'on' : ''} title={s.hint} onClick={() => setStance(ch, s.id)}>{s.label}</button>)}
                     </div>
                   </div>
                 ) : ch && pr ? (
@@ -2813,24 +2837,8 @@ function Slider({ label, value, min, max, unit, onChange }: { label: string; val
 
 /** What a smart layer's own picture is called in its folder. */
 const standInName = (g: Layer) => (g.smart?.kind === 'set' ? '3D model' : g.smart?.kind === 'prop' ? 'Box' : 'Stand-in')
-/** A character's, prop's or set piece's own picture, the last row of its folder: its eye hides only that. */
-function StandInRow({ group, active, folderHidden, onSelect, onToggle }: {
-  group: Layer; active: boolean; folderHidden: boolean; onSelect: () => void; onToggle: () => void
-}) {
-  const on = group.standIn !== false
-  const what = standInName(group)
-  return (
-    <li className={`ed-layer nested standin ${active ? 'on' : ''} ${on && !folderHidden ? '' : 'hidden'}`} onClick={onSelect}
-      title={`${group.name}'s ${what.toLowerCase()}: ${group.smart?.kind === 'set' ? 'the set itself' : 'the 3D stand-in'}. Its eye hides only this; the folder's eye hides everything in it`}>
-      <button className="ed-eye" onClick={(e) => { e.stopPropagation(); onToggle() }} title={on ? `Hide the ${what.toLowerCase()}` : `Show the ${what.toLowerCase()}`}>
-        {on ? <Eye size={14} /> : <EyeOff size={14} />}
-      </button>
-      <span className="ed-standin-icon">{group.smart?.kind === 'set' ? <Box size={14} /> : <PersonStanding size={14} />}</span>
-      <span className="ed-layer-name">{what}</span>
-    </li>
-  )
-}
-function LayerRow({ layer, active, live, dropMark, folderHidden, onSelect, onToggle, onRename, onDragOverRow, onDrop, onAsset, onDragEnd }: {
+function LayerRow({ layer, active, live, dropMark, folderHidden, onSelect, onToggle, onRename, onDragOverRow, onDrop, onAsset, onDragEnd, onStandIn }: {
+  onStandIn?: () => void // (a character's, prop's or set piece's folder) its stand-in shown or not: a checkbox on its row
   layer: Layer; active: boolean; version: number; dropMark: 'above' | 'below' | null; onSelect: () => void; onToggle: () => void
   folderHidden?: boolean // (its eye is on, but a folder it is in is hidden)
   live?: boolean // the smart scene, open in the scene editor
@@ -2883,6 +2891,16 @@ function LayerRow({ layer, active, live, dropMark, folderHidden, onSelect, onTog
         : layer.smart.kind === 'prop' ? 'Prop: click to move or turn it in 3D; draw on it'
         : layer.smart.kind === 'set' ? 'Set piece: click to move or turn it in 3D (or type its place in its panel); draw on it'
         : 'Placed picture: click to place it again'}>{layer.smart.kind === '3d' ? '3D' : layer.smart.kind === 'char' ? 'Char' : layer.smart.kind === 'prop' ? 'Prop' : layer.smart.kind === 'set' ? 'Set' : '2D'}</span>}
+      {onStandIn && (() => {
+        const what = standInName(layer).toLowerCase(), on = layer.standIn !== false
+        return (
+          <label className="ed-standin-check" onClick={(e) => e.stopPropagation()}
+            title={`${on ? 'Hide' : 'Show'} ${layer.name}'s ${what} (${layer.smart?.kind === 'set' ? 'the set itself' : 'the 3D stand-in'}); the drawings in the folder stay`}>
+            <input type="checkbox" checked={on} onChange={onStandIn} aria-label={`Show the ${what}`} />
+            {layer.smart?.kind === 'set' ? <Box size={13} /> : <PersonStanding size={13} />}
+          </label>
+        )
+      })()}
     </li>
   )
 }
@@ -3237,6 +3255,10 @@ function medianZ(z: Float32Array) {
 }
 
 /** A distance typed in the project's units (5' 7", or 1.70 m). */
+/** A tilt as kept: none when the thing is upright (the gizmo's turns about the upright leave a hair of tilt). */
+const tidyTilt = (t?: [number, number]): [number, number] | undefined =>
+  t && (Math.abs(t[0]) > 1e-4 || Math.abs(t[1]) > 1e-4) ? [Math.round(t[0] * 1e5) / 1e5, Math.round(t[1] * 1e5) / 1e5] : undefined
+
 /** A stand-in this near the floor (m) lands on it. */
 const SNAP_FLOOR = 0.15
 const snapFloor = (y: number, ground: number) => (Math.abs(y - ground) < SNAP_FLOOR ? ground : y)
