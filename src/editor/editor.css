@@ -1119,3 +1119,6 @@ input.inline-name { font: inherit; min-width: 0; width: 100%; padding: 1px 4px; 
 .ed.focus > .ed-split { display: none; }
 .ed-focus-out { position: fixed; top: 8px; right: 8px; z-index: 50; display: inline-flex; align-items: center; gap: 4px; opacity: 0.45; }
 .ed-focus-out:hover { opacity: 1; }
+/* (the way in: over the view's top right corner) */
+.ed-focus-in { grid-area: main; align-self: start; justify-self: end; margin: 8px; z-index: 20; background: rgba(30, 31, 34, 0.7); opacity: 0.6; }
+.ed-focus-in:hover { opacity: 1; }

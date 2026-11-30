@@ -2320,10 +2320,10 @@ export default function Editor() {
         <span className="ed-sep" />
         <button className="ed-icon" onClick={undo} disabled={!undoStack.current.length} title="Undo (Ctrl+Z)"><Undo2 size={16} /></button>
         <button className="ed-icon" onClick={redo} disabled={!redoStack.current.length} title="Redo (Ctrl+Shift+Z)"><Redo2 size={16} /></button>
-        <button className="ed-icon" onClick={() => setFocus(true)} title="Focus mode: hide the panels, the view takes the whole window (Tab; Esc to come back)"><Maximize2 size={15} /></button>
         <span className="ed-status">{busy ? '' : status}</span>
         <span className={`ed-pill ${saveState}`}>{{ saved: 'Saved', saving: 'Saving…', unsaved: 'Unsaved', error: 'Not saved' }[saveState]}</span>
       </header>
+      {!focus && <button className="ed-icon ed-focus-in" onClick={() => setFocus(true)} title="Focus mode: hide the panels, the view takes the whole window (Tab; Esc to come back)"><Maximize2 size={15} /></button>}
       {focus && <button className="ed-btn ed-focus-out" onClick={() => setFocus(false)} title="Show the panels again (Esc or Tab)"><Minimize2 size={14} /> Esc</button>}
       {busy && <BusyCard label={busy} stage="" />}
 
