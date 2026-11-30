@@ -2951,8 +2951,6 @@ function Timeline({ project, openId, picked, onPick, onChange, onAddFrame, onArc
           <button className={`ed-btn ed-onion-next ${onion.next ? 'on' : ''}`} aria-pressed={onion.next} onClick={() => onOnion({ next: !onion.next })}
             title={`Onion skins of the ${onion.after === 1 ? 'frame' : `${onion.after} frames`} after (green)`}>Onion ▶</button>
           <OnionCount value={onion.after} onChange={(n) => onOnion({ after: n, next: true })} label="Onion skins after" />
-          <input type="range" min={0.1} max={0.8} step={0.05} value={onion.opacity} disabled={!onion.prev && !onion.next}
-            onChange={(e) => onOnion({ opacity: Number(e.target.value) })} title={`Onion skin strength: ${Math.round(onion.opacity * 100)}%`} aria-label="Onion skin strength" />
         </span>}
         <button className="ed-btn ed-play" onClick={onPlay} disabled={!timeline.length} title="Play the timeline in Preview (animatic or previz, whichever you used last)">
           <Play size={14} /> Play
