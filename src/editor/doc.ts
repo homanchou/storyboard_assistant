@@ -302,24 +302,6 @@ export function growSoft(m: Float32Array, w: number, h: number, r: number) {
   return boxBlur(b, w, h, Math.max(1, Math.round(r / 2)))
 }
 
-/** Where b differs from a, ignoring the slight overall shift an image model leaves everywhere. */
-export function changedMask(a: ImageData, b: ImageData, threshold = 40) {
-  const { width: w, height: h } = a
-  const d = new Float32Array(w * h)
-  for (let i = 0; i < w * h; i++) {
-    const k = i * 4
-    d[i] = Math.max(Math.abs(a.data[k] - b.data[k]), Math.abs(a.data[k + 1] - b.data[k + 1]), Math.abs(a.data[k + 2] - b.data[k + 2]))
-  }
-  const s = boxBlur(d, w, h, 2)
-  const m = new Float32Array(w * h)
-  for (let i = 0; i < m.length; i++) m[i] = s[i] > threshold ? 1 : 0
-  // drop specks: keep only where a neighbourhood is mostly changed
-  const dense = boxBlur(m, w, h, 3)
-  for (let i = 0; i < m.length; i++) m[i] = dense[i] > 0.35 ? 1 : 0
-  // the model often redraws other things a little too: keep only the main changed areas
-  return growSoft(mainBlobs(m, w, h, 0.15), w, h, 4)
-}
-
 /** Binary mask with only the connected areas at least `frac` the size of the largest (and not specks). */
 export function mainBlobs(m: Float32Array, w: number, h: number, frac: number) {
   const label = new Int32Array(w * h).fill(-1)

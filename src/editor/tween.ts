@@ -26,39 +26,6 @@ export function inkOnly(src: HTMLCanvasElement, color: string) {
   return out
 }
 
-/** The picture size to ask the cloud image model for, for a w×h frame: about a megapixel, edges multiples of 16, the
- *  frame's shape within 1:3–3:1 (wider frames sit in white bands); `box` is where the frame lies in it. */
-export function redrawSize(w: number, h: number) {
-  const ar = Math.min(3, Math.max(1 / 3, w / h))
-  const W = Math.round(Math.sqrt(1.05e6 * ar) / 16) * 16, H = Math.round(W / ar / 16) * 16
-  const s = Math.min(W / w, H / h)
-  const bw = Math.round(w * s), bh = Math.round(h * s)
-  return { W, H, size: `${W}x${H}`, box: { x: Math.round((W - bw) / 2), y: Math.round((H - bh) / 2), w: bw, h: bh } }
-}
-type RedrawSize = ReturnType<typeof redrawSize>
-
-/** A frame's picture on white at the redraw size. */
-export function toRedraw(src: HTMLCanvasElement, r: RedrawSize) {
-  const c = newCanvas(r.W, r.H)
-  const x = ctx2d(c)
-  x.fillStyle = '#ffffff'
-  x.fillRect(0, 0, r.W, r.H)
-  x.imageSmoothingQuality = 'high'
-  x.drawImage(src, r.box.x, r.box.y, r.box.w, r.box.h)
-  return c
-}
-
-/** The model's answer (any size, scaled to the redraw size) back as a w×h frame picture. */
-export async function fromRedraw(url: string, r: RedrawSize, w: number, h: number) {
-  const img = await loadImage(url)
-  const sx = img.naturalWidth / r.W, sy = img.naturalHeight / r.H
-  const c = newCanvas(w, h)
-  const x = ctx2d(c)
-  x.imageSmoothingQuality = 'high'
-  x.drawImage(img, r.box.x * sx, r.box.y * sy, r.box.w * sx, r.box.h * sy, 0, 0, w, h)
-  return c
-}
-
 /** A drawing on white paper with the paper made clear and its colours kept (white → clear, light tints → faint, ink
  *  and solid colours → solid), so it lies over a scene as if drawn there. */
 export function paperClear(src: HTMLCanvasElement) {

@@ -9,7 +9,7 @@
  */
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { PersonStanding, Layers3, Box, Brush as BrushIcon, ChevronDown as Caret, Copy, Eraser, Eye, EyeOff, FilePlus2, Film, FolderOpen, ImagePlus, Lasso, LogOut, MousePointer2,
-  Info, Plus, RectangleHorizontal, Settings, Ruler, Redo2, RotateCcw, SunMedium, Trash2, Undo2, Wand2, Sparkles, X, ArrowLeftRight, ChevronUp, ChevronDown, Loader2, Maximize2, Minimize2,
+  Info, Plus, RectangleHorizontal, Settings, Ruler, Redo2, RotateCcw, SunMedium, Trash2, Undo2, Wand2, X, ArrowLeftRight, ChevronUp, ChevronDown, Loader2, Maximize2, Minimize2,
   Image as ImageIcon, Crosshair, Play, UserPlus, PaintBucket, Video, Archive } from 'lucide-react'
 import AdjustPanel, { ADJUSTMENTS, type AdjKind, type Preview, type Target } from './Adjust'
 import { api, readFileAsDataUrl, type SceneObject, type Asset, type DocKind, type FrameInfo, type FrameJson, type FrameText, type LayerJson, type Project, type Smart3D, type SmartMeta, type CharSpec, type SmartChar, type SmartProp, type SmartSet, type Stance, type V3 } from './api'
@@ -41,11 +41,11 @@ import { installPenDrag } from './penDrag'
 import Filters from './Filters'
 import { shown,
   cloneLayer, composite, ctx2d, IDENTITY, imageData, loadImage, newCanvas, newLayer,
-  polygonPath, uid, alphaBox, cloneCanvas, sceneOf, DEFAULT_DEPTH, encodeZ, decodeZ, sceneDepthAt, toFrameCanvas, type FrameDoc, type Layer, type Pt,
+  polygonPath, uid, alphaBox, cloneCanvas, sceneOf, DEFAULT_DEPTH, encodeZ, decodeZ, sceneDepthAt, type FrameDoc, type Layer, type Pt,
   apply, isAnchor, isGroup, mul, translate, type Mat,
 } from './doc'
 import Workspace, { isPaintTool, type Tool } from './Workspace'
-import { fromRedraw, inkOnly, ONION_NEXT, ONION_PREV, paperClear, redrawSize, sameCamera, toRedraw, tweenShot } from './tween'
+import { inkOnly, ONION_NEXT, ONION_PREV, sameCamera, tweenShot } from './tween'
 import { BrushOptions, useBrushTools } from './BrushPanel'
 import { Flame, SunDim } from 'lucide-react'
 import './editor.css'
@@ -1183,42 +1183,20 @@ export default function Editor() {
   const tweenItems = (id: string, i: number): MenuItem[] => {
     const t = projectRef.current?.timeline ?? []
     return [
-      { label: 'Insert tween before', icon: <ArrowLeftRight size={14} />, disabled: i <= 0, run: () => insertTween(t[i - 1], id, false) },
-      { label: 'Insert tween after', icon: <ArrowLeftRight size={14} />, disabled: i < 0 || i >= t.length - 1, run: () => insertTween(id, t[i + 1], false) },
-      { label: 'Insert tween before, AI redraw…', icon: <Sparkles size={14} />, disabled: i <= 0, run: () => insertTween(t[i - 1], id, 'redraw') },
-      { label: 'Insert tween after, AI redraw…', icon: <Sparkles size={14} />, disabled: i < 0 || i >= t.length - 1, run: () => insertTween(id, t[i + 1], 'redraw') },
-      { label: 'Insert tween before, quick AI guide', icon: <Wand2 size={14} />, disabled: i <= 0, run: () => insertTween(t[i - 1], id, 'guide') },
-      { label: 'Insert tween after, quick AI guide', icon: <Wand2 size={14} />, disabled: i < 0 || i >= t.length - 1, run: () => insertTween(id, t[i + 1], 'guide') },
+      { label: 'Insert tween before', icon: <ArrowLeftRight size={14} />, disabled: i <= 0, run: () => insertTween(t[i - 1], id) },
+      { label: 'Insert tween after', icon: <ArrowLeftRight size={14} />, disabled: i < 0 || i >= t.length - 1, run: () => insertTween(id, t[i + 1]) },
     ]
   }
   /** A new frame between timeline frames a and b (a before b), opened, with both shown as onion skins. It starts as a
    *  copy of a: a's smart scene with the camera halfway to b's (the same 3D set), a's drawn layers kept but hidden (show
-   *  the ones that do not move), and an empty "Tween" layer on top to draw on. `ai`: 'redraw', also a new middle
-   *  drawing from OpenAI's image model (a cloud service; tens of seconds) under "Tween", to fix up; 'guide', a rough
-   *  middle from the local model (RIFE; instant), see-through, to draw over. */
-  const insertTween = async (aId: string, bId: string, ai: false | 'guide' | 'redraw') => {
+   *  the ones that do not move), and an empty "Tween" layer on top to draw on. */
+  const insertTween = async (aId: string, bId: string) => {
     const p = projectRef.current
     if (!p) return
-    let note = ''
-    if (ai === 'redraw') {
-      const n = window.prompt('AI redraw: the movement from the first frame to the second, in a few words (optional; e.g. "she stands up and turns right")', '')
-      if (n === null) return
-      note = n.trim()
-    }
-    setBusy(ai === 'redraw' ? 'Redrawing the middle frame with OpenAI (about a minute)' : ai ? 'Making the tween and its AI guide' : 'Making the tween')
+    setBusy('Making the tween')
     try {
       await flushSave()
       const [A, B] = await Promise.all([loadDoc(p.slug, aId), loadDoc(p.slug, bId)])
-      const flatA = composite(A, { noScene: true, background: '#ffffff' }), flatB = composite(B, { noScene: true, background: '#ffffff' })
-      let guide: HTMLCanvasElement | null = null
-      if (ai === 'guide') {
-        guide = await api.inbetween(flatA.toDataURL('image/png'), flatB.toDataURL('image/png')).then(
-          (r) => toFrameCanvas(r.image, A.width, A.height), (e: Error) => { setStatus(`No AI guide: ${e.message}`); return null })
-      } else if (ai === 'redraw') {
-        const r = redrawSize(A.width, A.height)
-        guide = await api.redraw(toRedraw(flatA, r).toDataURL('image/png'), toRedraw(flatB, r).toDataURL('image/png'), r.size, note).then(
-          (x) => fromRedraw(x.image, r, A.width, A.height))
-      }
       const copy = await api.duplicateFrame(p.slug, aId)
       const d = await loadDoc(p.slug, copy.id)
       d.name = `${short(A.name.replace(/ (copy|tween)( \d+)?$/, ''), 30)} tween`
@@ -1258,13 +1236,6 @@ export default function Editor() {
       const drawn = d.layers.filter((l) => !l.scene && !isGroup(l))
       drawn.forEach((l) => { l.visible = false; l.dirty = true })
       const depth = sc ? drawn[drawn.length - 1]?.depth ?? DEFAULT_DEPTH : undefined
-      if (guide) {
-        const g: Layer = ai === 'redraw'
-          ? { ...newLayer('AI redraw', d.width, d.height), note: `OpenAI redraw of the middle${note ? `: ${short(note, 40)}` : ''}`, depth }
-          : { ...newLayer('AI guide', d.width, d.height), opacity: 0.5, note: 'RIFE in-between of the two frames', depth }
-        g.canvas = ai === 'redraw' ? paperClear(guide) : inkOnly(guide, '#000000') // (paper clear, so a smart scene shows through)
-        d.layers.push(g)
-      }
       const draw: Layer = { ...newLayer('Tween', d.width, d.height), depth }
       d.layers.push(draw)
       d.activeId = draw.id
@@ -1282,7 +1253,7 @@ export default function Editor() {
       await openFrame(copy.id, p.slug)
       scheduleSave()
       setStatus(`"${short(d.name, 30)}" is between "${short(A.name, 20)}" and "${short(B.name, 20)}": draw on "Tween"; the onion skins show them`
-        + `${moved ? `, ${objs ? `${objs} object${objs === 1 ? '' : 's'} ${sameCamera(sceneOf(A)!.smart as Smart3D, sceneOf(B)!.smart as Smart3D) ? '' : 'and the camera '}halfway` : 'the camera is halfway'}` : ''}${guide ? (ai === 'redraw' ? ', "AI redraw" is a new middle drawing to fix up' : ', "AI guide" is a rough middle to draw over') : ''}`
+        + `${moved ? `, ${objs ? `${objs} object${objs === 1 ? '' : 's'} ${sameCamera(sceneOf(A)!.smart as Smart3D, sceneOf(B)!.smart as Smart3D) ? '' : 'and the camera '}halfway` : 'the camera is halfway'}` : ''}`
         + '. Their drawn layers are kept, hidden')
     } catch (e) {
       setStatus(`Could not make the tween: ${(e as Error).message}`)
