@@ -2354,7 +2354,7 @@ export default function Editor() {
             onDuration={setDuration} pics={standIns === 'frame' ? undefined : bare} />
         </main>
       </> : <>
-        {scene3d && <SceneEditor key={scene3d.key} under={!!underStage} bus={sceneBus} asset={scene3d.asset} assets={assets} live={scene3d.live} start={scene3d.start} preload={projectSets}
+        {scene3d && <SceneEditor key={scene3d.key} under={!!underStage} focus={focus} bus={sceneBus} asset={scene3d.asset} assets={assets} live={scene3d.live} start={scene3d.start} preload={projectSets}
           frame={{ width: project.frameWidth, height: project.frameHeight }}
           openFrame={!scene3d.live && doc?.kind === 'frames' ? short(doc.name, 22) : null}
           onCommit={(s) => sceneCommit(scene3d.live!.doc.id, s)} onNewFrame={(s) => sceneNewFrame(s, scene3d.live?.doc)}

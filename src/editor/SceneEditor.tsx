@@ -123,6 +123,7 @@ export type SceneBus = {
 type Props = {
   /** (live) under Storyboarding's drawing: no panel, nothing to click; the drawn layers not shown until a drag needs them */
   under?: boolean
+  focus?: boolean // (focus mode: Esc leaves it, the app's own key, so the view lets Esc by)
   bus?: React.MutableRefObject<SceneBus | null>
   asset: Asset | null // (not live) the 3D asset on its own
   assets: Asset[]
@@ -529,6 +530,7 @@ export default function SceneEditor(props: Props) {
       if (!x || !over.current || cur.current.props.under || ((e.ctrlKey || e.metaKey) && !/^(Numpad|Digit)[137]$/.test(e.code)) || t instanceof HTMLInputElement || t instanceof HTMLTextAreaElement) return
       if (e.altKey) return
       const k = e.key.toLowerCase()
+      if (k === 'escape' && cur.current.props.focus) return
       const modes: Record<string, GizmoMode> = nav === 'maya' ? { w: 'translate', e: 'rotate', r: 'scale' } : { g: 'translate', r: 'rotate', s: 'scale' }
       // Blender's numpad views (the number row too, for keyboards without one): 1 front, 3 right, 7 top (Ctrl: the
       // other side), 2 4 6 8 turn the view 15°, + − zoom, 5 nothing here (always perspective)
