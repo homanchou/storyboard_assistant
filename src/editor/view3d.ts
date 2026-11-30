@@ -344,6 +344,10 @@ export class View3D {
     this.turner.setSpace('local')
     this.turner.size = 2.1 // (the ring outside the arrows' tips, so the two never overlap)
     this.turner.showE = false; this.turner.showXYZE = false // (its three rings: turned upright, or tipped over)
+    // the arrows and the planes win over the ring: a point over both (a plane's square seen across the ring) moves only.
+    // Both listen to the same press, the arrows first, and each would take it, so a move turned the stand-in as well
+    const hover = this.turner.pointerHover.bind(this.turner)
+    this.turner.pointerHover = (p) => { hover(p); if (this.gizmo.axis !== null || this.gizmo.dragging) this.turner.axis = null }
     // a stand-in moved near the floor sticks to it as it is dragged (a magnet; pulled further, it lifts off)
     this.gizmo.addEventListener('objectChange', () => {
       const o = this.selected
