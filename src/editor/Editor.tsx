@@ -42,7 +42,7 @@ import Filters from './Filters'
 import { shown,
   cloneLayer, composite, ctx2d, IDENTITY, imageData, loadImage, newCanvas, newLayer,
   polygonPath, uid, alphaBox, cloneCanvas, sceneOf, DEFAULT_DEPTH, encodeZ, decodeZ, sceneDepthAt, type FrameDoc, type Layer, type Pt,
-  apply, isAnchor, isGroup, mul, translate, type Mat,
+  apply, invert, isAnchor, isGroup, mul, translate, type Mat,
 } from './doc'
 import Workspace, { isPaintTool, type Tool } from './Workspace'
 import { inkOnly, ONION_NEXT, ONION_PREV, sameCamera, tweenShot } from './tween'
@@ -631,6 +631,8 @@ export default function Editor() {
   const resetTransform = () => {
     if (!active) return
     pushUndo('Reset transform')
+    const T = invert(active.matrix) // (its tone fills follow it)
+    for (const t of docRef.current?.layers.filter((x) => x.of === active.id) ?? []) { t.matrix = mul(T, t.matrix); t.bounds = null }
     active.matrix = [...IDENTITY]
     changed(active, false)
   }

@@ -85,9 +85,17 @@ type Drag =
   | { kind: 'cam'; sx: number; sy: number; lx: number; ly: number; going: boolean; at: Pt } // (Alt: the camera, or a colour picked)
   | { kind: 'paint'; layer: Layer; stroke: Stroke }
   | { kind: 'lasso' }
-  | { kind: 'move'; layer: Layer; start: Pt; m0: Mat; alt?: boolean }
-  | { kind: 'scale'; layer: Layer; h: Handle; m0: Mat }
-  | { kind: 'rotate'; layer: Layer; start: Pt; m0: Mat; c: Pt }
+  | { kind: 'move'; layer: Layer; start: Pt; m0: Mat; alt?: boolean; tones: Tone[] }
+  | { kind: 'scale'; layer: Layer; h: Handle; m0: Mat; tones: Tone[] }
+  | { kind: 'rotate'; layer: Layer; start: Pt; m0: Mat; c: Pt; tones: Tone[] }
+/** A tone fill made from the layer being transformed (`of`), and its matrix when the drag began: it moves along. */
+type Tone = { layer: Layer; m0: Mat }
+/** The transformed layer's tone fills given the same change it has had since the drag began. */
+function follow(d: { layer: Layer; m0: Mat; tones: Tone[] }) {
+  if (!d.tones.length) return
+  const T = mul(d.layer.matrix, invert(d.m0))
+  for (const t of d.tones) { t.layer.matrix = mul(T, t.m0); t.layer.bounds = null }
+}
 
 const ROTATE_CURSOR = `url("data:image/svg+xml,${encodeURIComponent(
   '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><path d="M5 12a7 7 0 1 1 3 5.7" fill="none" stroke="white" stroke-width="4"/><path d="M5 12a7 7 0 1 1 3 5.7" fill="none" stroke="black" stroke-width="1.6"/><path d="M2 9l3 4 3-4" fill="black" stroke="white" stroke-width="1"/></svg>',
@@ -277,11 +285,12 @@ export default function Workspace(props: Props) {
     if (l.smart?.kind === 'set') return // (a set piece moves in 3D: the camera tool's gizmo, or its panel)
     if (isAnchor(l)) hit = { kind: 'move' } // (a character or prop only moves on the floor: its size comes from the camera)
     p.current.onBeforeChange(isAnchor(l) ? `Move ${l.name}` : 'Transform')
-    if (hit.kind === 'move') drag.current = { kind: 'move', layer: l, start: f, m0: [...l.matrix] }
-    else if (hit.kind === 'handle') drag.current = { kind: 'scale', layer: l, h: hit.h, m0: [...l.matrix] }
+    const tones = doc.layers.filter((x) => x.of === l.id).map((x) => ({ layer: x, m0: [...x.matrix] as Mat }))
+    if (hit.kind === 'move') drag.current = { kind: 'move', layer: l, start: f, m0: [...l.matrix], tones }
+    else if (hit.kind === 'handle') drag.current = { kind: 'scale', layer: l, h: hit.h, m0: [...l.matrix], tones }
     else {
       const b = contentBounds(l)
-      drag.current = { kind: 'rotate', layer: l, start: f, m0: [...l.matrix], c: apply(l.matrix, { x: b.x + b.w / 2, y: b.y + b.h / 2 }) }
+      drag.current = { kind: 'rotate', layer: l, start: f, m0: [...l.matrix], c: apply(l.matrix, { x: b.x + b.w / 2, y: b.y + b.h / 2 }), tones }
     }
   }
 
@@ -326,6 +335,7 @@ export default function Workspace(props: Props) {
       d.alt = e.altKey && isAnchor(d.layer) // (a character or prop: straight up or down)
       if (d.alt) dx = 0
       d.layer.matrix = mul(translate(dx, dy), d.m0)
+      follow(d)
       need.current = true
     } else if (d.kind === 'scale') {
       const b = contentBounds(d.layer)
@@ -344,11 +354,13 @@ export default function Workspace(props: Props) {
         if (!edge && !e.shiftKey) { const k = Math.abs(sx) > Math.abs(sy) ? sx : sy; sx = sy = k }
         d.layer.matrix = mul(d.m0, scaleAbout(sx, sy, A))
       }
+      follow(d)
       need.current = true
     } else if (d.kind === 'rotate') {
       let ang = Math.atan2(f.y - d.c.y, f.x - d.c.x) - Math.atan2(d.start.y - d.c.y, d.start.x - d.c.x)
       if (e.shiftKey) ang = Math.round(ang / (Math.PI / 12)) * (Math.PI / 12)
       d.layer.matrix = mul(rotateAbout(ang, d.c), d.m0)
+      follow(d)
       need.current = true
     }
   }
