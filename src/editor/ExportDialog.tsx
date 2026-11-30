@@ -1,7 +1,7 @@
 /**
  * Timeline outputs, saved into the project's outputs/ folder:
  *  - an animatic movie (MP4): every shot held for its duration, letterboxed to the first shot's shape;
- *  - a folder of images, one per shot: PNG, JPG, or PSD with the frame's layers kept;
+ *  - a folder of images, one per shot (001.png, 002.png…): PNG, JPG, or PSD with the frame's layers kept;
  *  - storyboard pages (PDF): 3 panels per page with each shot's dialogue and action;
  *  - a contact sheet (PDF): small shots in a grid, numbered.
  * The editor renders each shot (it has the layers in memory); the local service writes the files and runs ffmpeg.
@@ -26,7 +26,6 @@ const MAX_SIDE = 1920
 const FPS = 24
 
 const pad = (n: number, w: number) => String(n).padStart(w, '0')
-const clean = (s: string) => s.replace(/[<>:"/\\|?*\u0000-\u001f]/g, '-').trim().slice(0, 60) || 'shot'
 export const runtime = (p: Project) => p.timeline.reduce((t, id) => t + (p.durations[id] ?? 2), 0)
 export const fmtTime = (s: number) => (s < 60 ? `${s.toFixed(1).replace(/\.0$/, '')} s` : `${Math.floor(s / 60)}:${pad(Math.round(s % 60), 2)}`)
 
@@ -79,7 +78,7 @@ export default function ExportDialog({ project, getDoc, onClose }: {
         if (stop.current) throw new Error('Cancelled')
         const d = await getDoc(shots[i])
         setProgress({ done: i, total, note: `Rendering shot ${i + 1} of ${total}: ${d.name}` })
-        const base = `${pad(i + 1, 3)} ${clean(d.name)}`
+        const base = pad(i + 1, 3) // (its place on the timeline only: 001, 002…)
         let file: string, data: string
         if (kind === 'boards' || kind === 'contact') {
           // a smaller picture is plenty for a printed panel
