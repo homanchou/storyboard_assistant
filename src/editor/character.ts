@@ -59,9 +59,10 @@ function peg(spec: CharSpec, stance: Stance) {
   }
   const line = (to: THREE.Object3D, pts: THREE.Vector3[], loop = false) =>
     to.add(new (loop ? THREE.LineLoop : THREE.Line)(new THREE.BufferGeometry().setFromPoints(pts), ink))
-  // heights on the standing figure: the head right on the shoulders (no neck), the hips, the knees
+  // heights on the standing figure: the head over the shoulders with a gap where the neck goes (no neck drawn), the
+  // hips, the knees
   const rx = hh * 0.38, ry = hh * 0.5, rz = hh * 0.44, cy = H - ry
-  const ySh = H - ry * 1.8, yHip = H * 0.5, yKnee = H * 0.27, yMark = Math.max(0.02, ySh - 0.29 * H)
+  const ySh = H - ry * 2 - hh * 0.12, yHip = H * 0.5, yKnee = H * 0.27, yMark = Math.max(0.02, ySh - 0.29 * H)
   const hw = (spec.shoulders * H) / 2, hd = hw * 0.55, tp = Math.max(0.002, spec.taper)
   const bent = st !== 'stand' && st !== 'lie'
   const wAt = (y: number, leg: boolean) => { const f = tp + (1 - tp) * Math.max(0, y) / ySh; return bent && leg ? Math.max(f, 0.3) : f } // (× the shoulders; bent legs: blocks)
