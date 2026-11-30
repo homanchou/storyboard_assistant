@@ -1112,3 +1112,10 @@ input.inline-name { font: inherit; min-width: 0; width: 100%; padding: 1px 4px; 
    its edges) */
 .sc-main, .sc-main .aw-view { background: #232323; }
 .sc-main .aw-border { outline: none; box-shadow: 0 0 12px rgba(0, 0, 0, 0.5), 0 0 0 100vmax #232323; }
+
+/* focus mode: the view alone (the panels hidden; Tab or Esc brings them back) */
+.ed.focus { grid-template-columns: 0 minmax(0, 1fr) 0; grid-template-rows: 0 minmax(0, 1fr) 0 0; }
+.ed.focus > .ed-top, .ed.focus > .ed-tools, .ed.focus > .ed-right, .ed.focus > .ed-timeline, .ed.focus > .ed-notes,
+.ed.focus > .ed-split { display: none; }
+.ed-focus-out { position: fixed; top: 8px; right: 8px; z-index: 50; display: inline-flex; align-items: center; gap: 4px; opacity: 0.45; }
+.ed-focus-out:hover { opacity: 1; }

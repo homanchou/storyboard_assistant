@@ -9,7 +9,7 @@
  */
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { PersonStanding, Layers3, Box, Brush as BrushIcon, ChevronDown as Caret, Copy, Eraser, Eye, EyeOff, FilePlus2, Film, FolderOpen, ImagePlus, Lasso, LogOut, MousePointer2,
-  Info, Plus, RectangleHorizontal, Settings, Ruler, Redo2, RotateCcw, SunMedium, Trash2, Undo2, Wand2, Sparkles, X, ArrowLeftRight, ChevronUp, ChevronDown, Loader2,
+  Info, Plus, RectangleHorizontal, Settings, Ruler, Redo2, RotateCcw, SunMedium, Trash2, Undo2, Wand2, Sparkles, X, ArrowLeftRight, ChevronUp, ChevronDown, Loader2, Maximize2, Minimize2,
   Image as ImageIcon, Crosshair, Play, UserPlus, PaintBucket, Video, Archive } from 'lucide-react'
 import AdjustPanel, { ADJUSTMENTS, type AdjKind, type Preview, type Target } from './Adjust'
 import { api, readFileAsDataUrl, type SceneObject, type Asset, type DocKind, type FrameInfo, type FrameJson, type FrameText, type LayerJson, type Project, type Smart3D, type SmartMeta, type CharSpec, type SmartChar, type SmartProp, type SmartSet, type Stance, type V3 } from './api'
@@ -125,6 +125,10 @@ export default function Editor() {
   const [saveState, setSaveState] = useState<'saved' | 'saving' | 'unsaved' | 'error'>('saved')
   const saveTimer = useRef<number | undefined>(undefined)
   const [fitSignal, setFitSignal] = useState(0)
+  // focus mode: the view alone, the whole window (Tab, or the top bar's button; Tab or Esc to leave); the picture is
+  // fitted to the new room each way
+  const [focus, setFocus] = useState(false)
+  useEffect(() => { const r = requestAnimationFrame(() => setFitSignal((n) => n + 1)); return () => cancelAnimationFrame(r) }, [focus])
   // which strip the arrow keys move through: the timeline (left/right scrubs) or the project frames grid
   const [nav, setNav] = useState<{ where: 'timeline'; index: number } | { where: 'assets'; id: string } | null>(null)
   const [assets, setAssets] = useState<Asset[]>([])
@@ -2147,8 +2151,10 @@ export default function Editor() {
       e.preventDefault()
       return mod ? fillSelection(bg, 'Fill with background') : fillSelection(fg, 'Fill with foreground')
     }
+    if (k === 'tab' && !mod && !e.altKey) { e.preventDefault(); return setFocus((f) => !f) }
     if (mod) return
     if (k === 'escape' && picking) return setPicking(false)
+    if (k === 'escape' && focus) return setFocus(false)
     if (k.startsWith('arrow') && nav) { e.preventDefault(); return step(k.slice(5) as 'left' | 'right' | 'up' | 'down') }
     if ((k === 'e' || k === 'b') && !e.altKey && !e.shiftKey) { // (held: only while held, as in Photoshop)
       const to: Tool = k === 'e' ? 'eraser' : 'brush'
@@ -2292,7 +2298,7 @@ export default function Editor() {
   if (!project) return ready ? <ProjectPicker error={pickerError} onOpen={(info) => openProject(info.slug)} /> : <div className="pp" />
 
   return (
-    <div className={`ed paste-${pasteTo} ${clip ? 'has-clip' : ''} ${sceneStage ? 'scene-on' : ''} tab-${tab}`}
+    <div className={`ed paste-${pasteTo} ${clip ? 'has-clip' : ''} ${sceneStage ? 'scene-on' : ''} tab-${tab} ${focus ? 'focus' : ''}`}
       style={{ '--tools-w': `${camW}px`, '--right-w': `${tab === 'preview' ? 0 : rightW}px`, '--tl-h': `${timelineH}px`, '--notes-h': `${notesH}px`, '--assets-h': `${assetsH}px` } as React.CSSProperties}
       onPointerDownCapture={(e) => {
       const t = e.target as HTMLElement
@@ -2321,9 +2327,11 @@ export default function Editor() {
         <span className="ed-sep" />
         <button className="ed-icon" onClick={undo} disabled={!undoStack.current.length} title="Undo (Ctrl+Z)"><Undo2 size={16} /></button>
         <button className="ed-icon" onClick={redo} disabled={!redoStack.current.length} title="Redo (Ctrl+Shift+Z)"><Redo2 size={16} /></button>
+        <button className="ed-icon" onClick={() => setFocus(true)} title="Focus mode: hide the panels, the view takes the whole window (Tab; Esc to come back)"><Maximize2 size={15} /></button>
         <span className="ed-status">{busy ? '' : status}</span>
         <span className={`ed-pill ${saveState}`}>{{ saved: 'Saved', saving: 'Saving…', unsaved: 'Unsaved', error: 'Not saved' }[saveState]}</span>
       </header>
+      {focus && <button className="ed-btn ed-focus-out" onClick={() => setFocus(false)} title="Show the panels again (Esc or Tab)"><Minimize2 size={14} /> Esc</button>}
       {busy && <BusyCard label={busy} stage="" />}
 
       {tab === 'preview' ? <>
