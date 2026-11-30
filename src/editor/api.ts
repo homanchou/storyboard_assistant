@@ -104,6 +104,10 @@ async function call<T>(method: string, url: string, body?: unknown): Promise<T> 
 
 const q = (o: Record<string, string>) => new URLSearchParams(o).toString()
 
+/** A frame being edited in Photoshop too (photoshop.ts): its PSD, and whether it was saved there since. */
+export type PsdLink = { id: string; file: string; changed: boolean; missing?: boolean; mtime?: number; url?: string
+  base?: Record<string, { id: string; hash: string; app?: string; name?: string }> }
+
 export const api = {
   recent: () => call<RecentProject[]>('GET', '/api/ed/recent'),
   forgetRecent: (id: string) => call<RecentProject[]>('POST', '/api/ed/recent/forget', { id }),
@@ -152,6 +156,14 @@ export const api = {
   blendToGlb: (data: string) => call<{ glb: string }>('POST', '/api/ed/assets/blend', { data }),
   deleteAsset: async (slug: string, id: string) => asAssets(await call<FrameInfo[]>('POST', '/api/ed/assets/delete', { slug, id })),
   renameAsset: async (slug: string, id: string, name: string) => asAssets(await call<FrameInfo[]>('POST', '/api/ed/assets/rename', { slug, id, name })),
+  /** Write a frame's PSD and link it; `open`: open it in the computer's app for PSDs (Photoshop). */
+  psdOpen: (slug: string, id: string, psd: string, base: Record<string, { id: string; hash: string; app?: string; name?: string }>, open = true) =>
+    call<{ file: string; url: string }>('POST', '/api/ed/psd/open', { slug, id, psd, base, open }),
+  psdStatus: (slug: string) => call<PsdLink[]>('GET', `/api/ed/psd/status?${q({ slug })}`),
+  psdSynced: (slug: string, id: string, mtime: number, base: Record<string, { id: string; hash: string; app?: string; name?: string }>) =>
+    call<{ ok: boolean }>('POST', '/api/ed/psd/synced', { slug, id, mtime, base }),
+  psdUnlink: (slug: string, id: string) => call<{ ok: boolean }>('POST', '/api/ed/psd/unlink', { slug, id }),
+  psdReopen: (slug: string, id: string) => call<{ ok: boolean }>('POST', '/api/ed/psd/reopen', { slug, id }),
   duplicateFrame:(slug: string, id: string, kind: DocKind = 'frames') => call<FrameJson>('POST', '/api/ed/frames/duplicate', { slug, id, kind }),
   deleteFrame:(slug: string, id: string, kind: DocKind = 'frames') => call<Project>('POST', '/api/ed/frames/delete', { slug, id, kind }),
   renameFrame: (slug: string, id: string, name: string, kind: DocKind = 'frames') =>

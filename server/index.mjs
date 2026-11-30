@@ -81,6 +81,23 @@ async function editorRoute(request, response, url) {
     const b = await body(request)
     return json(response, 200, editor.addFrame(b.slug, b))
   }
+  if (route === 'POST /api/ed/psd/open') {
+    const b = await body(request)
+    return json(response, 200, editor.psdOpen(b.slug, b.id, b))
+  }
+  if (route === 'GET /api/ed/psd/status') return json(response, 200, editor.psdStatus(q('slug')))
+  if (route === 'POST /api/ed/psd/synced') {
+    const b = await body(request)
+    return json(response, 200, editor.psdSynced(b.slug, b.id, b))
+  }
+  if (route === 'POST /api/ed/psd/unlink') {
+    const b = await body(request)
+    return json(response, 200, editor.psdUnlink(b.slug, b.id))
+  }
+  if (route === 'POST /api/ed/psd/reopen') {
+    const b = await body(request)
+    return json(response, 200, editor.psdReopen(b.slug, b.id))
+  }
   if (route === 'POST /api/ed/frames/delete') {
     const b = await body(request)
     return json(response, 200, editor.deleteFrame(b.slug, b.id, b.kind))

@@ -4,6 +4,9 @@
 //   <home>/frames/<id>/<layer>.png one image per layer (the layer's own pixels, before its transform); a frame's id
 //                                  is when it was made: 2026-11-29_143205 (_2, _3… for more in the same second)
 //   <home>/frames/<id>/thumb.jpg   composite thumbnail
+//   <home>/frames/<id>/<name>.psd  the frame as a Photoshop file, while it is linked (Edit in Photoshop), with
+//   <home>/frames/<id>/photoshop.json  the link: the PSD's name, when it was last in step with the frame, and each
+//                                  PSD layer's app layer and fingerprint then (photoshop.ts)
 //   <home>/assets/<id>/…           assets: the same documents as frames (most have one layer)
 //   <home>/outputs/                everything the project exports (animatics, image folders)
 //   <home>/.trash/                 deleted frames and assets are moved here, not erased
@@ -96,6 +99,9 @@ const isDir = (p) => { try { return fs.statSync(p).isDirectory() } catch { retur
 
 const MODEL_FILE = 'model.glb'
 const CHAR_FILE = 'character.json' // a character asset: its height, colour and stand-in shape (character.ts)
+const PSD_LINK = 'photoshop.json' // a frame being edited in Photoshop too (psdOpen)
+/** A PSD saved this long ago (ms) is finished: Photoshop, or a sync program, has stopped writing it. */
+const PSD_SETTLE = 1500
 const SCALE_FILE = 'scale.txt' // a 3D asset's size: the factor its file is scaled by (made for giants: 0.5)
 const ROLE_FILE = 'role.txt' // an asset with a job: grid (the project's default floor, every new frame's scene)
 function readJson(file) { try { return JSON.parse(fs.readFileSync(file, 'utf8')) } catch { return null } }
@@ -750,6 +756,71 @@ export class EditorStore {
   }
 
   /** Show a project folder (or one of its outputs) in the system's file browser. */
+  // --- Edit in Photoshop -------------------------------------------------------------------------------------------
+  // The editor writes the frame as a PSD next to its layers and the file opens in the computer's app for PSDs
+  // (Photoshop). Each save there shows up in psdStatus; the editor reads it back into the frame (photoshop.ts) and
+  // tells psdSynced. Projects often sit in a synced folder on the Windows drive, where change events don't come
+  // through to WSL: the file's time is looked at instead, each time the editor asks.
+
+  /** Write the frame's PSD (a data URL), link it, and (unless `open` is false) open it. */
+  psdOpen(id, fid, { psd, base, open = true }) {
+    const p = this.p(id)
+    fid = safeName(fid)
+    const f = p.doc('frames', fid)
+    if (!f) throw new Error('No such frame')
+    const folder = p.path('frames', fid)
+    fs.mkdirSync(folder, { recursive: true })
+    const old = this.psdLink(p, fid)
+    const file = `${fileSafe(f.name) || 'frame'}.psd`
+    if (old?.file && old.file !== file) fs.rmSync(path.join(folder, old.file), { force: true })
+    const target = path.join(folder, file)
+    fs.writeFileSync(target, decodeDataUrl(psd).buf)
+    fs.writeFileSync(path.join(folder, PSD_LINK), JSON.stringify({ file, synced: fs.statSync(target).mtimeMs, layers: cleanBase(base) }))
+    if (open) openWithApp(target)
+    return { file, url: this.fileUrl(p.id, `frames/${fid}/${file}`, Date.now()) }
+  }
+  psdLink(p, fid) {
+    const f = p.path('frames', fid, PSD_LINK)
+    try { return fs.existsSync(f) ? JSON.parse(fs.readFileSync(f, 'utf8')) : null } catch { return null }
+  }
+  /** The frames linked to a PSD: `changed` once its PSD was saved (and has settled) since they were last in step. */
+  psdStatus(id) {
+    const p = this.p(id), now = Date.now(), out = []
+    for (const fid of p.ids('frames')) {
+      const link = this.psdLink(p, fid)
+      if (!link?.file) continue
+      const target = p.path('frames', fid, link.file)
+      if (!fs.existsSync(target)) { out.push({ id: fid, file: link.file, missing: true, changed: false }); continue }
+      const mtime = fs.statSync(target).mtimeMs
+      out.push({ id: fid, file: link.file, mtime, changed: mtime > link.synced + 1 && now - mtime > PSD_SETTLE,
+        url: this.fileUrl(p.id, `frames/${fid}/${link.file}`, Math.round(mtime)), base: link.layers })
+    }
+    return out
+  }
+  /** The frame took in the PSD as it was at `mtime`: in step again, with the PSD's layers now `base`. */
+  psdSynced(id, fid, { mtime, base }) {
+    const p = this.p(id)
+    fid = safeName(fid)
+    const link = this.psdLink(p, fid)
+    if (!link) return { ok: false }
+    fs.writeFileSync(p.path('frames', fid, PSD_LINK), JSON.stringify({ ...link, synced: Number(mtime) || link.synced, layers: cleanBase(base) }))
+    return { ok: true }
+  }
+  /** The link goes (the PSD stays in the frame's folder, to open by hand). */
+  psdUnlink(id, fid) {
+    fs.rmSync(this.p(id).path('frames', safeName(fid), PSD_LINK), { force: true })
+    return { ok: true }
+  }
+  /** Open the linked PSD again. */
+  psdReopen(id, fid) {
+    const p = this.p(id)
+    const link = this.psdLink(p, safeName(fid))
+    const target = link?.file && p.path('frames', safeName(fid), link.file)
+    if (!target || !fs.existsSync(target)) throw new Error('The Photoshop file is gone: use Edit in Photoshop again')
+    openWithApp(target)
+    return { ok: true }
+  }
+
   reveal(id, rel = '') {
     const p = this.p(id)
     let target = p.path(rel || '.')
@@ -763,6 +834,26 @@ export class EditorStore {
     else spawn('xdg-open', [target], { detached: true, stdio: 'ignore' }).unref()
     return { ok: true }
   }
+}
+
+/** Open a file in the computer's app for it (a PSD: Photoshop). From WSL, Windows opens it. */
+function openWithApp(target) {
+  if (WSL) {
+    const win = execFileSync('wslpath', ['-w', target]).toString().trim()
+    spawn('explorer.exe', [win], { detached: true, stdio: 'ignore' }).unref()
+  } else if (process.platform === 'win32') spawn('explorer.exe', [target], { detached: true, stdio: 'ignore' }).unref()
+  else if (process.platform === 'darwin') spawn('open', [target], { detached: true, stdio: 'ignore' }).unref()
+  else spawn('xdg-open', [target], { detached: true, stdio: 'ignore' }).unref()
+}
+/** A PSD link's layers: PSD layer id -> { id (the app layer's), hash (its pixels' fingerprint then) }. */
+function cleanBase(base) {
+  const out = {}
+  for (const [k, v] of Object.entries(base || {})) {
+    if (!/^\d+$/.test(k) || !v || typeof v !== 'object') continue
+    out[k] = { id: safeName(v.id), hash: String(v.hash || '').slice(0, 40),
+      ...(v.app ? { app: String(v.app).slice(0, 40) } : {}), ...(typeof v.name === 'string' ? { name: v.name.slice(0, 200) } : {}) }
+  }
+  return out
 }
 
 function clampSeconds(s) {

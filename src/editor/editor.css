@@ -1105,3 +1105,7 @@ input.inline-name { font: inherit; min-width: 0; width: 100%; padding: 1px 4px; 
 /* (the way in: over the view's top right corner) */
 .ed-focus-in { grid-area: main; align-self: start; justify-self: end; margin: 8px; z-index: 20; background: rgba(30, 31, 34, 0.7); opacity: 0.6; }
 .ed-focus-in:hover { opacity: 1; }
+
+/* a frame linked to a Photoshop file (photoshop.ts) */
+.ed-pill.psd { color: #31a8ff; border-color: #31a8ff55; cursor: pointer; }
+.ed-pill.psd:hover { background: #31a8ff22; }

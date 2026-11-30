@@ -12,7 +12,7 @@ import { PersonStanding, Layers3, Box, Brush as BrushIcon, ChevronDown as Caret,
   Info, Plus, RectangleHorizontal, Settings, Ruler, Redo2, RotateCcw, SunMedium, Trash2, Undo2, Wand2, X, ArrowLeftRight, ChevronUp, ChevronDown, Loader2, Maximize2, Minimize2,
   Image as ImageIcon, Crosshair, Play, UserPlus, PaintBucket, Video, Archive } from 'lucide-react'
 import AdjustPanel, { ADJUSTMENTS, type AdjKind, type Preview, type Target } from './Adjust'
-import { api, readFileAsDataUrl, type SceneObject, type Asset, type DocKind, type FrameInfo, type FrameJson, type FrameText, type LayerJson, type Project, type Smart3D, type SmartMeta, type CharSpec, type SmartChar, type SmartProp, type SmartSet, type Stance, type V3 } from './api'
+import { api, readFileAsDataUrl, type SceneObject, type Asset, type DocKind, type FrameInfo, type FrameJson, type FrameText, type LayerJson, type Project, type Smart3D, type SmartMeta, type CharSpec, type SmartChar, type SmartProp, type SmartSet, type Stance, type V3 , type PsdLink } from './api'
 import ShotList from './ShotList'
 import InlineName from './InlineName'
 import { DuplicateIcon } from './icons'
@@ -47,7 +47,8 @@ import { shown,
 import Workspace, { isPaintTool, type Tool } from './Workspace'
 import { inkOnly, ONION_NEXT, ONION_PREV, sameCamera, tweenShot } from './tween'
 import { BrushOptions, useBrushTools } from './BrushPanel'
-import { Flame, SunDim } from 'lucide-react'
+import { Flame, SunDim, ExternalLink, Unlink, Camera, ClipboardPaste } from 'lucide-react'
+import { fromPsd, mergePsd, toPsd } from './photoshop'
 import './editor.css'
 
 type Snapshot = { layers: Layer[]; activeId: string | null; label: string }
@@ -1125,12 +1126,124 @@ export default function Editor() {
     setStatus(`Duplicated as "${copy.name}", next on the timeline${open ? ': the copy is open' : ''}`)
   }
 
+  // --- Edit in Photoshop (photoshop.ts): the frame as a PSD, opened there; each save there comes back --------------------
+  const [psdLinks, setPsdLinks] = useState<PsdLink[]>([])
+  const editInPhotoshop = async (id: string) => {
+    const p = projectRef.current
+    if (!p) return
+    setBusy('Writing the Photoshop file')
+    try {
+      await flushSave()
+      const here = docRef.current?.kind === 'frames' && docRef.current.id === id ? docRef.current : null
+      const d = here ?? await loadDoc(p.slug, id)
+      const { psd, base } = toPsd(d)
+      const noOpen = (window as { psdNoOpen?: boolean }).psdNoOpen === true // (tests: no Photoshop started)
+      const r = await api.psdOpen(p.slug, id, await readFileAsDataUrl(new Blob([psd])), base, !noOpen)
+      setPsdLinks(await api.psdStatus(p.slug))
+      setStatus(`"${d.name}" is open in Photoshop as ${r.file}: each save there (Ctrl+S) comes back into the frame`)
+    } catch (e) { setStatus(`Could not open it in Photoshop: ${(e as Error).message}`) } finally { setBusy('') }
+  }
+  const psdMenuItems = (id: string): MenuItem[] => psdLinks.some((l) => l.id === id) ? [
+    { label: 'Open in Photoshop again', icon: <ExternalLink size={14} />, run: () => { const p = projectRef.current; if (p) api.psdReopen(p.slug, id).catch((e: Error) => setStatus(e.message)) } },
+    { label: 'Unlink from Photoshop', icon: <Unlink size={14} />, run: async () => {
+      const p = projectRef.current
+      if (!p) return
+      await api.psdUnlink(p.slug, id)
+      setPsdLinks(await api.psdStatus(p.slug))
+      setStatus('Unlinked: saves in Photoshop no longer come back (the PSD stays in the frame\'s folder)')
+    } },
+  ] : [{ label: 'Edit in Photoshop', icon: <ExternalLink size={14} />, run: () => editInPhotoshop(id) }]
+  /** A linked PSD saved in Photoshop: its edits into the frame (the open one: one undo step), the link in step again. */
+  const takePsd = useRef<(slug: string, link: PsdLink) => Promise<void>>(async () => {})
+  takePsd.current = async (slug, link) => {
+    const p = projectRef.current
+    if (!p || p.slug !== slug || !link.url || link.mtime === undefined) return
+    const buf = await (await fetch(link.url)).arrayBuffer()
+    const here = docRef.current?.kind === 'frames' && docRef.current.id === link.id ? docRef.current : null
+    if (here) await flushSave()
+    const d = here ?? await loadDoc(slug, link.id)
+    const snap = here ? { layers: d.layers.map(cloneLayer), activeId: d.activeId } : null
+    const r = mergePsd(d, fromPsd(buf, d.width, d.height), link.base ?? {})
+    await api.psdSynced(slug, link.id, link.mtime, r.base)
+    if (!r.changed.length) return setStatus(`"${d.name}" was saved in Photoshop: nothing changed`)
+    if (here && snap && docRef.current === here) {
+      undoStack.current.push({ ...snap, label: 'Photoshop edits' })
+      if (undoStack.current.length > HISTORY) undoStack.current.shift()
+      redoStack.current.length = 0
+      changed()
+    } else {
+      await saveOther(d, true)
+      const fresh = await api.project(slug)
+      projectRef.current = fresh
+      setProject(fresh)
+    }
+    const n = (k: number, w: string) => (k ? [`${k} ${w}`] : [])
+    setStatus(`From Photoshop into "${d.name}": ${[...n(r.updated, 'changed'), ...n(r.added, 'new'), ...n(r.hidden, 'deleted there (hidden here)'),
+      ...n(r.both, 'changed on both sides (Photoshop\'s kept beside the app\'s)')].join(', ') || 'names, eyes or order'}`)
+  }
+  const psdBusy = useRef(false)
+  useEffect(() => {
+    const slug = project?.slug
+    if (!slug) return
+    let alive = true
+    const tick = async () => {
+      if (psdBusy.current) return
+      const links = await api.psdStatus(slug).catch(() => null)
+      if (!alive || !links) return
+      setPsdLinks((old) => (JSON.stringify(old.map((l) => [l.id, l.file])) === JSON.stringify(links.map((l) => [l.id, l.file])) ? old : links))
+      const due = links.filter((l) => l.changed)
+      if (!due.length) return
+      psdBusy.current = true
+      try { for (const l of due) await takePsd.current(slug, l).catch((e: Error) => setStatus(`Could not take the Photoshop edits: ${e.message}`)) } finally { psdBusy.current = false }
+    }
+    const t = window.setInterval(tick, 2000)
+    void tick()
+    return () => { alive = false; window.clearInterval(t) }
+  }, [project?.slug])
+
+  // --- copy and paste a frame's camera view: the shot (where it stands, where it looks, its moves, lens and clipping)
+  // onto another frame of the same world; its drawn layers follow as when the camera moves there --------------------------
+  const [camCopy, setCamCopy] = useState<{ from: string; cam: Pick<Smart3D, 'rig' | 'moves' | 'lens' | 'cam' | 'clip'> } | null>(null)
+  const copyCamera = () => {
+    const d = docRef.current, sm = d && sceneOf(d)?.smart
+    if (!d || sm?.kind !== '3d') return setStatus('This frame has no 3D camera to copy (drop a set or a character on it first)')
+    setCamCopy({ from: d.name, cam: structuredClone({ rig: sm.rig, moves: sm.moves, lens: sm.lens, cam: sm.cam, clip: sm.clip }) })
+    setStatus(`Copied the camera view of "${d.name}": open another frame and use Frame > Paste camera view`)
+  }
+  const pasteCamera = async () => {
+    const d = docRef.current, sm = d && sceneOf(d)?.smart
+    if (!d || !camCopy) return
+    if (sm?.kind !== '3d') return setStatus('This frame has no 3D scene to take the camera (drop a set or a character on it first)')
+    setStatus('Pasting the camera view…')
+    try {
+      const s = await shootSets(piecesOf(d), assetsRef.current, { ...sm, ...structuredClone(camCopy.cam) }, d.width, d.height)
+      if (docRef.current !== d) return
+      pushUndo('Paste camera view')
+      applyShot(d, s)
+      changed()
+      setStatus(`The camera view of "${camCopy.from}" is now this frame's`)
+    } catch (e) { setStatus(`Could not paste the camera view: ${(e as Error).message}`) }
+  }
+  const frameTopMenu = (e: React.MouseEvent) => {
+    const r = (e.currentTarget as HTMLElement).getBoundingClientRect()
+    const d = docRef.current
+    if (!d || d.kind !== 'frames') return
+    const has3d = sceneOf(d)?.smart?.kind === '3d'
+    setMenu({ x: r.left, y: r.bottom + 4, title: short(d.name, 30), items: [
+      ...psdMenuItems(d.id),
+      { label: 'Copy camera view', icon: <Camera size={14} />, disabled: !has3d, run: copyCamera },
+      { label: camCopy ? `Paste camera view (from "${short(camCopy.from, 18)}")` : 'Paste camera view', icon: <ClipboardPaste size={14} />,
+        disabled: !camCopy || !has3d, run: () => void pasteCamera() },
+    ] })
+  }
+
   const frameMenu = (e: React.MouseEvent, id: string) => {
     e.preventDefault()
     const f = projectRef.current?.frames.find((x) => x.id === id)
     const t = projectRef.current?.timeline ?? [], i = t.indexOf(id)
     setMenu({ x: e.clientX, y: e.clientY, title: f?.name, items: [
       { label: 'Duplicate frame', icon: <DuplicateIcon size={14} />, run: () => duplicateFrame(id) },
+      ...psdMenuItems(id),
       ...tweenItems(id, i),
       { label: 'Archive (off the timeline)', icon: <Archive size={14} />, run: () => archiveFrame(id) },
       { label: 'Delete frame…', icon: <Trash2 size={14} />, danger: true, run: () => deleteFrame(id) },
@@ -2284,6 +2397,10 @@ export default function Editor() {
             <button key={t} role="tab" aria-selected={tab === t} className={`ed-tab ${tab === t ? 'on' : ''}`} onClick={() => setTab(t)} title={hint}>{icon} {label}</button>
           ))}
         </nav>
+        {doc?.kind === 'frames' && tab !== 'preview' && <button className="ed-project" onClick={frameTopMenu}
+          title="For the open frame: edit it in Photoshop, copy or paste its camera view">
+          Frame <Caret size={13} />
+        </button>}
         {tab === 'board' && <button className="ed-project" onClick={imageMenu} disabled={!active || !isDrawn(active)}
           title={active && isDrawn(active) ? 'For the picked drawn layer: brightness / contrast, filters, auto-fill character tone' : 'Pick a drawn layer: the Image menu works on drawings'}>
           Image <Caret size={13} />
@@ -2292,6 +2409,12 @@ export default function Editor() {
         <button className="ed-icon" onClick={undo} disabled={!undoStack.current.length} title="Undo (Ctrl+Z)"><Undo2 size={16} /></button>
         <button className="ed-icon" onClick={redo} disabled={!redoStack.current.length} title="Redo (Ctrl+Shift+Z)"><Redo2 size={16} /></button>
         <span className="ed-status">{busy ? '' : status}</span>
+        {doc?.kind === 'frames' && psdLinks.some((l) => l.id === doc.id) && (
+          <button className="ed-pill psd" title="This frame is linked to a Photoshop file: each save there comes back here. Click for options"
+            onClick={(e) => { const r = e.currentTarget.getBoundingClientRect(); setMenu({ x: r.left, y: r.bottom + 4, title: 'Photoshop', items: psdMenuItems(doc.id) }) }}>
+            In Photoshop
+          </button>
+        )}
         <span className={`ed-pill ${saveState}`}>{{ saved: 'Saved', saving: 'Saving…', unsaved: 'Unsaved', error: 'Not saved' }[saveState]}</span>
       </header>
       {!focus && <button className="ed-icon ed-focus-in" onClick={() => setFocus(true)} title="Focus mode: hide the panels, the view takes the whole window (Tab; Esc to come back)"><Maximize2 size={15} /></button>}
