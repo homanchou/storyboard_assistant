@@ -289,7 +289,9 @@ export class View3D {
   private fillRt: THREE.WebGLRenderTarget
   private box = new THREE.Box3Helper(new THREE.Box3(), 0x3da5ff)
   private gizmo: TransformControls
-  private turner: TransformControls // (a set piece or stand-in: its turning ring, round the move arrows, both at once)
+  private wholeMode: 'translate' | 'rotate' = 'translate' // (a set piece or stand-in: its arrows, or its rings; a click on the gizmo swaps)
+  private downAt = [0, 0] // (the last press on the view, and its let-go: a press on the gizmo that hardly moved is a click)
+  private upAt = [0, 0]
   private rt: THREE.WebGLRenderTarget
   private quad: THREE.Mesh<THREE.PlaneGeometry, THREE.ShaderMaterial>
   private quadScene = new THREE.Scene()
@@ -339,31 +341,30 @@ export class View3D {
     ;(this.box.material as THREE.Material).depthTest = false // (over the sets: the scene's depth is there for the stand-ins)
     this.gizmo = new TransformControls(this.camera, canvas)
     this.gizmo.setSpace('local')
-    this.turner = new TransformControls(this.camera, canvas)
-    this.turner.setMode('rotate')
-    this.turner.setSpace('local')
-    this.turner.size = 2.1 // (the ring outside the arrows' tips, so the two never overlap)
-    this.turner.showE = false; this.turner.showXYZE = false // (its three rings: turned upright, or tipped over)
-    // the arrows and the planes win over the ring: a point over both (a plane's square seen across the ring) moves only.
-    // Both listen to the same press, the arrows first, and each would take it, so a move turned the stand-in as well
-    const hover = this.turner.pointerHover.bind(this.turner)
-    this.turner.pointerHover = (p) => { hover(p); if (this.gizmo.axis !== null || this.gizmo.dragging) this.turner.axis = null }
+    // (heard before the gizmo's own handlers: in the capture phase)
+    canvas.addEventListener('pointerdown', (e) => { this.downAt = [e.clientX, e.clientY] }, true)
+    canvas.addEventListener('pointerup', (e) => { this.upAt = [e.clientX, e.clientY] }, true)
     // a stand-in moved near the floor sticks to it as it is dragged (a magnet; pulled further, it lifts off)
     this.gizmo.addEventListener('objectChange', () => {
       const o = this.selected
       if (!o || this.gizmo.mode !== 'translate' || !this.actors.children.includes(o)) return
       if (Math.abs(o.position.y - this.groundY) < FLOOR_SNAP) o.position.y = this.groundY
     })
-    for (const g of [this.gizmo, this.turner]) {
+    for (const g of [this.gizmo]) {
       g.addEventListener('change', () => this.draw())
       g.addEventListener('dragging-changed', (e) => {
         this.dragging = !!(e as unknown as { value: boolean }).value
         const o = this.selected
         if (this.dragging) { this.dragFrom = o ? o.matrix.toArray().join() : null; return }
         {
+          // a click on the gizmo (it hardly moved): it is put back as it was; the click swaps the gizmo or picks
+          // what is under it (SceneEditor)
+          if (o && this.dragFrom && Math.hypot(this.upAt[0] - this.downAt[0], this.upAt[1] - this.downAt[1]) < 4) {
+            new THREE.Matrix4().fromArray(this.dragFrom.split(',').map(Number)).decompose(o.position, o.quaternion, o.scale)
+            o.updateMatrix()
+          }
           this.updateBox()
           const key = o ? keyOf(o) : null
-          // (a click on the gizmo that moved nothing: no move to keep; the click picks what is under it instead)
           if (o && key !== null && o.matrix.toArray().join() !== this.dragFrom) {
             const e = new THREE.Euler().setFromQuaternion(o.quaternion, 'YXZ')
             this.onPlaced(key, o.position.toArray() as V3, e.y, [e.x, e.z])
@@ -372,7 +373,7 @@ export class View3D {
         }
       })
     }
-    this.overlay.add(this.gizmo.getHelper(), this.turner.getHelper())
+    this.overlay.add(this.gizmo.getHelper())
     this.overlay.add(this.actors, new THREE.HemisphereLight(0xffffff, 0x8a8478, 2.2)) // (the stand-ins lit; the gizmo is unlit)
     this.rt = makeTarget(2, 2)
     this.fillRt = new THREE.WebGLRenderTarget(2, 2)
@@ -393,8 +394,6 @@ export class View3D {
     this.queued = -1 // (never draws again)
     this.gizmo.detach()
     this.gizmo.dispose()
-    this.turner.detach()
-    this.turner.dispose()
     if (this.root) disposeTree(this.root)
     for (const l of this.pool.values()) l.forEach(disposeTree)
     this.pool.clear()
@@ -467,7 +466,6 @@ export class View3D {
   parkPieces() {
     this.selected = null
     this.gizmo.detach()
-    this.turner.detach()
     for (const p of [...(this.root?.children ?? [])]) {
       this.root!.remove(p)
       if (p.userData.file) this.pooled(p.userData.file).push(p)
@@ -533,6 +531,7 @@ export class View3D {
     const ray = new THREE.Raycaster()
     ray.setFromCamera(new THREE.Vector2((x / this.size.w) * 2 - 1, -(y / this.size.h) * 2 + 1), this.camera)
     const hits = [...(this.root ? ray.intersectObject(this.root, true).filter((h) => isShown(h.object)) : []), ...ray.intersectObject(this.actors, true)]
+      .filter((h) => (h.object as THREE.Mesh).isMesh) // (only surfaces: a line counts as hit up to a metre away, so a stand-in's outlines took clicks meant for its neighbour)
     hits.sort((a, b) => a.distance - b.distance)
     for (const h of hits) {
       let o: THREE.Object3D | null = h.object
@@ -569,7 +568,6 @@ export class View3D {
     this.segments = []
     this.selected = null
     this.gizmo.detach()
-    this.turner.detach()
   }
   /** After pieces were added, moved or hidden: the bounds, the floor and the objects for fills. */
   refresh() {
@@ -1143,8 +1141,7 @@ export class View3D {
     // (its hover is brought up to date at the point first: a click with no move over the view keeps an old one)
     const at = x !== undefined && y !== undefined ? { x: (x / this.size.w) * 2 - 1, y: -(y / this.size.h) * 2 + 1, button: 0 } as unknown as PointerEvent : null // (the types say an event; it takes a point)
     if (at) this.gizmo.pointerHover(at)
-    if (at && this.turner.object) this.turner.pointerHover(at)
-    return this.gizmo.axis !== null || (!!this.turner.object && this.turner.axis !== null)
+    return this.gizmo.axis !== null
   }
 
   drag(mode: 'tumble' | 'pan' | 'dolly', dx: number, dy: number) {
@@ -1202,32 +1199,38 @@ export class View3D {
     this.selected = o
     if (o) this.gizmo.attach(o)
     else this.gizmo.detach()
-    this.turner.detach()
     this.constrain()
     this.updateBox()
     this.draw()
     this.onChange()
   }
-  setGizmo(mode: GizmoMode) { this.gizmo.setMode(mode); this.constrain(); this.draw() }
+  setGizmo(mode: GizmoMode) {
+    if (mode !== 'scale') this.wholeMode = mode
+    this.gizmo.setMode(mode); this.constrain(); this.draw(); this.onChange()
+  }
+  /** A set piece's or stand-in's gizmo: its arrows, else its rings (a click on the gizmo). */
+  toggleGizmo() { this.setGizmo(this.wholeMode === 'translate' ? 'rotate' : 'translate') }
+  /** Whether this key is a character's or a prop's (not a set piece's). */
+  isActor(key: string) { return this.actors.children.some((c) => c.userData.key === key) }
   /** A set piece or a stand-in moves anywhere (a stand-in near the floor lands on it) and turns about the upright: one
-   *  gizmo, the arrows to move and a ring round them to turn. Neither scales (a set's size is its asset's, a prop's is typed). */
+   *  gizmo at a time, the arrows to move or the rings to turn (a click on it swaps them). Neither scales (a set's size
+   *  is its asset's, a prop's is typed). */
   private constrain() {
     const o = this.selected, whole = !!o && keyOf(o) !== null, flat = false
+    this.gizmo.showE = !whole; this.gizmo.showXYZE = !whole // (a whole one's rings: turned upright, or tipped over)
     if (whole) {
-      this.gizmo.setMode('translate')
+      this.gizmo.setMode(this.wholeMode)
       this.gizmo.showX = true; this.gizmo.showZ = true; this.gizmo.showY = true
-      this.gizmo.setSpace('world')
-      if (this.turner.object !== o) this.turner.attach(o!)
+      this.gizmo.setSpace(this.wholeMode === 'translate' ? 'world' : 'local')
       return
     }
-    this.turner.detach()
     const turn = this.gizmo.mode === 'rotate'
     this.gizmo.showX = !(whole && turn)
     this.gizmo.showZ = !(whole && turn)
     this.gizmo.showY = !(flat && !turn)
     this.gizmo.setSpace(whole && !turn ? 'world' : 'local')
   }
-  get gizmoMode() { return this.gizmo.mode as GizmoMode }
+  get gizmoMode() { return (this.selected && keyOf(this.selected) !== null ? this.wholeMode : this.gizmo.mode) as GizmoMode }
   private updateBox() {
     const o = this.selected
     this.box.visible = !!o

@@ -450,8 +450,8 @@ export default function SceneEditor(props: Props) {
     if (f instanceof HTMLInputElement || f instanceof HTMLTextAreaElement || f instanceof HTMLSelectElement) f.blur()
     if (!x || state !== 'ready') return
     if (x.overGizmo(e.clientX - vr.left, e.clientY - vr.top)) {
-      // the gizmo drags; a plain click on it that doesn't move picks what is under it (a gizmo often sits over another
-      // object: a set's at its origin, where a character may stand)
+      // the gizmo drags; a plain click on it that doesn't move swaps its arrows and its rings, or picks a character or
+      // prop under it (a gizmo often sits over one: a set's at its origin, where a character may stand)
       if (e.button !== 0 || e.altKey || !live) return
       const x0 = e.clientX, y0 = e.clientY
       let far = false
@@ -461,7 +461,8 @@ export default function SceneEditor(props: Props) {
         window.removeEventListener('pointerup', up)
         if (far) return
         const key = x.pickKey(x0 - vr.left, y0 - vr.top)
-        if (key !== null && key !== cur.current.props.selected) cur.current.props.onPick?.(key)
+        if (key !== null && key !== cur.current.props.selected && x.isActor(key)) cur.current.props.onPick?.(key)
+        else { x.toggleGizmo(); setGizmo(x.gizmoMode) }
       }
       window.addEventListener('pointermove', move)
       window.addEventListener('pointerup', up)
