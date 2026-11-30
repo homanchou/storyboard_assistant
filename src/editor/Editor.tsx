@@ -1017,8 +1017,22 @@ export default function Editor() {
     const p = projectRef.current
     if (!p) return
     const f = p.frames.find((x) => x.id === id)
-    setTimeline(p.timeline.filter((x) => x !== id))
+    const i = p.timeline.indexOf(id), rest = p.timeline.filter((x) => x !== id)
+    setTimeline(rest)
     if (nav?.where === 'timeline') setNav(null)
+    // the open frame off the timeline: its neighbour opens (the next one, else the one before); none left: nothing open
+    if (docRef.current?.kind === 'frames' && docRef.current.id === id) {
+      const next = rest[Math.min(Math.max(i, 0), rest.length - 1)]
+      if (next) openFrame(next)
+      else {
+        if (saveTimer.current !== undefined) saveRef.current() // (its last strokes saved first)
+        opening.current = null
+        docRef.current = null
+        setSelection(null)
+        setStage(null)
+        bump()
+      }
+    }
     setStatus(`Archived "${short(f?.name ?? 'the frame', 30)}": Archived… (on the timeline) brings it back`)
   }
   /** Archived frames back on the timeline: after the open frame, or at the end. */
