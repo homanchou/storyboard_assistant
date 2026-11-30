@@ -1,7 +1,8 @@
 // Projects for the editor. A project is a home folder anywhere on disk, entered through its project file:
 //
 //   <home>/<name>.sba              the project database (SQLite): title, frames, assets, layers, timeline, outputs
-//   <home>/frames/<id>/<layer>.png one image per layer (the layer's own pixels, before its transform)
+//   <home>/frames/<id>/<layer>.png one image per layer (the layer's own pixels, before its transform); a frame's id
+//                                  is when it was made: 2026-11-29_143205 (_2, _3… for more in the same second)
 //   <home>/frames/<id>/thumb.jpg   composite thumbnail
 //   <home>/assets/<id>/…           assets: the same documents as frames (most have one layer)
 //   <home>/outputs/                everything the project exports (animatics, image folders)
@@ -23,6 +24,16 @@ const DEFAULT_SECONDS = 2
 const KINDS = ['frames', 'assets']
 
 const newId = () => crypto.randomBytes(5).toString('hex')
+/** A new document's id: a frame's is the time it is made (local, to the second; its folder sorts by age), an asset's
+ *  random. Never one in use, nor a folder already there. */
+function docId(p, kind, t = Date.now()) {
+  if (kind !== 'frames') return newId()
+  const d = new Date(t), z = (n) => String(n).padStart(2, '0')
+  const base = `${d.getFullYear()}-${z(d.getMonth() + 1)}-${z(d.getDate())}_${z(d.getHours())}${z(d.getMinutes())}${z(d.getSeconds())}`
+  let id = base
+  for (let n = 2; p.doc(kind, id) || fs.existsSync(p.path(kind, id)); n++) id = `${base}_${n}`
+  return id
+}
 const safeName = (s) => String(s).replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 40)
 /** A name usable as a file or folder name on Windows, macOS and Linux. */
 const fileSafe = (s) => String(s).replace(/[<>:"/\\|?*\u0000-\u001f]/g, '-').replace(/[. ]+$/, '').trim().slice(0, 80)
@@ -492,7 +503,7 @@ export class EditorStore {
   addFrame(id, { name, image, width, height, after, kind }) {
     kind = this.kindOf(kind)
     const p = this.p(id)
-    const fid = newId()
+    const fid = docId(p, kind)
     const folder = p.path(kind, fid)
     fs.mkdirSync(folder, { recursive: true })
     let layers = []
@@ -542,7 +553,7 @@ export class EditorStore {
     const p = this.p(id)
     const src = p.doc(kind, fid)
     if (!src) throw new Error('No such frame')
-    const nid = newId()
+    const nid = docId(p, kind)
     if (fs.existsSync(p.path(kind, src.id))) fs.cpSync(p.path(kind, src.id), p.path(kind, nid), { recursive: true })
     const names = new Set(p.docs(kind).map((r) => r.name))
     let name = `${src.name} copy`
