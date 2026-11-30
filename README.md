@@ -24,6 +24,9 @@ local service inside itself on a free port and serves the built pages from it (`
 to run its `install.sh`, which copies the app to Applications and signs it ad hoc so macOS opens it.
 `pnpm desktop` opens the Electron window on the Vite dev server instead.
 
+Releases: pushing a tag like `v0.2.0` runs `.github/workflows/release.yml`, which builds both zips on GitHub's Windows
+and Apple-silicon Mac machines and attaches them to that GitHub release (the Mac one signed ad hoc there).
+
 ## Test it
 
 ```bash

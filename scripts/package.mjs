@@ -30,7 +30,7 @@ const [appDir] = await packager({
   overwrite: true,
   asar: false,
   prune: false,
-  ignore: (p) => p !== '' && (!keep.test(p) || /\.test\.mjs$/.test(p)),
+  ignore: (p) => { p = p.replace(/\\/g, '/'); return p !== '' && (!keep.test(p) || /\.test\.mjs$/.test(p)) },
   appVersion: pkg.version,
   appBundleId: 'local.storyboard-assistant',
   appCategoryType: 'public.app-category.graphics-design',
@@ -44,6 +44,8 @@ if (target === 'mac') {
   fs.writeFileSync(path.join(appDir, 'install.sh'), INSTALL_SH(), { mode: 0o755 })
   fs.writeFileSync(path.join(appDir, 'READ ME FIRST.txt'), README_MAC())
   for (const f of ['LICENSE', 'LICENSES.chromium.html', 'version']) fs.rmSync(path.join(appDir, f), { force: true })
+  // built on a Mac (the release workflow): signed ad hoc here too, so it also opens without install.sh
+  if (process.platform === 'darwin') execFileSync('codesign', ['--force', '--deep', '--sign', '-', path.join(appDir, `${NAME}.app`)], { stdio: 'inherit' })
 }
 // -y keeps the symbolic links inside Electron.framework (macOS will not run the app without them)
 if (process.platform === 'win32') execFileSync('tar', ['-a', '-c', '-f', zip, '-C', out, path.basename(appDir)], { stdio: 'inherit' })
