@@ -319,6 +319,7 @@ export class View3D {
   private size = { w: 1, h: 1 }
   private queued = 0
   private dragging = false // the gizmo is being dragged
+  private dragFrom: string | null = null // (the dragged one's place when the drag began)
   // the camera tool: the frame's characters and props as stand-ins over the view (picked and moved with the gizmo; their
   // pictures, cut by the sets, are the frame's layers), keyed by their layers like the set pieces
   private actors = new THREE.Group()
@@ -353,10 +354,13 @@ export class View3D {
       g.addEventListener('change', () => this.draw())
       g.addEventListener('dragging-changed', (e) => {
         this.dragging = !!(e as unknown as { value: boolean }).value
-        if (!this.dragging) {
+        const o = this.selected
+        if (this.dragging) { this.dragFrom = o ? o.matrix.toArray().join() : null; return }
+        {
           this.updateBox()
-          const o = this.selected, key = o ? keyOf(o) : null
-          if (o && key !== null) {
+          const key = o ? keyOf(o) : null
+          // (a click on the gizmo that moved nothing: no move to keep; the click picks what is under it instead)
+          if (o && key !== null && o.matrix.toArray().join() !== this.dragFrom) {
             const e = new THREE.Euler().setFromQuaternion(o.quaternion, 'YXZ')
             this.onPlaced(key, o.position.toArray() as V3, e.y, [e.x, e.z])
           }

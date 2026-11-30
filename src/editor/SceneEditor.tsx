@@ -448,7 +448,25 @@ export default function SceneEditor(props: Props) {
     // (a click in the view takes the keys from a field or list of the panel: its default is kept from here on)
     const f = document.activeElement
     if (f instanceof HTMLInputElement || f instanceof HTMLTextAreaElement || f instanceof HTMLSelectElement) f.blur()
-    if (!x || state !== 'ready' || x.overGizmo(e.clientX - vr.left, e.clientY - vr.top)) return
+    if (!x || state !== 'ready') return
+    if (x.overGizmo(e.clientX - vr.left, e.clientY - vr.top)) {
+      // the gizmo drags; a plain click on it that doesn't move picks what is under it (a gizmo often sits over another
+      // object: a set's at its origin, where a character may stand)
+      if (e.button !== 0 || e.altKey || !live) return
+      const x0 = e.clientX, y0 = e.clientY
+      let far = false
+      const move = (ev: PointerEvent) => { if (Math.hypot(ev.clientX - x0, ev.clientY - y0) >= 4) far = true }
+      const up = () => {
+        window.removeEventListener('pointermove', move)
+        window.removeEventListener('pointerup', up)
+        if (far) return
+        const key = x.pickKey(x0 - vr.left, y0 - vr.top)
+        if (key !== null && key !== cur.current.props.selected) cur.current.props.onPick?.(key)
+      }
+      window.addEventListener('pointermove', move)
+      window.addEventListener('pointerup', up)
+      return
+    }
     let mode = View3D.gesture(nav, e)
     if (!mode) return
     e.preventDefault()
