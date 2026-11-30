@@ -1191,13 +1191,6 @@ export default function Editor() {
       { label: 'Insert tween after, quick AI guide', icon: <Wand2 size={14} />, disabled: i < 0 || i >= t.length - 1, run: () => insertTween(id, t[i + 1], 'guide') },
     ]
   }
-  const tweenMenu = (e: React.MouseEvent) => {
-    const r = (e.currentTarget as HTMLElement).getBoundingClientRect()
-    const d = docRef.current, t = projectRef.current?.timeline ?? []
-    const i = d ? t.indexOf(d.id) : -1
-    setMenu({ x: r.left, y: r.bottom + 4, title: i < 0 ? 'Open a frame that is on the timeline' : `Tween with "${short(d!.name, 24)}"`,
-      items: i < 0 ? [] : tweenItems(d!.id, i) })
-  }
   /** A new frame between timeline frames a and b (a before b), opened, with both shown as onion skins. It starts as a
    *  copy of a: a's smart scene with the camera halfway to b's (the same 3D set), a's drawn layers kept but hidden (show
    *  the ones that do not move), and an empty "Tween" layer on top to draw on. `ai`: 'redraw', also a new middle
@@ -2554,7 +2547,7 @@ export default function Editor() {
       <Timeline onRename={renameFrameId} project={project} openId={doc?.id} picked={nav?.where === 'timeline' ? nav.index : null} onPick={pickTimeline} onAsset={addAssetToFrame}
         onChange={(t) => { setTimeline(t); if (nav?.where === 'timeline') setNav(null) }} onAddFrame={addToTimeline} onArchive={archiveFrame}
         onMenu={frameMenu} onDuration={setDuration} onPlay={playTimeline} drawing={tab === 'board'}
-        onion={onion} onOnion={setOnion} onTween={tweenMenu}
+        onion={onion} onOnion={setOnion}
         onNew={() => newFrame().catch((e) => setStatus(`Could not make a frame: ${(e as Error).message}`))} onImport={importFiles}
         dupName={doc?.kind === 'frames' ? doc.name : null}
         onDuplicate={() => doc?.kind === 'frames' && duplicateFrame(doc.id, true).catch((e) => setStatus(`Could not duplicate: ${(e as Error).message}`))}
@@ -2890,10 +2883,10 @@ function OnionCount({ value, onChange, label }: { value: number; onChange: (n: n
     onChange={(e) => { const n = Math.round(Number(e.target.value)); if (n >= 1 && n <= 9) onChange(n) }} />
 }
 type OnionState = { prev: boolean; next: boolean; opacity: number; before: number; after: number } // (before, after: how many frames each way)
-function Timeline({ project, openId, picked, onPick, onChange, onAddFrame, onArchive, onMenu, onDuration, onPlay, drawing, onAsset, onion, onOnion, onTween,
+function Timeline({ project, openId, picked, onPick, onChange, onAddFrame, onArchive, onMenu, onDuration, onPlay, drawing, onAsset, onion, onOnion,
   onNew, onImport, dupName, onDuplicate, onDelete, onArchived, onRename }: {
   onRename: (id: string, name: string) => void
-  onion: OnionState; onOnion: (o: Partial<OnionState>) => void; onTween: (e: React.MouseEvent) => void
+  onion: OnionState; onOnion: (o: Partial<OnionState>) => void
   onArchive: (id: string) => void; onNew: () => void; onImport: (f: FileList | File[]) => void
   dupName: string | null; onDuplicate: () => void; onDelete: () => void; onArchived: () => void
   project: Project | null; openId?: string; picked: number | null; onPick: (i: number) => void; onChange: (t: string[]) => void
@@ -2961,9 +2954,6 @@ function Timeline({ project, openId, picked, onPick, onChange, onAddFrame, onArc
           <input type="range" min={0.1} max={0.8} step={0.05} value={onion.opacity} disabled={!onion.prev && !onion.next}
             onChange={(e) => onOnion({ opacity: Number(e.target.value) })} title={`Onion skin strength: ${Math.round(onion.opacity * 100)}%`} aria-label="Onion skin strength" />
         </span>}
-        {<button className="ed-btn" style={drawing ? undefined : { visibility: 'hidden' }} onClick={onTween} disabled={at < 0} title="A new frame between the open one and its neighbour, to draw the in-between on">
-          <ArrowLeftRight size={14} /> Insert tween
-        </button>}
         <button className="ed-btn ed-play" onClick={onPlay} disabled={!timeline.length} title="Play the timeline in Preview (animatic or previz, whichever you used last)">
           <Play size={14} /> Play
         </button>
