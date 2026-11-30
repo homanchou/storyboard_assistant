@@ -2923,8 +2923,10 @@ function Timeline({ project, openId, picked, onPick, onChange, onAddFrame, onArc
   const archived = (project?.frames.length ?? 0) - timeline.length
   const [files, setFiles] = useState(false) // (pictures dragged over: they become frames)
   // the thumbnails as tall as the strip lets them be (less the caption), each the shape of its frame
+  // (from the strip's whole height less a scrollbar, there or not: sized from the room the scrollbar leaves, they grew
+  // until it came, shrank until it went, and flickered)
   const stripSize = useSize(strip)
-  const thumbH = Math.max(36, stripSize.h - 12 - 22 - 4)
+  const thumbH = Math.max(36, (strip.current?.offsetHeight ?? stripSize.h) - scrollbarH() - 12 - 22 - 4)
 
   return (
     <section className="ed-timeline">
@@ -3149,6 +3151,19 @@ function medianZ(z: Float32Array) {
 }
 
 /** A distance typed in the project's units (5' 7", or 1.70 m). */
+/** How tall a horizontal scrollbar is here (px; measured once). */
+let sbH: number | undefined
+function scrollbarH() {
+  if (sbH === undefined) {
+    const d = document.createElement('div')
+    d.style.cssText = 'position:absolute;top:-999px;width:60px;height:60px;overflow:scroll'
+    document.body.appendChild(d)
+    sbH = d.offsetHeight - d.clientHeight
+    d.remove()
+  }
+  return sbH
+}
+
 /** A tool key held longer than this (ms) springs back when let go; a quicker tap keeps the tool. */
 const SPRING_MS = 250
 
