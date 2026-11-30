@@ -72,7 +72,7 @@ function decodeDataUrl(url) {
 }
 
 // --- paths: the service may run inside WSL while the person thinks in Windows paths -----------------
-const WSL = (() => { try { return /microsoft/i.test(fs.readFileSync('/proc/version', 'utf8')) } catch { return false } })()
+const WSL = process.platform === 'linux' && (() => { try { return /microsoft/i.test(fs.readFileSync('/proc/version', 'utf8')) } catch { return false } })()
 const DISTRO = process.env.WSL_DISTRO_NAME || 'Ubuntu'
 
 /** A path as the person would write it (C:\Users\… for Windows drives seen from WSL). */

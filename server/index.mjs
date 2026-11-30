@@ -40,6 +40,29 @@ function mimeForExtension(extension) {
   }[extension.toLowerCase()] || 'application/octet-stream'
 }
 
+// --- the built pages (dist/), when the desktop app (electron/main.cjs) runs this service -------------------------
+const STATIC_DIR = process.env.STORYBOARD_STATIC_DIR ? path.resolve(process.env.STORYBOARD_STATIC_DIR) : null
+const STATIC_TYPES = {
+  '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8', '.json': 'application/json', '.wasm': 'application/wasm', '.ico': 'image/x-icon',
+  '.woff': 'font/woff', '.woff2': 'font/woff2', '.ttf': 'font/ttf', '.txt': 'text/plain; charset=utf-8',
+}
+function serveStatic(response, pathname) {
+  const rel = decodeURIComponent(pathname).replace(/^\/+/, '') || 'index.html'
+  let target = path.resolve(STATIC_DIR, rel)
+  if (target !== STATIC_DIR && !target.startsWith(STATIC_DIR + path.sep)) return json(response, 404, { error: 'Not found' })
+  if (!fs.existsSync(target) || !fs.statSync(target).isFile()) {
+    if (path.extname(rel)) return json(response, 404, { error: 'Not found' })
+    target = path.join(STATIC_DIR, 'index.html') // (a page route: the app)
+  }
+  const ext = path.extname(target).toLowerCase()
+  response.writeHead(200, {
+    'content-type': STATIC_TYPES[ext] || mimeForExtension(ext),
+    'cache-control': rel.startsWith('assets/') ? 'max-age=31536000, immutable' : 'no-cache',
+  })
+  return fs.createReadStream(target).pipe(response)
+}
+
 function openFolder(target) {
   if (!target) return false
   if (process.platform === 'win32') spawn('explorer.exe', [target], { detached: true, stdio: 'ignore' }).unref()
@@ -219,6 +242,7 @@ const server = http.createServer(async (request, response) => {
       response.writeHead(200, { 'content-type': mimeForExtension(path.extname(target)), 'cache-control': 'no-store', 'access-control-allow-origin': '*' })
       return fs.createReadStream(target).pipe(response)
     }
+    if (request.method === 'GET' && STATIC_DIR && !url.pathname.startsWith('/api/')) return serveStatic(response, url.pathname)
     return json(response, 404, { error: 'Not found' })
   } catch (error) {
     console.error(error)

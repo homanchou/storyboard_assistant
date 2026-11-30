@@ -11,7 +11,18 @@ pnpm dev
 
 Open `http://127.0.0.1:4317`. Vite serves the React UI and a local Node service on port 4318 owns filesystem access. On first run, choose one projects directory; the app creates one self-contained folder per project beneath it.
 
-Electron is now a packaging adapter rather than the primary development loop. Use `pnpm desktop` only when validating native dialogs, app packaging, or platform behavior.
+## Desktop app
+
+```bash
+pnpm package:win   # release/Storyboard-Assistant-<version>-win-x64.zip
+pnpm package:mac   # release/Storyboard-Assistant-<version>-mac-arm64.zip (Apple silicon)
+```
+
+Both build from Linux/WSL, macOS or Windows (the first run downloads that platform's Electron). The app runs the same
+local service inside itself on a free port and serves the built pages from it (`electron/main.cjs`); app data stays in
+`~/.storyboard-assistant`. Windows: unzip and run `Storyboard Assistant.exe`. Mac: the zip's `READ ME FIRST.txt` says
+to run its `install.sh`, which copies the app to Applications and signs it ad hoc so macOS opens it.
+`pnpm desktop` opens the Electron window on the Vite dev server instead.
 
 ## Test it
 
