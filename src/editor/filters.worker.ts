@@ -1,5 +1,5 @@
-/** Runs the filters (filters.ts) off the page, so sliders stay smooth on a big layer. */
-import { runFilter, type FilterKind, type Params } from './filters'
+/** Runs the filters (filterOps.ts) off the page, so sliders stay smooth on a big layer. */
+import { runFilter, type FilterKind, type Params } from './filterOps'
 
 export type FilterJob = { id: number; kind: FilterKind; params: Params; width: number; height: number; buffer: ArrayBuffer }
 export type FilterDone = { id: number; buffer?: ArrayBuffer; error?: string }

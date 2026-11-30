@@ -12,7 +12,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Check, Copy, Loader2, RotateCcw, X } from 'lucide-react'
 import { alphaBox, composite, ctx2d, imageData, invert, mul, newCanvas, polygonPath, type FrameDoc, type Layer, type Mat, type Pt } from './doc'
-import { changes, defaults, describe, FILTERS, filterLabel, runFilter, type FilterKind, type Params } from './filters'
+import { changes, defaults, describe, FILTERS, filterLabel, runFilter, type FilterKind, type Params } from './filterOps'
 import type { FilterDone, FilterJob } from './filters.worker'
 import './filters.css'
 
