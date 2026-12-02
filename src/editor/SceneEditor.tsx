@@ -23,7 +23,6 @@ import type { Clip, Asset, SceneEdits, Smart3D, SmartSet, StyleJson, V3 } from '
 
 const CTRL = 'storyboard.camCtrl3d' // (how the mouse moves the camera: the camera pane's buttons, or as in Maya or Blender)
 type Ctrl = 'buttons' | NavStyle
-const TAB = 'storyboard.tab3d'
 const CAM_MODE = 'storyboard.camMode3d' // (the camera pane's mode: what a drag in the view does)
 type Tab = 'camera' | 'style' | 'objects'
 
@@ -196,8 +195,11 @@ export default function SceneEditor(props: Props) {
     return () => window.removeEventListener('keydown', key, true)
   }, [aimNear])
   const [style, setStyle] = useState<StyleJson>(() => normStyle(start?.style))
-  const [tab, setTab] = useState<Tab>(() => (store.get(TAB) as Tab) || 'camera')
-  useEffect(() => { store.set(TAB, tab) }, [tab])
+  // (Camera first, always: on opening, on another frame, and when a set is dropped on the frame. Style and Hidden only
+  // when clicked)
+  const [tab, setTab] = useState<Tab>('camera')
+  const setsHere = live ? `${live.doc.name}|${live.doc.layers.filter((l) => l.smart?.kind === 'set').map((l) => l.id).join()}` : ''
+  useEffect(() => { setTab('camera') }, [setsHere])
   const [ctrl, setCtrl] = useState<Ctrl>(() => { const c = store.get(CTRL); return c === 'maya' || c === 'blender' ? c : 'buttons' })
   useEffect(() => { store.set(CTRL, ctrl) }, [ctrl])
   const nav: NavStyle = ctrl === 'blender' ? 'blender' : 'maya' // (the keys: Maya's unless Blender's controls)
@@ -559,7 +561,7 @@ export default function SceneEditor(props: Props) {
       if ((orbit ? orbit === 'pick' : button === 0) && !moved) {
         if (live && cur.current.hiding) { // the object clicked hidden (in the frame's set piece's edits)
           const o = x.objectAt(x0 - r.left, y0 - r.top)
-          if (o) { cur.current.props.onHide?.(o.key, o.path, true); cur.current.props.onStatus(`Hid “${o.name}” (Objects shows it again)`) }
+          if (o) { cur.current.props.onHide?.(o.key, o.path, true); cur.current.props.onStatus(`Hid “${o.name}” (Hidden shows it again)`) }
         }
         else if (live) cur.current.props.onPick?.(x.pickKey(x0 - r.left, y0 - r.top))
         else {
@@ -670,7 +672,7 @@ export default function SceneEditor(props: Props) {
           {!live && <button className="ed-icon" onClick={props.onClose} title="Close"><X size={15} /></button>}
         </header>
         <nav className="aw-tabs" role="tablist">
-          {([['camera', <Video size={13} key="c" />, 'Camera'], ['style', <Brush size={13} key="s" />, 'Style'], ['objects', <ListTree size={13} key="o" />, 'Objects']] as const)
+          {([['camera', <Video size={13} key="c" />, 'Camera'], ['style', <Brush size={13} key="s" />, 'Style'], ['objects', live ? <EyeOff size={13} key="o" /> : <ListTree size={13} key="o" />, live ? 'Hidden' : 'Objects']] as const)
             .map(([t, icon, label]) => (
             <button key={t} role="tab" aria-selected={tab === t} className={tab === t ? 'on' : ''} onClick={() => setTab(t)} title={t === 'style' ? 'Board style' : label}>{icon} {label}
               {t === 'objects' && (live ? hiddenList.length : edited) ? <em className="aw-edited">{live ? hiddenList.length : edited}</em> : null}</button>
@@ -698,7 +700,7 @@ export default function SceneEditor(props: Props) {
               onAim={() => setAimNear((a) => !a)} onChange={(m) => setClip((c) => ({ ...c, near: m }))} />
             {aimNear && <p className="ed-hint sc-aim-hint">Click a wall in the view: the near clip goes just past it (to the furniture behind). Esc: never mind.</p>}
             {live && <button className={`ed-btn sc-hide-tool ${hiding ? 'on' : ''}`} aria-pressed={hiding} onClick={() => setHiding((h) => !h)} disabled={state !== 'ready'}
-              title="Turn on, then click objects in the view to hide them in this frame (a wall, a lamp: each part the model was made of). Objects shows them again">
+              title="Turn on, then click objects in the view to hide them in this frame (a wall, a lamp: each part the model was made of). The Hidden tab shows them again">
               <EyeOff size={14} /> {hiding ? 'Hiding: click objects in the view' : 'Hide objects…'}</button>}
             {hiding && <p className="ed-hint sc-aim-hint">Click an object in the view to hide it in this frame; dragging still moves the camera. Click the button or Esc when done.</p>}
             {live && <p className="ed-hint">{sel
@@ -711,7 +713,7 @@ export default function SceneEditor(props: Props) {
           </>}
 
           {tab === 'objects' && live && <>
-            <p className="ed-hint">Objects hidden in this frame (Hide objects… in Camera). Saved with the frame.</p>
+            <p className="ed-hint">Objects hidden in this frame (Hide objects… in Camera). Show one to bring it back. Saved with the frame.</p>
             {hiddenList.length ? <>
               <ul className="sc-hidden">
                 {hiddenList.map((h) => (
