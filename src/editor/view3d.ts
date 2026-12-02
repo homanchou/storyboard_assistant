@@ -9,7 +9,7 @@
  *
  * The view shows more than the shot: the shot is the frame-shaped border in the middle (`border()`); the rest is
  * context. Mouse: Maya (Alt + left tumble, Alt + middle track, Alt + right or the wheel dolly) or Blender (middle orbit, Shift+middle pan,
- * Ctrl+middle or wheel zoom; Alt+left orbits too). A left click picks an object; the gizmo moves, turns or scales it.
+ * Ctrl+middle or wheel dolly; Alt+left orbits too). A left click picks an object; the gizmo moves, turns or scales it.
  *
  * Edits (hidden, moved, turned, scaled, opacity) are kept by each object's path in the file's scene (child indices from
  * the root), so they can be stored with a layer and applied again to the same file, or baked into a new GLB.
@@ -756,6 +756,51 @@ export class View3D {
     // (not too small inside the model: the far walls need the depth's precision, for edges and to tell them from paper)
     const near = Math.max(size / 3000, 0.005, Math.min(this.rig.dist / 200, (toCentre - size) / 2))
     return { near, far: Math.max(near * 1000, toCentre + size * 2) }
+  }
+
+  /** How deep the scene goes from the camera (m along the view): its box's farthest corner (the near clip's range). */
+  depthSpan() {
+    const p = this.pose(), f = new THREE.Vector3(0, 0, -1).applyQuaternion(p.quaternion), b = this.bounds
+    if (b.isEmpty()) return 10
+    let m = 0
+    for (const x of [b.min.x, b.max.x]) for (const y of [b.min.y, b.max.y]) for (const z of [b.min.z, b.max.z]) {
+      m = Math.max(m, new THREE.Vector3(x, y, z).sub(p.position).dot(f))
+    }
+    return Math.max(1, m)
+  }
+
+  /** A near clip (m along the view) that just clears what is under a point of the view (css px): the surface there and
+   *  its back (a wall's thickness), measured at the point and at a ring of points around it, stopping short of what
+   *  lies behind (the furniture). Surfaces nearer than the clip now are not seen, so not counted. Null: nothing there. */
+  nearPast(px: number, py: number) {
+    if (!this.root) return null
+    const cam = this.camera
+    cam.updateMatrixWorld()
+    const fwd = new THREE.Vector3(0, 0, -1).applyQuaternion(cam.quaternion), eye = cam.position
+    const ray = new THREE.Raycaster()
+    const sides: [THREE.Material, THREE.Side][] = [] // (both faces hit for now: a wall's back faces away from the camera)
+    this.root.traverse((o) => { const m = o as THREE.Mesh; if (m.isMesh) for (const x of mats(m)) { sides.push([x, x.side]); x.side = THREE.DoubleSide } })
+    let exit = -Infinity, next = Infinity
+    try {
+      const r = 10, k = r * 0.7
+      for (const [dx, dy] of [[0, 0], [r, 0], [-r, 0], [0, r], [0, -r], [k, k], [-k, k], [k, -k], [-k, -k]]) {
+        ray.setFromCamera(new THREE.Vector2(((px + dx) / this.size.w) * 2 - 1, -((py + dy) / this.size.h) * 2 + 1), cam)
+        const hits = ray.intersectObject(this.root, true)
+          .filter((h) => isShown(h.object) && (h.object as THREE.Mesh).isMesh)
+          .map((h) => ({ d: h.point.clone().sub(eye).dot(fwd),
+            away: !!h.face && h.face.normal.clone().transformDirection(h.object.matrixWorld).dot(ray.ray.direction) > 0 }))
+          .filter((h) => h.d > cam.near)
+          .sort((a, b) => a.d - b.d)
+        if (!hits.length) continue
+        // the surface hit and, if it faces the camera and the next one faces away, its back (the wall's other side)
+        const i = !hits[0].away && hits[1]?.away ? 1 : 0
+        exit = Math.max(exit, hits[i].d)
+        const after = hits.find((h, j) => j > i && h.d > hits[i].d + 1e-3)
+        if (after) next = Math.min(next, after.d)
+      }
+    } finally { for (const [m, s] of sides) m.side = s }
+    if (exit === -Infinity) return null
+    return exit + Math.min(0.05, Math.max(0.002, (next < Infinity ? next - exit : 0.1) / 2))
   }
 
   /** Redraw on the next animation frame. */

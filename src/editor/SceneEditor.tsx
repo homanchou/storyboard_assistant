@@ -11,7 +11,7 @@
 import { editDist, parseDist } from './units'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Box, Brush, LocateFixed, Check, ChevronDown, ChevronRight, Eye, EyeOff, FilePlus2, Info, Layers, Lightbulb, LightbulbOff, ListTree,
-  Loader2, Move3d, Rotate3d, Save, Scaling, Video, X } from 'lucide-react'
+  Loader2, Move3d, Crosshair, Rotate3d, Save, Scaling, Video, X } from 'lucide-react'
 import { CameraControls, NO_MOVE, PADS, stepPad, type CamMoves } from './camMoves'
 import { View3D, normStyle, toneSteps, DEFAULT_STYLE, type GizmoMode, type NavStyle, type SceneNode } from './view3d'
 import { borderIn, store, useSize, clamp } from './AssetWindow'
@@ -175,6 +175,13 @@ export default function SceneEditor(props: Props) {
   useEffect(() => { store.set(CAM_MODE, camMode) }, [camMode])
   const [lens, setLens] = useState(start?.lens ?? 35)
   const [clip, setClip] = useState<Clip>({ ...start?.clip })
+  const [aimNear, setAimNear] = useState(false) // (the next click in the view sets the near clip past what is there)
+  useEffect(() => {
+    if (!aimNear) return
+    const key = (e: KeyboardEvent) => { if (e.key === 'Escape') { e.stopPropagation(); setAimNear(false) } }
+    window.addEventListener('keydown', key, true)
+    return () => window.removeEventListener('keydown', key, true)
+  }, [aimNear])
   const [style, setStyle] = useState<StyleJson>(() => normStyle(start?.style))
   const [tab, setTab] = useState<Tab>(() => (store.get(TAB) as Tab) || 'camera')
   useEffect(() => { store.set(TAB, tab) }, [tab])
@@ -456,6 +463,13 @@ export default function SceneEditor(props: Props) {
     const f = document.activeElement
     if (f instanceof HTMLInputElement || f instanceof HTMLTextAreaElement || f instanceof HTMLSelectElement) f.blur()
     if (!x || state !== 'ready') return
+    if (aimNear) { // the near clip, just past the wall clicked (a right click or Esc: never mind)
+      e.preventDefault()
+      setAimNear(false)
+      const d = e.button === 0 ? x.nearPast(e.clientX - vr.left, e.clientY - vr.top) : null
+      if (d) setClip((c) => ({ ...c, near: +d.toPrecision(4) }))
+      return
+    }
     if (x.overGizmo(e.clientX - vr.left, e.clientY - vr.top)) {
       // the gizmo drags; a plain click on it that doesn't move swaps its arrows and its rings, or picks a character or
       // prop under it (a gizmo often sits over one: a set's at its origin, where a character may stand)
@@ -545,7 +559,7 @@ export default function SceneEditor(props: Props) {
     tick((n) => n + 1)
     schedule()
   }
-  // the wheel zooms (dollies), as in Maya and Blender; a trackpad's two-finger scroll and pinch (Ctrl+wheel) too.
+  // the wheel dollies (the camera moves in or out; the lens stays), as in Maya and Blender; a trackpad's two-finger scroll and pinch (Ctrl+wheel) too.
   // (Not passive: a pinch would zoom the page.)
   useEffect(() => {
     const el = host.current!
@@ -574,7 +588,7 @@ export default function SceneEditor(props: Props) {
       if (k === 'escape' && cur.current.props.focus) return
       const modes: Record<string, GizmoMode> = nav === 'maya' ? { w: 'translate', e: 'rotate', r: 'scale' } : { g: 'translate', r: 'rotate', s: 'scale' }
       // Blender's numpad views (the number row too, for keyboards without one): 1 front, 3 right, 7 top (Ctrl: the
-      // other side), 2 4 6 8 turn the view 15°, + − zoom, 5 nothing here (always perspective)
+      // other side), 2 4 6 8 turn the view 15°, + − dolly, 5 nothing here (always perspective)
       const num = /^(Numpad|Digit)([0-9])$/.exec(e.code)?.[2]
       const r = x.rig, step = Math.PI / 12
       let done = true
@@ -651,17 +665,9 @@ export default function SceneEditor(props: Props) {
             <div className="m3-lens-wrap">
               <LensInput mm={lens * moves.zoom} onMm={(mm) => setLens(mm / moves.zoom)} />
             </div>
-            {(() => {
-              const auto = x && state === 'ready' ? x.autoClip() : { near: 0.05, far: 100 }, reach = x?.reach() ?? 10
-              return (
-                <div className="m3-clip" title="The clipping planes: nothing nearer than Near or farther than Far is drawn. Slide Near past a wall to see through it. Auto: the view picks them">
-                  <ClipSlider label="Near clip" value={clip.near} auto={auto.near} min={0.01} max={Math.max(reach, auto.far / 2)}
-                    onChange={(m) => setClip((c) => ({ ...c, near: m }))} />
-                  <ClipSlider label="Far clip" value={clip.far} auto={auto.far} min={0.5} max={Math.max(reach * 4, auto.far * 1.5)}
-                    onChange={(m) => setClip((c) => ({ ...c, far: m }))} />
-                </div>
-              )
-            })()}
+            <NearClip value={clip.near} max={x && state === 'ready' ? x.depthSpan() : 10} aiming={aimNear} disabled={state !== 'ready'}
+              onAim={() => setAimNear((a) => !a)} onChange={(m) => setClip((c) => ({ ...c, near: m }))} />
+            {aimNear && <p className="ed-hint sc-aim-hint">Click a wall in the view: the near clip goes just past it (to the furniture behind). Esc: never mind.</p>}
             {live && <p className="ed-hint">{sel
               ? `${live.doc.layers.find((l) => l.id === props.selected)?.name ?? 'It'}: drag its arrows in the view to move it (the up arrow lifts it; near the floor it lands on it), its rings to turn it (the green one: about the upright; the red and blue ones tip it over). Its layers go with it. Esc lets go.`
               : 'Click a set piece, character or prop in the view (or its layer) to move or turn it.'}</p>}
@@ -720,7 +726,7 @@ export default function SceneEditor(props: Props) {
       </aside>}
       <main className="ed-main sc-main" onPointerEnter={() => { over.current = true }} onPointerLeave={() => { over.current = false }}>
         <div className="aw-view" ref={view}>
-          <div ref={host} className="aw-3d" style={{ width: size.w, height: size.h }} onPointerDown={down}
+          <div ref={host} className={`aw-3d ${aimNear ? 'sc-aiming' : ''}`} style={{ width: size.w, height: size.h }} onPointerDown={down}
             onContextMenu={(e) => e.preventDefault()} onAuxClick={(e) => e.preventDefault()} onMouseDown={(e) => { if (e.button === 1) e.preventDefault() }} />
           <div className="aw-border" style={{ left: b.x, top: b.y, width: b.w, height: b.h }} />
           {live && !props.under && <span className="sc-badge">Live: {live.doc.name}</span>}
@@ -733,29 +739,72 @@ export default function SceneEditor(props: Props) {
 
 /** The usual prime lenses (mm). */
 const PRIMES = [18, 24, 35, 50, 85, 135]
-/** A clipping plane's distance (m): a slider (by ratio, so it is fine near the camera), the distance in the project's
- *  units to type, and Auto (none set: the view picks it, shown where it is). */
-function ClipSlider({ label, value, auto, min, max, onChange }: {
-  label: string; value?: number; auto: number; min: number; max: number; onChange: (m: number | undefined) => void
+/** The near clip (m along the view; none: off, the view's own): a track to drag (relative: Shift is ten times finer;
+ *  a click on the track jumps there; the arrow keys nudge 2 cm, Shift 20 cm), the distance to type, and the target:
+ *  click it, then a wall in the view, and the clip goes just past that wall. All the way left: off. */
+function NearClip({ value, max, aiming, disabled, onAim, onChange }: {
+  value?: number; max: number; aiming: boolean; disabled: boolean; onAim: () => void; onChange: (m: number | undefined) => void
 }) {
-  const shown = value ?? auto
+  const v = value ?? 0
+  const top = Math.max(max, v)
   const [text, setText] = useState<string | null>(null)
-  const t = clamp(Math.log(shown / min) / Math.log(max / min), 0, 1)
+  const set = (m: number) => onChange(m <= 0.005 ? undefined : +Math.min(top, m).toPrecision(4))
   const take = () => {
-    const m = parseDist(text ?? '')
+    const t = (text ?? '').trim()
     setText(null)
-    if (m !== null && m > 0) onChange(m)
+    if (!t || t === '0') return onChange(undefined)
+    const m = parseDist(t)
+    if (m !== null && m >= 0) set(m)
   }
+  const drag = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (disabled || e.button !== 0) return
+    e.preventDefault()
+    const el = e.currentTarget, r = el.getBoundingClientRect(), id = e.pointerId
+    el.focus()
+    try { el.setPointerCapture(id) } catch { /* (window listeners follow anyway) */ }
+    // a press off the thumb jumps there; from then on the drag is relative (so Shift can go finer)
+    let m = (e.target as HTMLElement).classList.contains('m3-thumb') ? v : clamp((e.clientX - r.left) / r.width, 0, 1) * top
+    set(m)
+    let lx = e.clientX
+    const move = (ev: PointerEvent) => {
+      if (ev.pointerId !== id) return
+      m = clamp(m + ((ev.clientX - lx) / r.width) * top * (ev.shiftKey ? 0.1 : 1), 0, top)
+      lx = ev.clientX
+      set(m)
+    }
+    const up = (ev: PointerEvent) => {
+      if (ev.pointerId !== id) return
+      window.removeEventListener('pointermove', move)
+      window.removeEventListener('pointerup', up)
+      window.removeEventListener('pointercancel', up)
+    }
+    window.addEventListener('pointermove', move)
+    window.addEventListener('pointerup', up)
+    window.addEventListener('pointercancel', up)
+  }
+  const key = (e: React.KeyboardEvent) => {
+    const d = e.key === 'ArrowRight' || e.key === 'ArrowUp' ? 1 : e.key === 'ArrowLeft' || e.key === 'ArrowDown' ? -1 : 0
+    if (!d) return
+    e.preventDefault()
+    set(clamp(v + d * (e.shiftKey ? 0.2 : 0.02), 0, top))
+  }
+  const pct = `${(clamp(v / top, 0, 1) * 100).toFixed(2)}%`
   return (
-    <div className="m3-clip-row">
-      <span className="m3-clip-label">{label}</span>
-      <input type="range" min={0} max={1} step={0.001} value={t} aria-label={label}
-        onChange={(e) => onChange(+(min * Math.pow(max / min, Number(e.target.value))).toPrecision(3))} />
-      <input className="m3-clip-num" value={text ?? editDist(shown)} aria-label={`${label}, distance`}
-        onFocus={(e) => { setText(editDist(shown)); e.currentTarget.select() }} onChange={(e) => setText(e.target.value)} onBlur={take}
-        onKeyDown={(e) => { if (e.key === 'Enter') (e.target as HTMLInputElement).blur() }} />
-      <button className={`ed-btn m3-clip-auto ${value === undefined ? 'on' : ''}`} onClick={() => onChange(undefined)} disabled={value === undefined}
-        title={value === undefined ? 'Automatic: the view picks it' : 'Back to automatic'}>Auto</button>
+    <div className="m3-clip" title="Nothing nearer the camera than this is drawn: slide it past a wall to see through it">
+      <div className="m3-clip-row">
+        <span className="m3-clip-label">Near clip</span>
+        <input className="m3-clip-num" value={text ?? (value ? editDist(value) : 'Off')} aria-label="Near clip, distance" disabled={disabled}
+          onFocus={(e) => { setText(value ? editDist(value) : ''); e.currentTarget.select() }} onChange={(e) => setText(e.target.value)} onBlur={take}
+          onKeyDown={(e) => { if (e.key === 'Enter') (e.target as HTMLInputElement).blur() }} />
+        <button className={`ed-btn m3-clip-aim ${aiming ? 'on' : ''}`} aria-pressed={aiming} onClick={onAim} disabled={disabled}
+          title="Click this, then a wall in the view: the near clip goes just past that wall, short of what is behind it"><Crosshair size={14} /></button>
+        <div className={`m3-track ${disabled ? 'off' : ''}`} role="slider" tabIndex={disabled ? -1 : 0} aria-label="Near clip"
+          aria-valuemin={0} aria-valuemax={top} aria-valuenow={v} onPointerDown={drag} onKeyDown={key}>
+          <div className="m3-fill" style={{ width: pct }} />
+          <div className="m3-thumb" style={{ left: pct }} />
+        </div>
+      </div>
+      <p className="ed-hint">Drag; Shift-drag for fine steps; ← → nudge. All the way left: off.</p>
     </div>
   )
 }
@@ -811,34 +860,39 @@ function LensInput({ mm, onMm }: { mm: number; onMm: (mm: number) => void }) {
  *  the keys (they work while the pointer is over the view). */
 function NavHelp({ ctrl, live, onClose }: { ctrl: Ctrl; live: boolean; onClose: () => void }) {
   const maya = ctrl !== 'blender'
+  const alt = 'Alt (Option on a Mac)'
   const pick: [string, string] = ['Pick', live ? 'Click a set piece, character or prop' : 'Click an object']
-  const lost: [string, string] = ['Lost the scene?', 'Frame scene (or F): the camera frames it again']
+  const lost: [string, string] = ['Lost the scene?', 'Frame scene (or Home): the camera frames it again']
+  // (the wheel, a pinch and the drags below move the camera in or out: a dolly. Only the Zoom move and the focal
+  // length change the lens)
+  const wheel: [string, string] = ['Dolly in · out', 'The scroll wheel, a two-finger scroll, or pinch']
   const mouse: [string, [string, string][]][] = ctrl === 'buttons' ? [
     ['Mouse or trackpad', [
-      ['Move the camera', 'Pick a move in the Camera pane (Pan / Tilt, Truck / Pedestal…), then drag in the view'],
+      ['Move the camera', 'Pick a move in the Camera pane (Pan / Tilt, Truck / Pedestal…), then left- or middle-drag in the view'],
       ['Fine', 'Shift while dragging'],
-      ['Dolly in · out', 'The scroll wheel, a two-finger scroll, or pinch'],
+      wheel,
+      ['Zoom (the lens)', 'The Zoom move, or Focal length'],
       lost, pick,
     ]],
   ] : ctrl === 'maya' ? [
-    ['Mouse', [['Orbit (tumble)', 'Alt + left-drag'], ['Pan (track)', 'Alt + middle-drag'], ['Zoom (dolly)', 'Alt + right-drag, or the scroll wheel'], lost, pick]],
-    ['No middle or right button', [['Orbit', 'Alt + left-drag'], ['Pan', 'Alt + Shift + left-drag'], ['Zoom', 'Alt + Ctrl + left-drag (⌘ on a Mac)']]],
-    ['Trackpad', [['Zoom', 'Two-finger scroll, or pinch'], ['Orbit · pan', 'As without a middle button (Alt + click-drag)']]],
+    ['Mouse', [['Orbit (tumble)', `${alt} + left-drag`], ['Pan (track)', `${alt} + middle-drag`], ['Dolly', `${alt} + right-drag`], wheel, lost, pick]],
+    ['No middle or right button', [['Pan', `${alt} + Shift + left-drag`], ['Dolly', `${alt} + Ctrl + left-drag (or ⌘)`]]],
   ] : [
-    ['Mouse', [['Orbit', 'Middle-drag'], ['Pan', 'Shift + middle-drag'], ['Zoom', 'The scroll wheel, or Ctrl + middle-drag'], lost, pick]],
-    ['No middle button (Emulate 3 Button Mouse)', [['Orbit', 'Alt + left-drag'], ['Pan', 'Alt + Shift + left-drag'], ['Zoom', 'Alt + Ctrl + left-drag (⌘ on a Mac)']]],
-    ['Trackpad', [['Zoom', 'Two-finger scroll, or pinch'], ['Orbit · pan', 'As without a middle button (Alt + click-drag)']]],
+    ['Mouse', [['Orbit', 'Middle-drag'], ['Pan', 'Shift + middle-drag'], ['Dolly', 'Ctrl + middle-drag'], wheel, lost, pick]],
+    ['No middle button (as Emulate 3 Button Mouse)', [['Orbit', `${alt} + left-drag`], ['Pan', `${alt} + Shift + left-drag`], ['Dolly', `${alt} + Ctrl + left-drag (or ⌘)`]]],
   ]
+  const own: [string, string][] = live ? [['Move · Turn the picked one', 'Drag its arrows · its rings']]
+    : [['Move · Turn · Scale the picked one', maya ? 'W · E · R' : 'G · R · S'], ['Hide the picked one', 'H or Delete']]
   const rows: [string, [string, string][]][] = [
     ...mouse,
     ['Keys', [
-      ...(live ? [['Move · Turn the picked one', 'Its arrows · its ring']] as [string, string][] : []),
-      ...(maya ? [...(live ? [] : [['Move · Turn', 'W · E']] as [string, string][]), ['Frame the picked one', 'F'], ['Frame everything', 'A or Home']] as [string, string][]
-        : [...(live ? [] : [['Move · Turn', 'G · R']] as [string, string][]), ['Frame the picked one', 'Numpad . (or F)'], ['Frame everything', 'Home'],
+      ...own,
+      ...(maya ? [['Frame the picked one', 'F'], ['Frame everything', 'A or Home']] as [string, string][]
+        : [['Frame the picked one', 'Numpad . (or F)'], ['Frame everything', 'Home'],
           ['Front · Right · Top', 'Numpad 1 · 3 · 7 (Ctrl: back · left · bottom)'], ['Turn the view 15°', 'Numpad 4 6 (sideways) · 8 2 (up, down)'],
-          ['Look from behind', 'Numpad 9'], ['Zoom in · out', 'Numpad + · −']] as [string, string][]),
+          ['Look from behind', 'Numpad 9'], ['Dolly in · out', 'Numpad + · −']] as [string, string][]),
       ['Let go of the picked one', 'Esc'],
-      ...(maya ? [] : [['No numpad', 'The number row does the same']] as [string, string][]),
+      ...(maya ? [] : [['No numpad', 'The number row (and = −) does the same']] as [string, string][]),
     ]],
   ]
   return (
