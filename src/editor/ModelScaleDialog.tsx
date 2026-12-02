@@ -11,7 +11,7 @@ import type { Asset, CharSpec } from './api'
 import { glbOf } from './SceneEditor'
 import { DEFAULT_CHAR, standIn } from './character'
 import { editDist, fmtDist, parseDist } from './units'
-import { View3D, modelSize, type NavStyle } from './view3d'
+import { View3D, modelSize } from './view3d'
 import { store } from './AssetWindow'
 
 type Props = { asset: Asset; assets: Asset[]; frames: number; first?: boolean; onSave: (scale: number) => Promise<void>; onClose: () => void }
@@ -20,7 +20,6 @@ const pct = (k: number) => `${+(k * 100).toPrecision(4)}`
 /** The reference everyone knows: an average adult, 5′ 9″. */
 const ADULT: CharSpec = { ...DEFAULT_CHAR, height: 1.7526, color: '#8f96a0' }
 const LO = -2, HI = 1 // the slider: 1 % to 1000 %, evenly by ratio
-const NAV = 'storyboard.nav3d'
 const FIG = 'storyboard.scaleFigure' // (the figure last used)
 
 export default function ModelScaleDialog({ asset, assets, frames, first, onSave, onClose }: Props) {
@@ -99,13 +98,11 @@ export default function ModelScaleDialog({ asset, assets, frames, first, onSave,
     if (!x || state !== 'ready') return
     const r = e.currentTarget.getBoundingClientRect()
     if (x.overGizmo(e.clientX - r.left, e.clientY - r.top)) return
-    const nav = (store.get(NAV) as NavStyle) || 'maya'
-    let m = View3D.gesture(nav, e)
+    const m = View3D.orbitGesture(e) // (no Alt combos)
     if (!m) return
-    if (m === 'pick') { if (nav === 'maya') m = 'tumble'; else return }
     e.preventDefault()
     let lx = e.clientX, ly = e.clientY
-    const move = (ev: PointerEvent) => { x.drag(m as 'tumble' | 'pan' | 'dolly', ev.clientX - lx, ev.clientY - ly); lx = ev.clientX; ly = ev.clientY }
+    const move = (ev: PointerEvent) => { x.drag(m, ev.clientX - lx, ev.clientY - ly); lx = ev.clientX; ly = ev.clientY }
     const up = () => { window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up) }
     window.addEventListener('pointermove', move)
     window.addEventListener('pointerup', up)

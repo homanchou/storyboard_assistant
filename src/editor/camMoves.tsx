@@ -1,9 +1,9 @@
 /**
- * The camera moves a film crew uses (pan, tilt, dolly, truck, pedestal, arc, crane, zoom and dutch), each a "scrub"
- * control: drag it left/right (or up/down) to change it. The pointer is locked while dragging, so a drag never runs out
- * at the edge of the screen (like Blender's wrapping cursor). The 3D view applies them on top of the mouse's camera.
+ * The camera moves a film crew uses (pan, tilt, dolly, truck, pedestal, arc, crane, zoom and dutch), in pairs: a mode.
+ * Click a mode, then drag in the 3D view to do it (left / right drives one move, up / down the other). The 3D view
+ * applies them on top of the frame's camera.
  */
-import { useRef, useState, type ReactNode } from 'react'
+import { type ReactNode } from 'react'
 import { fmtDist, unitLabel } from './units'
 import * as THREE from 'three'
 
@@ -92,59 +92,30 @@ export function describeMoves(m: CamMoves, s: CamScene) {
     .join(', ')
 }
 
-/** One drag-to-change camera move: press, drag, release. With a mouse the pointer is locked while dragging (no edge,
- *  no end); a pen or touch drags normally (a pen is absolute: locking it gives no movement and can lose the release). */
-function Scrub({ pad, moves, scene, onChange }: { pad: Pad; moves: CamMoves; scene: CamScene; onChange: (m: Partial<CamMoves>) => void }) {
-  const [drag, setDrag] = useState(false)
-  const latest = useRef(moves)
-  latest.current = moves
-  const start = (e: React.PointerEvent<HTMLButtonElement>) => {
-    if (e.button !== 0) return
-    e.preventDefault()
-    const el = e.currentTarget
-    const id = e.pointerId
-    const mouse = e.pointerType === 'mouse'
-    const v = { ...latest.current }
-    let lx = e.clientX, ly = e.clientY
-    setDrag(true)
-    try { el.setPointerCapture(id) } catch { /* (the window listeners below follow the drag anyway) */ }
-    if (mouse) try { Promise.resolve(el.requestPointerLock()).catch(() => {}) } catch { /* not supported: a normal drag */ }
-    const move = (ev: PointerEvent) => {
-      if (ev.pointerId !== id) return
-      const locked = document.pointerLockElement === el
-      const dx = locked ? ev.movementX : ev.clientX - lx, dy = locked ? ev.movementY : ev.clientY - ly
-      lx = ev.clientX
-      ly = ev.clientY
-      if (!mouse && !ev.buttons) return end() // (a release that was missed: hovering never changes the value)
-      const k = ev.shiftKey ? 0.2 : 1, out: Partial<CamMoves> = {}
-      if (pad.x && dx) out[pad.x.key] = v[pad.x.key] = pad.x.step(v[pad.x.key], dx * k, scene.depth)
-      if (pad.y && dy) out[pad.y.key] = v[pad.y.key] = pad.y.step(v[pad.y.key], -dy * k, scene.depth)
-      if (Object.keys(out).length) onChange(out)
-    }
-    const end = (ev?: PointerEvent) => {
-      if (ev && ev.pointerId !== id) return
-      window.removeEventListener('pointermove', move)
-      window.removeEventListener('pointerup', end)
-      window.removeEventListener('pointercancel', end)
-      window.removeEventListener('blur', blur)
-      try { el.releasePointerCapture(id) } catch { /* already released */ }
-      if (document.pointerLockElement) document.exitPointerLock()
-      setDrag(false)
-    }
-    const blur = () => end()
-    window.addEventListener('pointermove', move)
-    window.addEventListener('pointerup', end)
-    window.addEventListener('pointercancel', end)
-    window.addEventListener('blur', blur)
-  }
+/** A camera mode's change for a drag in the view (px; y down). The step is capped, so a jump of the pointer (a missed
+ *  release, a window coming back into focus) never throws the camera far; slides stay within `reach` (m) of where the
+ *  shot began, and `depth` (how fast slides go) is capped by it too. */
+const MAX_STEP = 40 // (px per pointer event)
+const VIEW_K = 0.4 // (a drag across the view: about the view's width of slide, a wide lens's width of turn)
+export function stepPad(pad: Pad, m: CamMoves, dx: number, dy: number, depth: number, reach: number, fine = false): Partial<CamMoves> {
+  const cap = (v: number) => THREE.MathUtils.clamp(v, -MAX_STEP, MAX_STEP) * VIEW_K * (fine ? 0.2 : 1)
+  const d = Math.min(Math.max(depth, 0.1), reach), out: Partial<CamMoves> = {}
+  const keep = (k: keyof CamMoves, v: number) => { out[k] = ['dolly', 'truck', 'pedestal'].includes(k) ? THREE.MathUtils.clamp(v, -reach, reach) : v }
+  if (pad.x && dx) keep(pad.x.key, pad.x.step(m[pad.x.key], cap(dx), d))
+  if (pad.y && dy) keep(pad.y.key, pad.y.step(m[pad.y.key], -cap(dy), d))
+  return out
+}
+
+/** One camera mode: a click picks it (then a drag in the view does it), a double-click resets its moves. */
+function ModeButton({ pad, on, moves, scene, onPick, onReset }: {
+  pad: Pad; on: boolean; moves: CamMoves; scene: CamScene; onPick: () => void; onReset: () => void
+}) {
   const defs = [pad.x, pad.y].filter((d): d is MoveDef => !!d)
-  const how = pad.x && pad.y ? `drag left / right to ${pad.x.name.toLowerCase()} (${pad.x.hint}), up / down to ${pad.y.name.toLowerCase()} (${pad.y.hint}); diagonally, both`
-    : `${defs[0].hint}. Drag ${pad.x ? 'left / right' : 'up / down'}`
+  const how = pad.x && pad.y ? `drag left / right to ${pad.x.name.toLowerCase()} (${pad.x.hint}), up / down to ${pad.y.name.toLowerCase()} (${pad.y.hint})`
+    : `${defs[0].hint}: drag ${pad.x ? 'left / right' : 'up / down'}`
   return (
-    <button className={`ed-cam-move ${drag ? 'drag' : ''}`} onPointerDown={start}
-      style={{ touchAction: 'none' }} // (a pen or finger drags the value; Windows Ink does not take it for a gesture)
-      onDoubleClick={() => onChange(Object.fromEntries(defs.map((d) => [d.key, NO_MOVE[d.key]])))}
-      title={`${pad.name}: ${how} (Shift: fine); double-click resets.`}>
+    <button className={`ed-cam-move ${on ? 'on' : ''}`} aria-pressed={on} onClick={onPick} onDoubleClick={onReset}
+      title={`${pad.name}: click, then drag in the view: ${how} (Shift: fine). Double-click resets it.`}>
       <svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">{pad.glyph}</svg>
       <b>{pad.name}</b>
       <span>{defs.map((d) => d.show(moves[d.key], scene)).join(' · ')}</span>
@@ -152,20 +123,19 @@ function Scrub({ pad, moves, scene, onChange }: { pad: Pad; moves: CamMoves; sce
   )
 }
 
-/** The adjustment panel's part: the moves. */
-export function CameraControls({ moves, scene, onMoves }: {
-  moves: CamMoves; scene: CamScene; onMoves: (m: CamMoves) => void
+/** The camera pane's moves: pick one, then drag in the view. */
+export function CameraControls({ moves, scene, mode, onMode, onMoves }: {
+  moves: CamMoves; scene: CamScene; mode: string; onMode: (name: string) => void; onMoves: (m: CamMoves) => void
 }) {
-  const latestMoves = useRef(moves) // (two changes before a render both count)
-  latestMoves.current = moves
   return (
     <>
       <div className="ed-cam-moves">
         {PADS.map((p) => (
-          <Scrub key={p.name} pad={p} moves={moves} scene={scene} onChange={(m) => { latestMoves.current = { ...latestMoves.current, ...m }; onMoves(latestMoves.current) }} />
+          <ModeButton key={p.name} pad={p} on={mode === p.name} moves={moves} scene={scene} onPick={() => onMode(p.name)}
+            onReset={() => onMoves({ ...moves, ...Object.fromEntries([p.x, p.y].filter((d): d is MoveDef => !!d).map((d) => [d.key, NO_MOVE[d.key]])) })} />
         ))}
       </div>
-      <p className="ed-hint">Drag a move to change it; the cursor never hits the screen edge. Shift: fine. Double-click: reset. They go on top of where the mouse put the camera.</p>
+      <p className="ed-hint">Pick a move, then drag in the view. Shift: fine. Double-click a move: reset it.</p>
     </>
   )
 }

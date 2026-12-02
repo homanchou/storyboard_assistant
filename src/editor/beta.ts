@@ -7,7 +7,7 @@
  */
 export type Beta = 'standInPlanes' | 'altCamera'
 const KEY = 'storyboard.beta.'
-const DEFAULT: Record<Beta, boolean> = { standInPlanes: false, altCamera: true }
+const DEFAULT: Record<Beta, boolean> = { standInPlanes: false, altCamera: false } // (altCamera off: Alt combos were set off by accident)
 export const BETA: { key: Beta; label: string; hint: string }[] = [
   { key: 'altCamera', label: 'Alt-drag moves the camera while drawing',
     hint: 'Storyboarding: Alt-drag orbits the frame\'s camera, Alt+Shift-drag pans, Alt+Ctrl-drag dollies; Alt-click still picks a colour' },

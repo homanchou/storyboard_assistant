@@ -13,9 +13,9 @@ import { Box, Camera, ChevronLeft, ChevronRight, Loader2, Pause, Play, X } from 
 import type { Asset, Project, Smart3D } from './api'
 import { composite, ctx2d, sceneOf, shown, DEFAULT_DEPTH, type FrameDoc } from './doc'
 import { plant, planeOf, poseOf, type Pose } from './cards'
-import { View3D, normStyle, type LiveLayer, type NavStyle } from './view3d'
+import { View3D, normStyle, type LiveLayer } from './view3d'
 import { loadSets, piecesKey, piecesOf, type SetPiece } from './SceneEditor'
-import { store, useSize } from './AssetWindow'
+import { useSize } from './AssetWindow'
 import { fmtTime } from './ExportDialog'
 
 export type PreviewMode = 'animatic' | 'previz'
@@ -25,7 +25,6 @@ type ShotData = {
   dialogue?: string; action?: string
 }
 const FLY = 1 // s: the camera's flight to the next shot, over the end of a shot (at most half of it)
-const NAV = 'storyboard.nav3d' // (the scene editor's mouse style)
 const ease = (k: number) => k * k * (3 - 2 * k)
 
 export default function Preview({ project, assets, getDoc, startAt, mode: mode0, onMode, onClose, embedded, goTo, playSignal, onShot }: {
@@ -241,13 +240,11 @@ export default function Preview({ project, assets, getDoc, startAt, mode: mode0,
   const live = mode === 'previz' && !through && cur >= 0 && shots?.[cur]?.smart ? views.current.get(shots[cur].set) ?? null : null
   const down = (e: React.PointerEvent<HTMLDivElement>) => {
     if (!live) return
-    const nav = (store.get(NAV) as NavStyle) || 'maya'
-    let m = View3D.gesture(nav, e)
+    const m = View3D.orbitGesture(e) // (no Alt combos)
     if (!m) return
-    if (m === 'pick') { if (nav === 'maya') m = 'tumble'; else return }
     e.preventDefault()
     let lx = e.clientX, ly = e.clientY
-    const move = (ev: PointerEvent) => { live.drag(m as 'tumble' | 'pan' | 'dolly', ev.clientX - lx, ev.clientY - ly); lx = ev.clientX; ly = ev.clientY }
+    const move = (ev: PointerEvent) => { live.drag(m, ev.clientX - lx, ev.clientY - ly); lx = ev.clientX; ly = ev.clientY }
     const up = () => { window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up) }
     window.addEventListener('pointermove', move)
     window.addEventListener('pointerup', up)

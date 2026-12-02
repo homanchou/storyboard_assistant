@@ -1111,28 +1111,34 @@ export class View3D {
   }
 
   // --- the mouse -------------------------------------------------------------------------------------------------------
-  /** Dolly by a log step (out > 0); moving in past the pivot carries it forward, so the camera can go through a room. */
+  /** How far the camera may go from the scene (m): a few times its size, so a wheel fling or a big drag never loses it. */
+  reach() { return Math.max(3, this.bounds.isEmpty() ? 10 : this.bounds.getSize(new THREE.Vector3()).length()) }
+
+  /** Dolly by a log step (out > 0); moving in past the pivot carries it forward, so the camera can go through a room.
+   *  It stays within reach of the scene: the pivot just inside the scene's box (so it stops before the far wall), the
+   *  distance a few sizes. */
   dolly(step: number) {
-    const r = this.rig
+    const r = this.rig, reach = this.reach()
     const d = r.dist * Math.exp(step)
     const min = Math.max(0.05, this.bounds.getSize(new THREE.Vector3()).length() / 400)
     if (d < min) {
       r.target.addScaledVector(new THREE.Vector3(0, 0, -1).applyQuaternion(this.camera.quaternion), min - d)
+      if (!this.bounds.isEmpty()) { // (a little inside the box: the camera stops before the far wall, not past it)
+        const inner = this.bounds.clone().expandByVector(this.bounds.getSize(new THREE.Vector3()).multiplyScalar(-0.05))
+        inner.clampPoint(r.target, r.target)
+      }
       r.dist = min
-    } else r.dist = Math.min(d, 1e5)
+    } else r.dist = Math.min(d, reach * 3)
   }
 
-  /** What a pointer press does, by the navigation style; null: nothing (a left click picks when it ends without moving). */
-  static gesture(nav: NavStyle, e: { button: number; altKey: boolean; shiftKey: boolean; ctrlKey: boolean; metaKey: boolean }):
-    'tumble' | 'pan' | 'dolly' | 'pick' | null {
-    if (nav === 'maya') { // Alt + left tumble, Alt + middle track, Alt + right dolly; a plain left click picks
-      if (!e.altKey) return e.button === 0 ? 'pick' : null
-      if (e.button === 0) return e.ctrlKey || e.metaKey ? 'dolly' : e.shiftKey ? 'pan' : 'tumble' // (no middle or right button: extras)
-      return e.button === 1 ? 'pan' : e.button === 2 ? 'dolly' : null
-    }
-    if (e.button === 1) return e.shiftKey ? 'pan' : e.ctrlKey || e.metaKey ? 'dolly' : 'tumble'
-    if (e.button === 0) return e.altKey ? (e.shiftKey ? 'pan' : e.ctrlKey || e.metaKey ? 'dolly' : 'tumble') : 'pick' // (Emulate 3 Button Mouse)
-    return null
+  /** What a pointer press does: a left or middle drag does the camera mode picked in the camera pane ('camera'); a left
+   *  click that does not move picks. No Alt combos (they were set off by accident). */
+  static gesture(e: { button: number }): 'camera' | null {
+    return e.button === 0 || e.button === 1 ? 'camera' : null
+  }
+  /** A plain viewer's mouse (the scale dialog, the preview): left-drag orbits, middle-drag pans, right-drag dollies. */
+  static orbitGesture(e: { button: number }): 'tumble' | 'pan' | 'dolly' | null {
+    return e.button === 0 ? 'tumble' : e.button === 1 ? 'pan' : e.button === 2 ? 'dolly' : null
   }
 
   /** The gizmo is under the pointer (its own drag comes first). */
