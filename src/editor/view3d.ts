@@ -1207,24 +1207,19 @@ export class View3D {
   }
 
   // --- the mouse -------------------------------------------------------------------------------------------------------
-  /** How far the camera may go from the scene (m): a few times its size, so a wheel fling or a big drag never loses it. */
+  /** The scene's size (m, at least 3): how fast the camera slides (a big drag's step is capped by it, not where it goes). */
   reach() { return Math.max(3, this.bounds.isEmpty() ? 10 : this.bounds.getSize(new THREE.Vector3()).length()) }
 
-  /** Dolly by a log step (out > 0); moving in past the pivot carries it forward, so the camera can go through a room.
-   *  It stays within reach of the scene: the pivot just inside the scene's box (so it stops before the far wall), the
-   *  distance a few sizes. */
+  /** Dolly by a log step (out > 0); moving in past the pivot carries it forward, so the camera can go through a room
+   *  and on out of it. How far is not capped (the callers cap each step: a flick never throws it far). */
   dolly(step: number) {
-    const r = this.rig, reach = this.reach()
+    const r = this.rig
     const d = r.dist * Math.exp(step)
     const min = Math.max(0.05, this.bounds.getSize(new THREE.Vector3()).length() / 400)
     if (d < min) {
       r.target.addScaledVector(new THREE.Vector3(0, 0, -1).applyQuaternion(this.camera.quaternion), min - d)
-      if (!this.bounds.isEmpty()) { // (a little inside the box: the camera stops before the far wall, not past it)
-        const inner = this.bounds.clone().expandByVector(this.bounds.getSize(new THREE.Vector3()).multiplyScalar(-0.05))
-        inner.clampPoint(r.target, r.target)
-      }
       r.dist = min
-    } else r.dist = Math.min(d, reach * 3)
+    } else r.dist = d
   }
 
   /** What a pointer press does: a left or middle drag does the camera mode picked in the camera pane ('camera'); a left
@@ -1269,7 +1264,6 @@ export class View3D {
       const right = new THREE.Vector3().setFromMatrixColumn(this.camera.matrixWorld, 0)
       const up = new THREE.Vector3().setFromMatrixColumn(this.camera.matrixWorld, 1)
       r.target.addScaledVector(right, -dx * k).addScaledVector(up, dy * k)
-      if (!this.bounds.isEmpty()) this.bounds.clone().expandByScalar(this.reach()).clampPoint(r.target, r.target) // (never far off)
     } else this.dolly((dy - dx) * 0.006)
     this.draw()
   }

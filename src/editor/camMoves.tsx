@@ -93,21 +93,15 @@ export function describeMoves(m: CamMoves, s: CamScene) {
 }
 
 /** A camera mode's change for a drag in the view (px; y down). The step is capped, so a jump of the pointer (a missed
- *  release, a window coming back into focus) never throws the camera far; slides stay within `reach` (m) of where the
- *  shot began, and `depth` (how fast slides go) is capped by it too. */
+ *  release, a window coming back into focus, a pen's flick) never throws the camera far. How far it may go in all is not
+ *  capped. A slide's speed follows `depth` (m to what the camera looks at), capped at `reach` (the scene's size). */
 const MAX_STEP = 40 // (px per pointer event)
 const VIEW_K = 0.4 // (a drag across the view: about the view's width of slide, a wide lens's width of turn)
 export function stepPad(pad: Pad, m: CamMoves, dx: number, dy: number, depth: number, reach: number, fine = false): Partial<CamMoves> {
   const cap = (v: number) => THREE.MathUtils.clamp(v, -MAX_STEP, MAX_STEP) * VIEW_K * (fine ? 0.2 : 1)
   const d = Math.min(Math.max(depth, 0.1), reach), out: Partial<CamMoves> = {}
-  // (a dolly in goes up to the pivot, then on across the whole scene: through a room to its far side; out, twice the
-  // scene's size. Truck and pedestal: the scene's size either way)
-  const keep = (k: keyof CamMoves, v: number) => {
-    out[k] = k === 'dolly' ? THREE.MathUtils.clamp(v, -2 * reach, Math.max(depth, 0) + reach)
-      : k === 'truck' || k === 'pedestal' ? THREE.MathUtils.clamp(v, -reach, reach) : v
-  }
-  if (pad.x && dx) keep(pad.x.key, pad.x.step(m[pad.x.key], cap(dx), d))
-  if (pad.y && dy) keep(pad.y.key, pad.y.step(m[pad.y.key], -cap(dy), d))
+  if (pad.x && dx) out[pad.x.key] = pad.x.step(m[pad.x.key], cap(dx), d)
+  if (pad.y && dy) out[pad.y.key] = pad.y.step(m[pad.y.key], -cap(dy), d)
   return out
 }
 
