@@ -742,12 +742,12 @@ export default function SceneEditor(props: Props) {
 const PRIMES = [18, 24, 35, 50, 85, 135]
 /** Where the near clip starts (m): 5 ft, for a new view and the first jog of one that is off. */
 const NEAR_START = 1.524
-/** The jog's step (m per px of drag): a quarter inch; Shift, a sixteenth. */
-const JOG = 0.00635
+/** The jog's step (m per px of drag): a tenth of an inch; Shift, a quarter of that. */
+const JOG = 0.00254
 
 /** The near clip (m along the view; none: off): the distance (type it; 0 or empty: off), the target (click it, then a
- *  wall in the view: the clip goes just past that wall), and the jog: press it and drag left or right, a quarter inch
- *  a pixel (Shift: a sixteenth), from where it is (or 5 ft when off); the arrow keys on it nudge an inch (Shift: a
+ *  wall in the view: the clip goes just past that wall), and the jog: press it and drag left or right, a tenth of an inch
+ *  a pixel (Shift: a fortieth), from where it is (or 5 ft when off); the arrow keys on it nudge an inch (Shift: a
  *  quarter). Dragged down to nothing: off. */
 function NearClip({ value, aiming, disabled, onAim, onChange }: {
   value?: number; aiming: boolean; disabled: boolean; onAim: () => void; onChange: (m: number | undefined) => void
@@ -807,11 +807,11 @@ function NearClip({ value, aiming, disabled, onAim, onChange }: {
         <button className={`ed-btn m3-clip-aim ${aiming ? 'on' : ''}`} aria-pressed={aiming} onClick={onAim} disabled={disabled}
           title="Click this, then a wall in the view: the near clip goes just past that wall, short of what is behind it"><Crosshair size={14} /></button>
         <button className={`ed-btn m3-jog ${jogging ? 'on' : ''}`} disabled={disabled} onPointerDown={jog} onKeyDown={key}
-          title="Press and drag left or right: the near clip moves a quarter inch a pixel (Shift: finer). ← → nudge an inch (Shift: a quarter)">
+          title="Press and drag left or right: the near clip moves a tenth of an inch a pixel (Shift: finer). ← → nudge an inch (Shift: a quarter)">
           <MoveHorizontal size={14} /> Drag: nearer · farther
         </button>
       </div>
-      <p className="ed-hint">Drag the bar: ¼″ a pixel, Shift ¹⁄₁₆″. Or the target, then click a wall. 0: off.</p>
+      <p className="ed-hint">Drag the bar: 0.1″ a pixel, Shift 0.025″. Or the target, then click a wall. 0: off.</p>
     </div>
   )
 }
