@@ -1,0 +1,48 @@
+# Changelog
+
+What changed in each release of Storyboard Assistant. The release build copies a version's section here into its
+GitHub release notes.
+
+## v0.1.1 (2026-12-02)
+
+### 3D Scout: the camera
+
+- **Choose how the mouse moves the camera.** The Controls menu at the top of the Camera tab offers Camera buttons (the
+  default), Maya or Blender. With Camera buttons, pick a move (Pan / Tilt, Truck / Pedestal, Arc / Crane, Dolly, Zoom,
+  Dutch), then drag in the view; Shift drags finely, and double-clicking a move resets it. With Maya or Blender, the
+  view takes that program's mouse and keys, and the move buttons are turned off.
+- **No more limit on how far the camera goes.** Dolly, truck, pedestal, the scroll wheel and panning could stop short
+  (for example at 39′ of dolly in a big scene), and dollying through a room stopped before its far wall. Only the speed
+  is limited now: a pen flick or a missed mouse release still moves the camera one small step, never across the scene.
+- **Frame scene** (at the bottom of the Camera tab) points the camera back at the whole scene.
+- With Camera buttons, Alt + drag no longer sets off camera moves by accident.
+- The help bubble (ⓘ beside Controls) matches the controls picked, and calls a move of the camera in or out a dolly;
+  only the Zoom move and the focal length zoom the lens.
+
+### 3D Scout: seeing inside a closed set
+
+- **Near clip.** Nothing nearer the camera than this distance is drawn, so you can see past a wall into the room. It
+  starts at 5 ft. Type a distance (0 turns it off), or press the drag bar and drag left or right to move it a tenth of
+  an inch per pixel (Shift: a fortieth); the arrow keys nudge it an inch. The target button sets it for you: click it,
+  then a wall in the view, and the near clip goes just past that wall, short of what is behind it. Each frame keeps
+  its own near clip.
+- **Hide objects.** If a model is made of separate pieces (walls, ceiling, furniture), click Hide objects… in the
+  Camera tab, then click pieces in the view to hide them in this frame. The **Hidden** tab lists what is hidden in the
+  frame, with Show and Show all. Hidden pieces are saved with the frame and can be undone.
+
+### Frames and sets
+
+- **A new project starts with a frame.** 3D sets are looked at inside a frame, so each frame keeps its camera, near
+  clip and hidden pieces. Clicking a 3D asset no longer opens it on its own: drag it onto a frame, or right-click it
+  and choose Add to the frame, or New frame with this set.
+- The 3D Scout panel always opens on the Camera tab, also when a set is added or another frame opens.
+- **Drop an asset anywhere in the Layers panel** to add it to the frame (the panel is outlined while you drag over it).
+  Dropped on a layer, it still goes just above or below that layer.
+
+### Importing a model
+
+- The scale figure in the scale dialog stays visible even when it is inside a closed model (it shows through the walls).
+
+## v0.1.0 (2026-11-29)
+
+- First release: Windows (x64) and Mac (Apple silicon) builds.

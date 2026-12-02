@@ -1,5 +1,6 @@
 # Builds the desktop app on GitHub's own machines and attaches the zips to a GitHub release:
 #   push a tag like v0.2.0 (git tag v0.2.0 && git push origin v0.2.0), or run it by hand from the Actions tab.
+#   The release notes are the tag's section of CHANGELOG.md: add it before tagging.
 # Windows x64 builds on Windows, macOS arm64 (Apple silicon) on an Apple-silicon Mac, where it is signed ad hoc.
 name: Release desktop app
 
@@ -39,7 +40,14 @@ jobs:
           name: storyboard-assistant-${{ matrix.target }}
           path: release/*.zip
           if-no-files-found: error
+      # the release notes: this tag's section of CHANGELOG.md (from its "## v…" heading to the next one)
+      - if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        run: |
+          awk -v tag="${GITHUB_REF_NAME}" '/^## /{on = ($2 == tag)} on && !/^## /' CHANGELOG.md > release-notes.md
+          test -s release-notes.md || echo "No CHANGELOG.md section for ${GITHUB_REF_NAME}." > release-notes.md
       - if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
           files: release/*.zip
+          body_path: release-notes.md
