@@ -604,6 +604,7 @@ export default function Editor() {
     changed()
   }
   const [layerDrop, setLayerDrop] = useState<{ id: string; above: boolean } | null>(null)
+  const [assetOver, setAssetOver] = useState(false) // (an asset dragged over the Layers panel: it all takes the drop)
   const setActive = (id: string) => {
     const d = docRef.current
     if (!d) return
@@ -2584,7 +2585,21 @@ export default function Editor() {
             </div>
           </section>
         ) : (
-        <section className="ed-panel ed-layers">
+        <section className={`ed-panel ed-layers ${assetOver ? 'asset-over' : ''}`}
+          // (an asset dropped anywhere in the panel is a new layer on top; on a row, above or below that row: the row
+          // takes it first)
+          onDragOver={(e) => {
+            if (doc?.kind !== 'frames' || !e.dataTransfer.types.includes('text/asset-id')) return
+            e.preventDefault(); e.dataTransfer.dropEffect = 'copy'
+            if (!assetOver) setAssetOver(true)
+          }}
+          onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node)) { setAssetOver(false); setLayerDrop(null) } }}
+          onDrop={(e) => {
+            setAssetOver(false)
+            if (e.defaultPrevented || doc?.kind !== 'frames') return
+            const id = e.dataTransfer.getData('text/asset-id')
+            if (id) { e.preventDefault(); setLayerDrop(null); addAssetLayer(id) }
+          }}>
           <div className="ed-panel-head">
             <span>Layers</span>
             <button className="ed-icon" onClick={addLayer} disabled={!doc} title="New layer (Ctrl+Shift+N): inside the selected character or prop, else a free layer"><Plus size={15} /></button>
@@ -2619,10 +2634,8 @@ export default function Editor() {
               </Fragment>
             ))}
             {doc?.kind === 'frames' && (
-              <li className="ed-layer-drop-end"
-                onDragOver={(e) => { if (e.dataTransfer.types.includes('text/asset-id')) { e.preventDefault(); e.dataTransfer.dropEffect = 'copy' } }}
-                onDrop={(e) => { const id = e.dataTransfer.getData('text/asset-id'); if (id) { e.preventDefault(); addAssetLayer(id) } }}>
-                Drop an asset here to add it as a layer
+              <li className={`ed-layer-drop-end ${layersTopFirst.length ? '' : 'empty'}`}>
+                Drop an asset anywhere in Layers to add it
               </li>
             )}
           </ul>

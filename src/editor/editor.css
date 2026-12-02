@@ -124,6 +124,9 @@ body { background: var(--ed-bg); color: var(--ed-text); font: 13px/1.35 system-u
 .ed-layer.drop-below { box-shadow: inset 0 -2px 0 var(--ed-accent); }
 /* assets dragged in from Project assets: onto the layer list, a frame's thumbnail or a timeline clip */
 .ed-layer-drop-end { list-style: none; margin: 4px 6px; padding: 6px; border: 1px dashed var(--ed-line); border-radius: 4px; color: var(--ed-dim); font-size: 11px; text-align: center; }
+.ed-layer-drop-end.empty { padding: 28px 6px; }
+.ed-layers.asset-over { outline: 2px dashed var(--ed-accent); outline-offset: -2px; background: color-mix(in srgb, var(--ed-accent) 8%, transparent); }
+.ed-layers.asset-over .ed-layer-drop-end { border-color: var(--ed-accent); color: var(--ed-text); }
 .ed-clip.asset-over .ed-clip-img { border-color: var(--ed-accent); outline: 2px solid var(--ed-accent); }
 .ed-layer[draggable='true'] { cursor: grab; }
 .ed-sort { background: var(--ed-panel); border: 1px solid var(--ed-line); border-radius: 3px; font-size: 11px; padding: 1px 2px; text-transform: none; letter-spacing: 0; font-weight: 400; color: var(--ed-text); max-width: 120px; margin-right: 2px; }
