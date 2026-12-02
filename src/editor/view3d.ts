@@ -758,17 +758,6 @@ export class View3D {
     return { near, far: Math.max(near * 1000, toCentre + size * 2) }
   }
 
-  /** How deep the scene goes from the camera (m along the view): its box's farthest corner (the near clip's range). */
-  depthSpan() {
-    const p = this.pose(), f = new THREE.Vector3(0, 0, -1).applyQuaternion(p.quaternion), b = this.bounds
-    if (b.isEmpty()) return 10
-    let m = 0
-    for (const x of [b.min.x, b.max.x]) for (const y of [b.min.y, b.max.y]) for (const z of [b.min.z, b.max.z]) {
-      m = Math.max(m, new THREE.Vector3(x, y, z).sub(p.position).dot(f))
-    }
-    return Math.max(1, m)
-  }
-
   /** A near clip (m along the view) that just clears what is under a point of the view (css px): the surface there and
    *  its back (a wall's thickness), measured at the point and at a ring of points around it, stopping short of what
    *  lies behind (the furniture). Surfaces nearer than the clip now are not seen, so not counted. Null: nothing there. */

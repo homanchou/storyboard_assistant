@@ -11,7 +11,7 @@
 import { editDist, parseDist } from './units'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Box, Brush, LocateFixed, Check, ChevronDown, ChevronRight, Eye, EyeOff, FilePlus2, Info, Layers, Lightbulb, LightbulbOff, ListTree,
-  Loader2, Move3d, Crosshair, Rotate3d, Save, Scaling, Video, X } from 'lucide-react'
+  Loader2, Move3d, Crosshair, MoveHorizontal, Rotate3d, Save, Scaling, Video, X } from 'lucide-react'
 import { CameraControls, NO_MOVE, PADS, stepPad, type CamMoves } from './camMoves'
 import { View3D, normStyle, toneSteps, DEFAULT_STYLE, type GizmoMode, type NavStyle, type SceneNode } from './view3d'
 import { borderIn, store, useSize, clamp } from './AssetWindow'
@@ -174,7 +174,8 @@ export default function SceneEditor(props: Props) {
   const [camMode, setCamMode] = useState<string>(() => { const m = store.get(CAM_MODE); return m && PADS.some((p) => p.name === m) ? m : 'Arc / Crane' })
   useEffect(() => { store.set(CAM_MODE, camMode) }, [camMode])
   const [lens, setLens] = useState(start?.lens ?? 35)
-  const [clip, setClip] = useState<Clip>({ ...start?.clip })
+  // (a new view starts with the near clip at 5 ft; a frame's camera keeps its own)
+  const [clip, setClip] = useState<Clip>(start ? { ...start.clip } : { near: NEAR_START })
   const [aimNear, setAimNear] = useState(false) // (the next click in the view sets the near clip past what is there)
   useEffect(() => {
     if (!aimNear) return
@@ -665,7 +666,7 @@ export default function SceneEditor(props: Props) {
             <div className="m3-lens-wrap">
               <LensInput mm={lens * moves.zoom} onMm={(mm) => setLens(mm / moves.zoom)} />
             </div>
-            <NearClip value={clip.near} max={x && state === 'ready' ? x.depthSpan() : 10} aiming={aimNear} disabled={state !== 'ready'}
+            <NearClip value={clip.near} aiming={aimNear} disabled={state !== 'ready'}
               onAim={() => setAimNear((a) => !a)} onChange={(m) => setClip((c) => ({ ...c, near: m }))} />
             {aimNear && <p className="ed-hint sc-aim-hint">Click a wall in the view: the near clip goes just past it (to the furniture behind). Esc: never mind.</p>}
             {live && <p className="ed-hint">{sel
@@ -739,16 +740,21 @@ export default function SceneEditor(props: Props) {
 
 /** The usual prime lenses (mm). */
 const PRIMES = [18, 24, 35, 50, 85, 135]
-/** The near clip (m along the view; none: off, the view's own): a track to drag (relative: Shift is ten times finer;
- *  a click on the track jumps there; the arrow keys nudge 2 cm, Shift 20 cm), the distance to type, and the target:
- *  click it, then a wall in the view, and the clip goes just past that wall. All the way left: off. */
-function NearClip({ value, max, aiming, disabled, onAim, onChange }: {
-  value?: number; max: number; aiming: boolean; disabled: boolean; onAim: () => void; onChange: (m: number | undefined) => void
+/** Where the near clip starts (m): 5 ft, for a new view and the first jog of one that is off. */
+const NEAR_START = 1.524
+/** The jog's step (m per px of drag): a quarter inch; Shift, a sixteenth. */
+const JOG = 0.00635
+
+/** The near clip (m along the view; none: off): the distance (type it; 0 or empty: off), the target (click it, then a
+ *  wall in the view: the clip goes just past that wall), and the jog: press it and drag left or right, a quarter inch
+ *  a pixel (Shift: a sixteenth), from where it is (or 5 ft when off); the arrow keys on it nudge an inch (Shift: a
+ *  quarter). Dragged down to nothing: off. */
+function NearClip({ value, aiming, disabled, onAim, onChange }: {
+  value?: number; aiming: boolean; disabled: boolean; onAim: () => void; onChange: (m: number | undefined) => void
 }) {
-  const v = value ?? 0
-  const top = Math.max(max, v)
   const [text, setText] = useState<string | null>(null)
-  const set = (m: number) => onChange(m <= 0.005 ? undefined : +Math.min(top, m).toPrecision(4))
+  const [jogging, setJogging] = useState(false)
+  const set = (m: number) => onChange(m <= 0.005 ? undefined : +m.toFixed(4))
   const take = () => {
     const t = (text ?? '').trim()
     setText(null)
@@ -756,20 +762,21 @@ function NearClip({ value, max, aiming, disabled, onAim, onChange }: {
     const m = parseDist(t)
     if (m !== null && m >= 0) set(m)
   }
-  const drag = (e: React.PointerEvent<HTMLDivElement>) => {
+  const jog = (e: React.PointerEvent<HTMLButtonElement>) => {
     if (disabled || e.button !== 0) return
     e.preventDefault()
-    const el = e.currentTarget, r = el.getBoundingClientRect(), id = e.pointerId
+    const el = e.currentTarget, id = e.pointerId
     el.focus()
     try { el.setPointerCapture(id) } catch { /* (window listeners follow anyway) */ }
-    // a press off the thumb jumps there; from then on the drag is relative (so Shift can go finer)
-    let m = (e.target as HTMLElement).classList.contains('m3-thumb') ? v : clamp((e.clientX - r.left) / r.width, 0, 1) * top
-    set(m)
-    let lx = e.clientX
+    setJogging(true)
+    let m = value ?? NEAR_START, lx = e.clientX
     const move = (ev: PointerEvent) => {
       if (ev.pointerId !== id) return
-      m = clamp(m + ((ev.clientX - lx) / r.width) * top * (ev.shiftKey ? 0.1 : 1), 0, top)
+      if (!ev.buttons) return up(ev) // (a release that was missed)
+      const dx = clamp(ev.clientX - lx, -40, 40) // (never a jump)
       lx = ev.clientX
+      if (!dx) return
+      m = Math.max(0, m + dx * JOG * (ev.shiftKey ? 0.25 : 1))
       set(m)
     }
     const up = (ev: PointerEvent) => {
@@ -777,6 +784,8 @@ function NearClip({ value, max, aiming, disabled, onAim, onChange }: {
       window.removeEventListener('pointermove', move)
       window.removeEventListener('pointerup', up)
       window.removeEventListener('pointercancel', up)
+      try { el.releasePointerCapture(id) } catch { /* already released */ }
+      setJogging(false)
     }
     window.addEventListener('pointermove', move)
     window.addEventListener('pointerup', up)
@@ -786,11 +795,10 @@ function NearClip({ value, max, aiming, disabled, onAim, onChange }: {
     const d = e.key === 'ArrowRight' || e.key === 'ArrowUp' ? 1 : e.key === 'ArrowLeft' || e.key === 'ArrowDown' ? -1 : 0
     if (!d) return
     e.preventDefault()
-    set(clamp(v + d * (e.shiftKey ? 0.2 : 0.02), 0, top))
+    set(Math.max(0, (value ?? NEAR_START) + d * (e.shiftKey ? 0.00635 : 0.0254)))
   }
-  const pct = `${(clamp(v / top, 0, 1) * 100).toFixed(2)}%`
   return (
-    <div className="m3-clip" title="Nothing nearer the camera than this is drawn: slide it past a wall to see through it">
+    <div className="m3-clip" title="Nothing nearer the camera than this is drawn: move it past a wall to see through it">
       <div className="m3-clip-row">
         <span className="m3-clip-label">Near clip</span>
         <input className="m3-clip-num" value={text ?? (value ? editDist(value) : 'Off')} aria-label="Near clip, distance" disabled={disabled}
@@ -798,13 +806,12 @@ function NearClip({ value, max, aiming, disabled, onAim, onChange }: {
           onKeyDown={(e) => { if (e.key === 'Enter') (e.target as HTMLInputElement).blur() }} />
         <button className={`ed-btn m3-clip-aim ${aiming ? 'on' : ''}`} aria-pressed={aiming} onClick={onAim} disabled={disabled}
           title="Click this, then a wall in the view: the near clip goes just past that wall, short of what is behind it"><Crosshair size={14} /></button>
-        <div className={`m3-track ${disabled ? 'off' : ''}`} role="slider" tabIndex={disabled ? -1 : 0} aria-label="Near clip"
-          aria-valuemin={0} aria-valuemax={top} aria-valuenow={v} onPointerDown={drag} onKeyDown={key}>
-          <div className="m3-fill" style={{ width: pct }} />
-          <div className="m3-thumb" style={{ left: pct }} />
-        </div>
+        <button className={`ed-btn m3-jog ${jogging ? 'on' : ''}`} disabled={disabled} onPointerDown={jog} onKeyDown={key}
+          title="Press and drag left or right: the near clip moves a quarter inch a pixel (Shift: finer). ← → nudge an inch (Shift: a quarter)">
+          <MoveHorizontal size={14} /> Drag: nearer · farther
+        </button>
       </div>
-      <p className="ed-hint">Drag; Shift-drag for fine steps; ← → nudge. All the way left: off.</p>
+      <p className="ed-hint">Drag the bar: ¼″ a pixel, Shift ¹⁄₁₆″. Or the target, then click a wall. 0: off.</p>
     </div>
   )
 }
