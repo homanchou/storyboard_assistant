@@ -248,6 +248,7 @@ export default function Editor() {
     bump()
     const first = p.timeline[0] ?? p.frames[0]?.id
     if (first) await openFrame(first, p.slug)
+    else await newFrame().catch((e) => setStatus(`Could not make the first frame: ${(e as Error).message}`)) // (a new project starts with one)
     preloadAll(p.slug)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
@@ -997,6 +998,13 @@ export default function Editor() {
       await openFrame(last.id)
     } else setStatus('Only PNG and JPEG images can be imported')
   }
+  /** A new frame (after the open one) with this 3D asset as its set. */
+  const newFrameWithSet = async (a: Asset) => {
+    try {
+      await newFrame()
+      if (docRef.current?.kind === 'frames') await addSet(a)
+    } catch (e) { setStatus(`Could not make a frame: ${(e as Error).message}`) }
+  }
   const newFrame = async () => {
     const p = projectRef.current, d = docRef.current
     if (!p) return
@@ -1483,7 +1491,10 @@ export default function Editor() {
       { label: 'Delete character…', icon: <Trash2 size={14} />, danger: true, run: () => setDelAsk(a) },
     ] })
     setMenu({ x: e.clientX, y: e.clientY, title: a.name, items: [
-      { label: a.model ? 'Open to find a view…' : 'Open to place it…', icon: a.model ? <Box size={14} /> : <ImageIcon size={14} />, run: () => (a.model ? openScene(a) : openWindow({ asset: a })) },
+      ...(a.model ? [{ label: open?.kind === 'frames' ? `Add to “${short(open.name, 18)}”` : 'Add to a frame (open a frame first)', icon: <Plus size={14} />,
+        run: () => { addSet(a) }, disabled: open?.kind !== 'frames' },
+      { label: 'New frame with this set', icon: <FilePlus2 size={14} />, run: () => { newFrameWithSet(a) } }]
+        : [{ label: 'Open to place it…', icon: <ImageIcon size={14} />, run: () => openWindow({ asset: a }) }]),
       ...(a.model ? [] : [{ label: open?.kind === 'frames' ? `Add to “${short(open.name, 18)}” as it is` : 'Add to a frame as it is (open a frame first)',
         icon: <Plus size={14} />, run: () => addAssetLayer(a.id), disabled: open?.kind !== 'frames' },
       { label: 'New frame from this asset', icon: <FilePlus2 size={14} />, run: () => frameFromAsset(a.id) }]),
@@ -1861,6 +1872,30 @@ export default function Editor() {
     changed(l)
   }
 
+  /** A set piece's object hidden or shown again in this frame (its edits), the frame's picture shot again. */
+  const hideInSet = async (key: string | null, path: string | null, hidden: boolean) => {
+    const d = docRef.current
+    if (!d) return
+    const sets = d.layers.filter((l) => l.smart?.kind === 'set' && (key === null || l.id === key))
+    if (!sets.length) return
+    pushUndo(hidden ? 'Hide object' : key === null ? 'Show all objects' : 'Show object')
+    for (const l of sets) {
+      if (l.smart?.kind !== 'set') continue
+      const edits = { ...l.smart.edits }
+      for (const p of path === null ? Object.keys(edits) : [path]) {
+        const e = { ...edits[p] }
+        if (hidden) e.hidden = true
+        else delete e.hidden
+        if (Object.keys(e).length) edits[p] = e
+        else delete edits[p]
+      }
+      l.smart = { ...l.smart, edits }
+      changed(l)
+    }
+    bump()
+    try { await restage(d) } catch (e) { setStatus(`Could not redraw the sets: ${(e as Error).message}`) }
+  }
+
   /** A set piece, character or prop out of every frame that has it (with the drawings inside it there). Asked first
    *  (deleteLayer). */
   const removeEverywhere = async (c: Layer) => {
@@ -1954,7 +1989,6 @@ export default function Editor() {
     openWindow({ asset: a, smart: l.smart, layerId: l.id })
   }
   /** A 3D asset on its own in the scene editor (a frame from its view, or the view as the open frame's scene). */
-  const openScene = (a: Asset) => { closeWin(); setPicking(false); setStage({ kind: 'asset', assetId: a.id }) }
   /** The asset window's Add (a placed picture): above the active layer (or the layer it came from, which is hidden);
    *  into a new frame when none is open. */
   const addSmart = async (canvas: HTMLCanvasElement, smart: SmartMeta, name: string) => {
@@ -2176,7 +2210,7 @@ export default function Editor() {
     const a = assetsRef.current.find((x) => x.id === id)
     if (!a) return
     if (a.character) editCharacter(a)
-    else if (a.model) openScene(a)
+    else if (a.model) setStatus(`“${short(a.name, 30)}” is a 3D set: drag it onto a frame (or right-click › Add) to look around it there`)
     else openWindow({ asset: a })
   }
   const step = (dir: 'left' | 'right' | 'up' | 'down') => {
@@ -2458,6 +2492,7 @@ export default function Editor() {
           selected={scene3d.live && !underStage && active && isGroup(active) ? active.id : null}
           onPick={(key) => { const d = docRef.current, l = key ? d?.layers.find((x) => x.id === key) : null; if (d && l && d.activeId !== l.id) { d.activeId = l.id; bump() } else if (d && !key && active && isGroup(active)) { d.activeId = sceneOf(d)?.id ?? d.activeId; bump() } }}
           onPlace={(key, pos, yaw, tilt) => { const l = docRef.current?.layers.find((x) => x.id === key); if (!l) return; if (l.smart?.kind === 'set') placeSet(l, pos, yaw, tilt); else placeAnchor(l, pos, yaw, tilt) }}
+          onHide={(key, path, hidden) => { hideInSet(key, path, hidden) }} onShowAll={() => { hideInSet(null, null, false) }}
           onSaveModel={saveModel} onStatus={setStatus} onClose={() => { if (stage) setStage(null); else setTab('board') }} />}
         {!sceneStage && <>
         <aside className="ed-tools">
@@ -2819,7 +2854,7 @@ function AssetsPanel({ assets, openId, picked, onPick, onImport, onMenu, onNewCh
         {assets.map((a) => (
           <div key={a.id} role="row" className={`ed-asset ${a.id === openId ? 'open' : ''} ${a.id === picked ? 'picked' : ''}`} data-id={a.id}
             draggable title={a.character ? `${a.name}: a character, ${fmtDist(a.character.height)} tall. Drag it onto a frame; click to change it`
-              : a.model ? `${a.name}: 3D. Drag it onto a frame to add it as a set piece, or click to find a shot` : `${a.name}: 2D, ${a.width} × ${a.height}. Click to place it; or drag it onto a frame`}
+              : a.model ? `${a.name}: 3D. Drag it onto a frame (or right-click: Add) to add it as a set piece` : `${a.name}: 2D, ${a.width} × ${a.height}. Click to place it; or drag it onto a frame`}
             onDragStart={(e) => { e.dataTransfer.setData('text/asset-id', a.id); e.dataTransfer.effectAllowed = 'copy' }}
             onClick={() => onPick(a.id)} onContextMenu={(e) => onMenu(e, a)}>
             <div className="ed-asset-img"><img src={a.url} alt="" draggable={false} /></div>

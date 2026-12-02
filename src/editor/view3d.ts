@@ -605,6 +605,42 @@ export class View3D {
     }
     this.draw()
   }
+  /** A piece's object edits afresh: every object back as its file has it, then these (an unhide or an undo shows). */
+  setPieceEdits(key: string, edits: SceneEdits) {
+    const lift = this.piece(key)?.children[0]
+    if (!lift) return
+    lift.traverse((o) => {
+      const orig = o.userData.orig
+      if (!orig || (o as THREE.Light).isLight) return
+      o.position.fromArray(orig.pos); o.quaternion.fromArray(orig.quat); o.scale.fromArray(orig.scale); o.visible = orig.visible
+      if (o.userData.opacity != null && o.userData.opacity !== 1) this.setOpacity(o, 1)
+    })
+    this.applyPieceEdits(key, edits)
+  }
+  /** The set piece's object (the mesh the file made) under a point of the view (css px): its piece's key, its path as
+   *  in the piece's file, its name. What the near clip cuts away is not counted. Null: none there. */
+  objectAt(px: number, py: number): { key: string; path: string; name: string } | null {
+    if (!this.root) return null
+    const cam = this.camera
+    cam.updateMatrixWorld()
+    const fwd = new THREE.Vector3(0, 0, -1).applyQuaternion(cam.quaternion)
+    const ray = new THREE.Raycaster()
+    ray.setFromCamera(new THREE.Vector2((px / this.size.w) * 2 - 1, -(py / this.size.h) * 2 + 1), cam)
+    const hit = ray.intersectObject(this.root, true)
+      .filter((h) => isShown(h.object) && (h.object as THREE.Mesh).isMesh && h.point.clone().sub(cam.position).dot(fwd) > cam.near)
+      .sort((a, b) => a.distance - b.distance)[0]
+    if (!hit) return null
+    let p: THREE.Object3D | null = hit.object
+    while (p && typeof p.userData.piece !== 'string') p = p.parent
+    if (!p) return null
+    return { key: p.userData.piece as string, path: this.pathOf(hit.object), name: nameOf(hit.object) }
+  }
+  /** An object of a set piece by its path (as in the piece's file): its name, or null when it is not there. */
+  objectName(key: string, path: string) {
+    const lift = this.piece(key)?.children[0]
+    const o = lift ? byPathIn(lift, path) : null
+    return o ? nameOf(o) : null
+  }
   /** A piece's edits, its paths as in its own file. */
   pieceEdits(key: string): SceneEdits {
     const lift = this.piece(key)?.children[0]
@@ -1444,6 +1480,14 @@ export class View3D {
 /** The key of a set piece (its group) or a stand-in: its layer's id; null for anything else. */
 const keyOf = (o: THREE.Object3D): string | null =>
   o.userData.actor ? o.userData.key as string : typeof o.userData.piece === 'string' ? o.userData.piece as string : null
+
+/** An object's name for a list: its own, or its parent's (a file's meshes are often unnamed parts of a named object). */
+function nameOf(o: THREE.Object3D) {
+  // (three.js loads a "Right wall" as "Right_wall": shown with its spaces)
+  const say = (n: string) => n.replace(/_/g, ' ').trim()
+  for (let x: THREE.Object3D | null = o; x && !x.userData.lift; x = x.parent) if (x.name && !/^(mesh|object|node)?[_ .-]?\d*$/i.test(x.name)) return say(x.name)
+  return say(o.name) || 'Object'
+}
 
 function byPathIn(base: THREE.Object3D, path: string): THREE.Object3D | null {
   let x: THREE.Object3D | undefined = base

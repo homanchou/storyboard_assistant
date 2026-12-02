@@ -25,7 +25,7 @@ const CTRL = 'storyboard.camCtrl3d' // (how the mouse moves the camera: the came
 type Ctrl = 'buttons' | NavStyle
 const TAB = 'storyboard.tab3d'
 const CAM_MODE = 'storyboard.camMode3d' // (the camera pane's mode: what a drag in the view does)
-type Tab = 'camera' | 'objects' | 'style'
+type Tab = 'camera' | 'style' | 'objects'
 
 /** A view of the scene at the frame's size: its picture, its distances, its camera; from an asset on its own, that
  *  asset's object edits and lights too. */
@@ -141,6 +141,8 @@ type Props = {
   selected?: string | null // (live) the set piece, character or prop (its layer) with the gizmo on it
   onPick?: (key: string | null) => void // (live) a set piece or stand-in clicked in the view (null: nothing there)
   onPlace?: (key: string, pos: V3, yaw: number, tilt: [number, number]) => void // (live) one moved or turned with the gizmo
+  onHide?: (key: string, path: string, hidden: boolean) => void // (live) a set piece's object hidden or shown again (its edits, in the frame)
+  onShowAll?: () => void // (live) every hidden object of the frame's sets shown again
   onSaveModel: (name: string, glb: ArrayBuffer) => Promise<void>
   onStatus: (s: string) => void
   onClose: () => void
@@ -177,6 +179,13 @@ export default function SceneEditor(props: Props) {
   // (a new view starts with the near clip at 5 ft; a frame's camera keeps its own)
   const [clip, setClip] = useState<Clip>(start ? { ...start.clip } : { near: NEAR_START })
   const [aimNear, setAimNear] = useState(false) // (the next click in the view sets the near clip past what is there)
+  const [hiding, setHiding] = useState(false) // (live) each click in the view hides the object there, until turned off
+  useEffect(() => {
+    if (!hiding) return
+    const key = (e: KeyboardEvent) => { if (e.key === 'Escape') { e.stopPropagation(); setHiding(false) } }
+    window.addEventListener('keydown', key, true)
+    return () => window.removeEventListener('keydown', key, true)
+  }, [hiding])
   useEffect(() => {
     if (!aimNear) return
     const key = (e: KeyboardEvent) => { if (e.key === 'Escape') { e.stopPropagation(); setAimNear(false) } }
@@ -194,9 +203,14 @@ export default function SceneEditor(props: Props) {
   const [nodes, setNodes] = useState<SceneNode[]>([])
   const [saving, setSaving] = useState(false)
   // (the latest of everything, for the commit that runs a moment after the last change)
-  const cur = useRef({ moves, lens, style, state, props, camMode, ctrl })
-  cur.current = { moves, lens, style, state, props, camMode, ctrl }
+  const cur = useRef({ moves, lens, style, state, props, camMode, ctrl, hiding })
+  cur.current = { moves, lens, style, state, props, camMode, ctrl, hiding }
 
+  // (live) the objects hidden in the frame's sets, for the Objects tab
+  const hiddenList = live ? live.doc.layers.flatMap((l) => l.smart?.kind === 'set'
+    ? Object.entries(l.smart.edits ?? {}).filter(([, e]) => e.hidden).map(([path]) => ({ key: l.id, path, piece: l.name,
+      name: v.current?.objectName(l.id, path) ?? 'Object' }))
+    : []) : []
   const meta = (): Smart3D | null => {
     const x = v.current
     if (!x) return null
@@ -346,6 +360,7 @@ export default function SceneEditor(props: Props) {
   // live: the sets where the frame has them (moved in their panels, or undone), its characters and props as stand-ins,
   // the gizmo on the selected one. (Under the drawing: a moment after the last change, not at every stroke.)
   const lazy = useRef(0)
+  const edited3d = useRef('') // (the sets' object edits last applied)
   useEffect(() => () => window.clearTimeout(lazy.current), [])
   useEffect(() => {
     window.clearTimeout(lazy.current)
@@ -359,6 +374,11 @@ export default function SceneEditor(props: Props) {
     const ps = piecesOf(d), now = JSON.stringify(ps.map((p) => [p.key, p.smart.pos, p.smart.yaw, p.smart.tilt]))
     let moved = now !== placed.current // (moved with the gizmo: in place already, but the floor is found again)
     placed.current = now
+    const ed = JSON.stringify(ps.map((p) => [p.key, p.smart.edits ?? {}]))
+    if (ed !== edited3d.current) { // (objects hidden or shown again, or undone)
+      if (edited3d.current) { for (const p of ps) if (x.piece(p.key)) x.setPieceEdits(p.key, p.smart.edits ?? {}); moved = true }
+      edited3d.current = ed
+    }
     for (const p of ps) {
       const o = x.piece(p.key)
       if (!o) continue
@@ -471,7 +491,8 @@ export default function SceneEditor(props: Props) {
       if (d) setClip((c) => ({ ...c, near: +d.toPrecision(4) }))
       return
     }
-    if (x.overGizmo(e.clientX - vr.left, e.clientY - vr.top)) {
+    // (while hiding, a click hides what is under the gizmo too: the gizmo is left alone)
+    if (!cur.current.hiding && x.overGizmo(e.clientX - vr.left, e.clientY - vr.top)) {
       // the gizmo drags; a plain click on it that doesn't move swaps its arrows and its rings, or picks a character or
       // prop under it (a gizmo often sits over one: a set's at its origin, where a character may stand)
       if (e.button !== 0 || e.altKey || !live) return
@@ -533,7 +554,11 @@ export default function SceneEditor(props: Props) {
       try { el.releasePointerCapture(id) } catch { /* already released */ }
       held.current = false
       if ((orbit ? orbit === 'pick' : button === 0) && !moved) {
-        if (live) cur.current.props.onPick?.(x.pickKey(x0 - r.left, y0 - r.top))
+        if (live && cur.current.hiding) { // the object clicked hidden (in the frame's set piece's edits)
+          const o = x.objectAt(x0 - r.left, y0 - r.top)
+          if (o) { cur.current.props.onHide?.(o.key, o.path, true); cur.current.props.onStatus(`Hid “${o.name}” (Objects shows it again)`) }
+        }
+        else if (live) cur.current.props.onPick?.(x.pickKey(x0 - r.left, y0 - r.top))
         else {
           const o = x.pick(x0 - r.left, y0 - r.top)
           x.select(o)
@@ -642,10 +667,10 @@ export default function SceneEditor(props: Props) {
           {!live && <button className="ed-icon" onClick={props.onClose} title="Close"><X size={15} /></button>}
         </header>
         <nav className="aw-tabs" role="tablist">
-          {([['camera', <Video size={13} key="c" />, 'Camera'], ['objects', <ListTree size={13} key="o" />, 'Objects'], ['style', <Brush size={13} key="s" />, 'Style']] as const)
-            .filter(([t]) => !live || t !== 'objects').map(([t, icon, label]) => (
+          {([['camera', <Video size={13} key="c" />, 'Camera'], ['style', <Brush size={13} key="s" />, 'Style'], ['objects', <ListTree size={13} key="o" />, 'Objects']] as const)
+            .map(([t, icon, label]) => (
             <button key={t} role="tab" aria-selected={tab === t} className={tab === t ? 'on' : ''} onClick={() => setTab(t)} title={t === 'style' ? 'Board style' : label}>{icon} {label}
-              {t === 'objects' && edited ? <em className="aw-edited">{edited}</em> : null}</button>
+              {t === 'objects' && (live ? hiddenList.length : edited) ? <em className="aw-edited">{live ? hiddenList.length : edited}</em> : null}</button>
           ))}
         </nav>
         <div className="aw-pane" onPointerUp={schedule} onKeyUp={schedule}>
@@ -669,6 +694,10 @@ export default function SceneEditor(props: Props) {
             <NearClip value={clip.near} aiming={aimNear} disabled={state !== 'ready'}
               onAim={() => setAimNear((a) => !a)} onChange={(m) => setClip((c) => ({ ...c, near: m }))} />
             {aimNear && <p className="ed-hint sc-aim-hint">Click a wall in the view: the near clip goes just past it (to the furniture behind). Esc: never mind.</p>}
+            {live && <button className={`ed-btn sc-hide-tool ${hiding ? 'on' : ''}`} aria-pressed={hiding} onClick={() => setHiding((h) => !h)} disabled={state !== 'ready'}
+              title="Turn on, then click objects in the view to hide them in this frame (a wall, a lamp: each part the model was made of). Objects shows them again">
+              <EyeOff size={14} /> {hiding ? 'Hiding: click objects in the view' : 'Hide objects…'}</button>}
+            {hiding && <p className="ed-hint sc-aim-hint">Click an object in the view to hide it in this frame; dragging still moves the camera. Click the button or Esc when done.</p>}
             {live && <p className="ed-hint">{sel
               ? `${live.doc.layers.find((l) => l.id === props.selected)?.name ?? 'It'}: drag its arrows in the view to move it (the up arrow lifts it; near the floor it lands on it), its rings to turn it (the green one: about the upright; the red and blue ones tip it over). Its layers go with it. Esc lets go.`
               : 'Click a set piece, character or prop in the view (or its layer) to move or turn it.'}</p>}
@@ -676,6 +705,21 @@ export default function SceneEditor(props: Props) {
               title={`Bring the camera back to ${x?.selected ? 'the picked piece' : 'the whole scene'}: it frames it and resets the moves (F)`}>
               <LocateFixed size={14} /> Frame {x?.selected ? 'picked piece' : 'scene'}
             </button>
+          </>}
+
+          {tab === 'objects' && live && <>
+            <p className="ed-hint">Objects hidden in this frame (Hide objects… in Camera). Saved with the frame.</p>
+            {hiddenList.length ? <>
+              <ul className="sc-hidden">
+                {hiddenList.map((h) => (
+                  <li key={`${h.key}|${h.path}`}>
+                    <span title={`${h.piece} › ${h.path}`}><b>{h.name}</b> <em>{h.piece}</em></span>
+                    <button className="ed-btn" onClick={() => props.onHide?.(h.key, h.path, false)} title="Show it again"><Eye size={13} /> Show</button>
+                  </li>
+                ))}
+              </ul>
+              <button className="ed-btn" onClick={() => props.onShowAll?.()}><Eye size={14} /> Show all</button>
+            </> : <p className="ed-hint">Nothing is hidden.</p>}
           </>}
 
           {tab === 'objects' && !live && <>

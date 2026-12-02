@@ -1032,6 +1032,13 @@ body.ed-resizing-y, body.ed-resizing-y * { cursor: row-resize !important; user-s
 .m3-clip-aim { flex: none; padding: 2px 5px; }
 .m3-clip-aim.on { border-color: #c9a2ff; background: #2a2340; box-shadow: inset 0 0 0 1px #c9a2ff; }
 .sc-aiming { cursor: crosshair; }
+.sc-hide-tool { width: 100%; justify-content: center; margin-top: 10px; }
+.sc-hide-tool.on { border-color: #c9a2ff; background: #2a2340; box-shadow: inset 0 0 0 1px #c9a2ff; }
+.sc-hidden { list-style: none; margin: 6px 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.sc-hidden li { display: flex; align-items: center; gap: 6px; padding: 4px 6px; border: 1px solid var(--ed-line); border-radius: 4px; font-size: 12px; }
+.sc-hidden li span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sc-hidden li em { color: var(--ed-dim); font-style: normal; margin-left: 4px; }
+.sc-hidden li .ed-btn { flex: none; padding: 2px 6px; font-size: 11px; }
 .sc-aim-hint { color: #c9a2ff; }
 .m3-clip-num { flex: none; width: 64px; box-sizing: border-box; padding: 3px 6px; background: var(--ed-panel-2); border: 1px solid var(--ed-line); border-radius: 4px; color: var(--ed-text); }
 .ed-cam-move:disabled { opacity: 0.4; cursor: default; }
