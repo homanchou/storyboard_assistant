@@ -33,9 +33,12 @@ export type Shot = { canvas: HTMLCanvasElement; zbuf: Float32Array; smart: Smart
   set?: { asset: string; edits: SceneEdits; lights: Record<string, boolean> }
   depths?: Record<string, number> } // (each set piece's middle's distance from the camera, m, by its layer)
 
+/** A camera's clipping as used: a near clip never set is 5 ft (NEAR_START); 0 is off. */
+const clipOf = (c?: Clip): Clip => ({ ...c, near: c?.near ?? NEAR_START })
+
 /** A camera as compared for changes (whatever order its fields were saved in). */
 const sig = (s: Smart3D) => JSON.stringify([s.rig.yaw, s.rig.pitch, s.rig.dist, s.rig.target, { ...NO_MOVE, ...s.moves }, s.lens,
-  Object.entries(normStyle(s.style)).sort(([a], [b]) => a.localeCompare(b)), s.ground ?? 0, s.clip?.near ?? 0, s.clip?.far ?? 0].map((v) => (typeof v === 'number' ? Math.round(v * 1e5) / 1e5 : v)))
+  Object.entries(normStyle(s.style)).sort(([a], [b]) => a.localeCompare(b)), s.ground ?? 0, clipOf(s.clip).near, s.clip?.far ?? 0].map((v) => (typeof v === 'number' ? Math.round(v * 1e5) / 1e5 : v)))
 
 const depthsOf = (x: View3D, pieces: SetPiece[]) => {
   const out: Record<string, number> = {}
@@ -75,7 +78,7 @@ export const GRID_RIG = { yaw: 0, pitch: 0.06, dist: 8, target: [0, 1.15, 0] as 
 
 const camOf = (x: View3D, moves: CamMoves, lens: number, style: StyleJson): Smart3D => {
   const p = x.pose()
-  return { kind: '3d', rig: x.rigJson(), moves, lens, style, ...(x.clip.near || x.clip.far ? { clip: { ...x.clip } } : {}),
+  return { kind: '3d', rig: x.rigJson(), moves, lens, style, ...(x.clip.near !== undefined || x.clip.far ? { clip: { ...x.clip } } : {}), // (near 0: off, kept)
     cam: { pos: p.position.toArray() as V3, quat: p.quaternion.toArray() as [number, number, number, number], vfov: p.vfov, aspect: x.aspect },
     ground: x.floorY() }
 }
@@ -97,7 +100,7 @@ export async function stageSets(pieces: SetPiece[], assets: Asset[], cam: Smart3
     const c = typeof cam === 'object' ? cam : null
     x.moves = { ...NO_MOVE, ...c?.moves }
     x.lens = c?.lens ?? 35
-    x.clip = { ...c?.clip }
+    x.clip = c ? clipOf(c.clip) : {}
     x.style = normStyle(c?.style)
     if (c) x.setRig(c.rig)
     else if (cam === 'grid') x.setRig(GRID_RIG)
@@ -176,8 +179,8 @@ export default function SceneEditor(props: Props) {
   const [camMode, setCamMode] = useState<string>(() => { const m = store.get(CAM_MODE); return m && PADS.some((p) => p.name === m) ? m : 'Arc / Crane' })
   useEffect(() => { store.set(CAM_MODE, camMode) }, [camMode])
   const [lens, setLens] = useState(start?.lens ?? 35)
-  // (a new view starts with the near clip at 5 ft; a frame's camera keeps its own)
-  const [clip, setClip] = useState<Clip>(start ? { ...start.clip } : { near: NEAR_START })
+  // (the near clip starts at 5 ft, unless the frame's camera has its own, or has it off)
+  const [clip, setClip] = useState<Clip>(clipOf(start?.clip))
   const [aimNear, setAimNear] = useState(false) // (the next click in the view sets the near clip past what is there)
   const [hiding, setHiding] = useState(false) // (live) each click in the view hides the object there, until turned off
   useEffect(() => {
@@ -257,7 +260,7 @@ export default function SceneEditor(props: Props) {
     x.setRig(st.rig)
     setMoves({ ...NO_MOVE, ...st.moves })
     setLens(st.lens)
-    setClip({ ...st.clip })
+    setClip(clipOf(st.clip))
     setStyle(normStyle(st.style))
     tick((n) => n + 1)
   }
@@ -794,15 +797,15 @@ const JOG = 0.00254
  *  a pixel (Shift: a fortieth), from where it is (or 5 ft when off); the arrow keys on it nudge an inch (Shift: a
  *  quarter). Dragged down to nothing: off. */
 function NearClip({ value, aiming, disabled, onAim, onChange }: {
-  value?: number; aiming: boolean; disabled: boolean; onAim: () => void; onChange: (m: number | undefined) => void
+  value?: number; aiming: boolean; disabled: boolean; onAim: () => void; onChange: (m: number) => void
 }) {
   const [text, setText] = useState<string | null>(null)
   const [jogging, setJogging] = useState(false)
-  const set = (m: number) => onChange(m <= 0.005 ? undefined : +m.toFixed(4))
+  const set = (m: number) => onChange(m <= 0.005 ? 0 : +m.toFixed(4)) // (0: off)
   const take = () => {
     const t = (text ?? '').trim()
     setText(null)
-    if (!t || t === '0') return onChange(undefined)
+    if (!t || t === '0') return onChange(0)
     const m = parseDist(t)
     if (m !== null && m >= 0) set(m)
   }
@@ -813,7 +816,7 @@ function NearClip({ value, aiming, disabled, onAim, onChange }: {
     el.focus()
     try { el.setPointerCapture(id) } catch { /* (window listeners follow anyway) */ }
     setJogging(true)
-    let m = value ?? NEAR_START, lx = e.clientX
+    let m = value || NEAR_START, lx = e.clientX
     const move = (ev: PointerEvent) => {
       if (ev.pointerId !== id) return
       if (!ev.buttons) return up(ev) // (a release that was missed)
@@ -839,7 +842,7 @@ function NearClip({ value, aiming, disabled, onAim, onChange }: {
     const d = e.key === 'ArrowRight' || e.key === 'ArrowUp' ? 1 : e.key === 'ArrowLeft' || e.key === 'ArrowDown' ? -1 : 0
     if (!d) return
     e.preventDefault()
-    set(Math.max(0, (value ?? NEAR_START) + d * (e.shiftKey ? 0.00635 : 0.0254)))
+    set(Math.max(0, (value || NEAR_START) + d * (e.shiftKey ? 0.00635 : 0.0254)))
   }
   return (
     <div className="m3-clip" title="Nothing nearer the camera than this is drawn: move it past a wall to see through it">
