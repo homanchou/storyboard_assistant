@@ -747,6 +747,62 @@ export class View3D {
   /** The shot's camera in the world: position, rotation, vertical fov at the frame's shape. */
   pose(): ShotPose { return this.shotPose && this.throughShot ? this.shotPose : cameraPose(this.rigJson(), this.moves, this.lens, this.aspect) }
 
+  private arm: number | null = null // (the crane's arm last found: kept while nothing is in the middle of the frame)
+  private orbitMemo: { key: string; t: number; o: { at: THREE.Vector3; dist: number; kept: boolean } } | null = null
+  /** What Arc and Crane circle: what is in the middle of the frame, the first surface drawn there straight along the
+   *  view (a set's, a character's or a prop's; what the near clip cuts away and hidden pieces are not drawn, so not
+   *  counted); else the floor ahead; else the arm it had (kept). `dist`: the crane's arm, from the camera. */
+  orbitPoint(): { at: THREE.Vector3; dist: number; kept: boolean } {
+    const p = cameraPose(this.rigJson(), this.moves, this.lens, this.aspect)
+    const fwd = new THREE.Vector3(0, 0, -1).applyQuaternion(p.quaternion)
+    const key = [...p.position.toArray(), ...p.quaternion.toArray(), this.clip.near ?? -1].map((v) => v.toFixed(5)).join()
+    const now = performance.now() // (the same view: the same answer, for a moment; a piece hidden or moved since shows soon after)
+    if (this.orbitMemo && this.orbitMemo.key === key && now - this.orbitMemo.t < 400) return this.orbitMemo.o
+    const near = this.clip.near && this.clip.near > 0 ? this.clip.near : this.autoClip(p.position).near
+    const ray = new THREE.Raycaster(p.position.clone(), fwd.clone())
+    let d = Infinity
+    for (const t of [this.root, this.actors]) {
+      if (!t) continue
+      t.updateMatrixWorld(true)
+      for (const h of ray.intersectObject(t, true)) {
+        if (h.distance > near && h.distance < d && (h.object as THREE.Mesh).isMesh && isShown(h.object)) d = h.distance
+      }
+    }
+    if (d === Infinity && fwd.y < -1e-3) { // (looking down at open floor: the spot on it)
+      const t = (this.groundY - p.position.y) / fwd.y
+      if (t > near) d = t
+    }
+    const kept = d === Infinity
+    if (kept) d = this.arm ?? Math.max(0.5, this.rig.dist - this.moves.dolly)
+    else this.arm = d
+    const o = { at: p.position.clone().addScaledVector(fwd, d), dist: d, kept }
+    this.orbitMemo = { key, t: now, o }
+    return o
+  }
+  /** Arc (sideways) and crane (up or down) by these degrees around `at`: the whole camera turns around it, so what is
+   *  there stays where it is in the frame. The moves keep their totals (the frame's move names); the rig's target moves
+   *  so that they give this camera. The view never goes steeper than about 85°. */
+  orbitBy(da: number, dc: number, at: THREE.Vector3) {
+    const m = this.moves, r = this.rig, LIM = 1.48
+    const pitch0 = r.pitch + d2r(m.crane)
+    if (dc > 0) dc = Math.min(dc, Math.max(0, THREE.MathUtils.radToDeg(LIM - pitch0)))
+    if (dc < 0) dc = Math.max(dc, Math.min(0, THREE.MathUtils.radToDeg(-LIM - pitch0)))
+    if (!da && !dc) return
+    const pos = cameraPose(this.rigJson(), m, this.lens, this.aspect).position
+    const arc = ((m.arc + da + 540) % 360) - 180, crane = m.crane + dc
+    const yaw = r.yaw + d2r(arc), pitch = r.pitch + d2r(crane)
+    const ey = yaw - d2r(m.pan) // (the view's heading: the crane turns about its level right-hand axis)
+    const rel = pos.clone().sub(at)
+      .applyAxisAngle(new THREE.Vector3(0, 1, 0), d2r(da))
+      .applyAxisAngle(new THREE.Vector3(Math.cos(ey), 0, -Math.sin(ey)), -d2r(dc))
+    const dir = new THREE.Vector3(Math.cos(pitch) * Math.sin(yaw), Math.sin(pitch), Math.cos(pitch) * Math.cos(yaw))
+    const right = new THREE.Vector3(Math.cos(yaw), 0, -Math.sin(yaw))
+    r.target = at.clone().add(rel).addScaledVector(dir, -(r.dist - m.dolly)).addScaledVector(right, -m.truck).add(new THREE.Vector3(0, -m.pedestal, 0))
+    this.moves = { ...m, arc, crane }
+    this.orbitMemo = null
+    this.draw()
+  }
+
   setSize(w: number, h: number) {
     this.size = { w: Math.max(1, w), h: Math.max(1, h) }
     this.renderer.setSize(this.size.w, this.size.h, false)

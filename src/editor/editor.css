@@ -163,6 +163,8 @@ body { background: var(--ed-bg); color: var(--ed-text); font: 13px/1.35 system-u
   border: 1px solid var(--ed-line); border-radius: 5px; color: var(--ed-text); cursor: pointer; user-select: none; }
 .ed-cam-move.axis-y { cursor: ns-resize; }
 .ed-cam-move:hover { border-color: var(--ed-dim); }
+.ed-cam-move { touch-action: none; }
+.ed-cam-move .ed-cam-arm { font-size: 10px; color: #c9a2ff; }
 .ed-cam-move.on { border-color: #c9a2ff; background: #2a2340; box-shadow: inset 0 0 0 1px #c9a2ff; } /* the camera mode a drag in the view does */
 .ed-cam-move.drag { border-color: #c9a2ff; background: #2a2340; }
 .ed-cam-move svg { color: #c9a2ff; }

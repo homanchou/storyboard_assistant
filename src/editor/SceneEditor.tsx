@@ -12,7 +12,7 @@ import { editDist, parseDist } from './units'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Box, Brush, LocateFixed, Check, ChevronDown, ChevronRight, Eye, EyeOff, FilePlus2, Info, Layers, Lightbulb, LightbulbOff, ListTree,
   Loader2, Move3d, Crosshair, MoveHorizontal, Rotate3d, Save, Scaling, Video, X } from 'lucide-react'
-import { CameraControls, NO_MOVE, PADS, stepPad, type CamMoves } from './camMoves'
+import { CameraControls, NO_MOVE, PADS, jogPad, stepPad, type CamMoves, type Jog, type Pad } from './camMoves'
 import { View3D, normStyle, toneSteps, DEFAULT_STYLE, type GizmoMode, type NavStyle, type SceneNode } from './view3d'
 import { borderIn, store, useSize, clamp } from './AssetWindow'
 import { alphaBox, isAnchor, sceneOf, shown, DEFAULT_DEPTH, type FrameDoc } from './doc'
@@ -532,12 +532,18 @@ export default function SceneEditor(props: Props) {
     const pad = PADS.find((p) => p.name === cur.current.camMode) ?? PADS[0]
     let m = { ...cur.current.moves }
     const depth = x.rig.dist, reach = x.reach()
+    // (Arc and Crane: around what is in the middle of the frame when the drag begins)
+    const orbitAt = !orbit && isOrbitPad(pad) ? x.orbitPoint().at : null
+    const mouse = e.pointerType === 'mouse'
     const move = (ev: PointerEvent) => {
       if (ev.pointerId !== id) return
       if (!ev.buttons) return up() // (a release that was missed: hovering never moves the camera)
-      const dx = ev.clientX - lx, dy = ev.clientY - ly
+      // (a mouse is locked once the drag begins: it can keep going past the view's edge; it comes back where it was)
+      const locked = document.pointerLockElement === el
+      const dx = locked ? ev.movementX : ev.clientX - lx, dy = locked ? ev.movementY : ev.clientY - ly
       lx = ev.clientX; ly = ev.clientY
       if (!moved && Math.hypot(ev.clientX - x0, ev.clientY - y0) < 4) return
+      if (!moved && mouse && orbit !== 'pick') lockPointer(el)
       moved = true
       if (orbit) { // (each step capped too: never a sudden swing)
         if (orbit !== 'pick') x.drag(orbit, clamp(dx, -40, 40), clamp(dy, -40, 40))
@@ -545,9 +551,7 @@ export default function SceneEditor(props: Props) {
       }
       const out = stepPad(pad, m, dx, dy, depth, reach, ev.shiftKey)
       if (!Object.keys(out).length) return
-      m = { ...m, ...out }
-      x.moves = m
-      x.draw()
+      m = applyMoves(x, m, out, orbitAt)
       setMoves(m)
     }
     const up = (ev?: PointerEvent) => {
@@ -556,6 +560,7 @@ export default function SceneEditor(props: Props) {
       window.removeEventListener('pointerup', up)
       window.removeEventListener('pointercancel', up)
       window.removeEventListener('blur', blur)
+      if (document.pointerLockElement === el) document.exitPointerLock()
       try { el.releasePointerCapture(id) } catch { /* already released */ }
       held.current = false
       if ((orbit ? orbit === 'pick' : button === 0) && !moved) {
@@ -578,6 +583,31 @@ export default function SceneEditor(props: Props) {
     window.addEventListener('pointerup', up)
     window.addEventListener('pointercancel', up)
     window.addEventListener('blur', blur)
+  }
+  // a drag on a move's button: fine, on the moves as they are (Arc and Crane around what is in the middle of the frame)
+  const jogAt = useRef<{ m: CamMoves; at: THREE.Vector3 | null } | null>(null)
+  const jog: Jog = {
+    start: (pad: Pad) => {
+      const x = v.current
+      if (!x || cur.current.state !== 'ready') return
+      held.current = true
+      jogAt.current = { m: { ...cur.current.moves }, at: isOrbitPad(pad) ? x.orbitPoint().at : null }
+    },
+    move: (pad: Pad, dx: number, dy: number, finer: boolean) => {
+      const x = v.current, j = jogAt.current
+      if (!x || !j) return
+      const out = jogPad(pad, j.m, dx, dy, finer)
+      if (!Object.keys(out).length) return
+      j.m = applyMoves(x, j.m, out, j.at)
+      setMoves(j.m)
+    },
+    end: () => {
+      if (!jogAt.current) return
+      jogAt.current = null
+      held.current = false
+      tick((n) => n + 1)
+      schedule()
+    },
   }
   /** The camera back on the scene (or the picked piece): framed from where it looks, every move reset but the lens. */
   const refocus = (obj?: THREE.Object3D | null) => {
@@ -692,6 +722,7 @@ export default function SceneEditor(props: Props) {
             </label>
             {help && <NavHelp ctrl={ctrl} live={!!live} onClose={() => setHelp(false)} />}
             <CameraControls moves={moves} scene={{ depth: x?.rig.dist ?? 5, mm: lens }} mode={camMode} off={ctrl === 'buttons' ? undefined : ctrl === 'maya' ? 'Maya' : 'Blender'}
+              arm={x && state === 'ready' && ctrl === 'buttons' ? x.orbitPoint() : null} jog={jog}
               onMode={setCamMode} onMoves={setMoves} />
             <div className="m3-lens-wrap">
               <LensInput mm={lens * moves.zoom} onMm={(mm) => setLens(mm / moves.zoom)} />
@@ -924,8 +955,9 @@ function NavHelp({ ctrl, live, onClose }: { ctrl: Ctrl; live: boolean; onClose: 
   const wheel: [string, string] = ['Dolly in · out', 'The scroll wheel, a two-finger scroll, or pinch']
   const mouse: [string, [string, string][]][] = ctrl === 'buttons' ? [
     ['Mouse or trackpad', [
-      ['Move the camera', 'Pick a move in the Camera pane (Pan / Tilt, Truck / Pedestal…), then left- or middle-drag in the view'],
-      ['Fine', 'Shift while dragging'],
+      ['Move the camera', 'Pick a move in the Camera pane (Pan / Tilt, Truck / Pedestal…), then left- or middle-drag in the view (a mouse can keep going past the edge)'],
+      ['Fine', 'Shift while dragging; or drag on a move\'s own button: 0.1″ or 0.1° a pixel'],
+      ['Arc / Crane', 'Circle what is in the middle of the frame (how far: Arm, on its button)'],
       wheel,
       ['Zoom (the lens)', 'The Zoom move, or Focal length'],
       lost, pick,
@@ -1059,4 +1091,23 @@ export function Range({ label, value, onChange, min = 0, max = 100, reset }: { l
       <em />
     </label>
   )
+}
+
+/** Arc / Crane: it circles what is in the middle of the frame. */
+const isOrbitPad = (p: Pad) => p.x?.key === 'arc' || p.y?.key === 'crane'
+/** New values for some moves, into the view: an arc or crane turns the camera around `at` (the middle of the frame);
+ *  the rest go on as they are. The moves now. */
+function applyMoves(x: View3D, m: CamMoves, out: Partial<CamMoves>, at: THREE.Vector3 | null): CamMoves {
+  const da = out.arc !== undefined ? out.arc - m.arc : 0, dc = out.crane !== undefined ? out.crane - m.crane : 0
+  const rest = { ...out }
+  delete rest.arc; delete rest.crane
+  x.moves = { ...m, ...rest }
+  if (at && (da || dc)) x.orbitBy(da, dc, at)
+  else if (da || dc) x.moves = { ...x.moves, ...(out.arc !== undefined ? { arc: out.arc } : {}), ...(out.crane !== undefined ? { crane: out.crane } : {}) }
+  x.draw()
+  return { ...x.moves }
+}
+/** The mouse held to the element (it can keep moving past the screen's edge; the pointer comes back where it was). */
+function lockPointer(el: Element) {
+  try { void (el.requestPointerLock() as unknown as Promise<void> | undefined)?.catch?.(() => {}) } catch { /* no lock: it stops at the edge */ }
 }
