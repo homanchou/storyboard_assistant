@@ -11,7 +11,7 @@
 import { editDist, parseDist } from './units'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Box, Brush, LocateFixed, Check, ChevronDown, ChevronRight, Eye, EyeOff, FilePlus2, Info, Layers, Lightbulb, LightbulbOff, ListTree,
-  Loader2, Move3d, Rotate3d, Save, Scaling, Video, X } from 'lucide-react'
+  Loader2, Move3d, Rotate3d, Save, Scaling, Scissors, Video, X } from 'lucide-react'
 import { CameraControls, NO_MOVE, PADS, stepPad, type CamMoves } from './camMoves'
 import { View3D, normStyle, toneSteps, DEFAULT_STYLE, type GizmoMode, type NavStyle, type SceneNode } from './view3d'
 import { borderIn, store, useSize, clamp } from './AssetWindow'
@@ -34,7 +34,7 @@ export type Shot = { canvas: HTMLCanvasElement; zbuf: Float32Array; smart: Smart
 
 /** A camera as compared for changes (whatever order its fields were saved in). */
 const sig = (s: Smart3D) => JSON.stringify([s.rig.yaw, s.rig.pitch, s.rig.dist, s.rig.target, { ...NO_MOVE, ...s.moves }, s.lens,
-  Object.entries(normStyle(s.style)).sort(([a], [b]) => a.localeCompare(b)), s.ground ?? 0, s.clip?.near ?? 0, s.clip?.far ?? 0].map((v) => (typeof v === 'number' ? Math.round(v * 1e5) / 1e5 : v)))
+  Object.entries(normStyle(s.style)).sort(([a], [b]) => a.localeCompare(b)), s.ground ?? 0, s.clip?.near ?? 0, s.clip?.far ?? 0, s.clip?.cutaway ? 1 : 0].map((v) => (typeof v === 'number' ? Math.round(v * 1e5) / 1e5 : v)))
 
 const depthsOf = (x: View3D, pieces: SetPiece[]) => {
   const out: Record<string, number> = {}
@@ -74,7 +74,7 @@ export const GRID_RIG = { yaw: 0, pitch: 0.06, dist: 8, target: [0, 1.15, 0] as 
 
 const camOf = (x: View3D, moves: CamMoves, lens: number, style: StyleJson): Smart3D => {
   const p = x.pose()
-  return { kind: '3d', rig: x.rigJson(), moves, lens, style, ...(x.clip.near || x.clip.far ? { clip: { ...x.clip } } : {}),
+  return { kind: '3d', rig: x.rigJson(), moves, lens, style, ...(x.clip.near || x.clip.far || x.clip.cutaway ? { clip: { ...x.clip } } : {}),
     cam: { pos: p.position.toArray() as V3, quat: p.quaternion.toArray() as [number, number, number, number], vfov: p.vfov, aspect: x.aspect },
     ground: x.floorY() }
 }
@@ -644,6 +644,11 @@ export default function SceneEditor(props: Props) {
             <div className="m3-lens-wrap">
               <LensInput mm={lens * moves.zoom} onMm={(mm) => setLens(mm / moves.zoom)} />
             </div>
+            <button className={`ed-btn sc-refocus sc-cut ${clip.cutaway ? 'on' : ''}`} aria-pressed={!!clip.cutaway}
+              onClick={() => setClip((c) => ({ ...c, cutaway: !c.cutaway }))}
+              title="Walls between the camera and what it looks at are not drawn (floors, ceilings, side and far walls stay), so you can see into a closed room. Clicks go through them too">
+              <Scissors size={14} /> Cutaway walls: {clip.cutaway ? 'on' : 'off'}
+            </button>
             <div className="m3-clip" title="The clipping planes: nothing nearer than Near or farther than Far is drawn (Near past a wall sees through it). Empty: automatic">
               <ClipInput label="Near clip" value={clip.near} onChange={(m) => setClip((c) => ({ ...c, near: m }))} />
               <ClipInput label="Far clip" value={clip.far} onChange={(m) => setClip((c) => ({ ...c, far: m }))} />

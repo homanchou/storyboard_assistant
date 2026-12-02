@@ -248,6 +248,45 @@ void main() {
 const FLOORLESS_FRAG = `uniform float floorTop; varying vec3 vW; varying float vZ;
 void main() { if (vW.y <= floorTop) discard; gl_FragColor = vec4(0.0); }`
 
+// the cutaway: the walls between the camera and what it looks at are not drawn, so a closed room is seen from outside
+// it or through the wall behind the camera. A wall here is a surface that stands upright (floors, ceilings and roofs
+// stay), faces along the view, toward the camera or away from it (side walls stay), and is nearer along the view than
+// the camera's subject (far walls and the subject stay). From above, roofs and ceilings too: level surfaces between
+// the camera's height and a little over the subject's (the floor, and a ceiling seen from inside, stay). Only the
+// model's shell is cut: what lies near the sides or the top of its box (the furniture inside stays whole). Per surface, so it works on a model made of one mesh, and on
+// thick walls (both faces). Every material the scene is drawn with gets it (cutMat); cutOn switches it.
+const CUT_VARY = `varying vec3 vCutW; varying vec3 vCutN;
+`
+const CUT_VERT = `
+#ifdef USE_INSTANCING
+  vCutW = (modelMatrix * instanceMatrix * vec4(position, 1.0)).xyz; vCutN = mat3(modelMatrix) * mat3(instanceMatrix) * normal;
+#else
+  vCutW = (modelMatrix * vec4(position, 1.0)).xyz; vCutN = mat3(modelMatrix) * normal;
+#endif
+`
+const CUT_FRAG = `uniform float cutOn; uniform vec3 cutEye; uniform vec3 cutFwd; uniform float cutDist; uniform float cutRoof;
+uniform vec3 cutLo; uniform vec3 cutHi;
+bool cutAway() {
+  if (cutOn < 0.5 || dot(vCutN, vCutN) < 1e-10) return false;
+  vec3 n = normalize(vCutN);
+  if (abs(n.y) > 0.5) return vCutW.y > max(cutRoof, cutHi.y) && vCutW.y < cutEye.y;
+  if (all(greaterThan(vCutW.xz, cutLo.xz)) && all(lessThan(vCutW.xz, cutHi.xz))) return false;
+  if (abs(dot(normalize(n.xz), cutFwd.xz)) < 0.5) return false;
+  return dot(vCutW - cutEye, cutFwd) < cutDist;
+}
+`
+/** The cutaway's surface test (as the shaders do it) for a point and its surface's direction (world). */
+function cutHides(u: View3D['cut'], p: THREE.Vector3, n: THREE.Vector3) {
+  if (u.cutOn.value < 0.5 || n.lengthSq() < 1e-10) return false
+  const k = n.clone().normalize()
+  const lo = u.cutLo.value, hi = u.cutHi.value
+  if (Math.abs(k.y) > 0.5) return p.y > Math.max(u.cutRoof.value, hi.y) && p.y < u.cutEye.value.y
+  if (p.x > lo.x && p.x < hi.x && p.z > lo.z && p.z < hi.z) return false
+  const h = Math.hypot(k.x, k.z), f = u.cutFwd.value
+  if (Math.abs((k.x * f.x + k.z * f.z) / h) < 0.5) return false
+  return p.clone().sub(u.cutEye.value).dot(f) < u.cutDist.value
+}
+
 /** A layer over the live view: a frame-size picture at a depth, or its card in the world (seen from a moved camera). */
 export type LiveLayer = { canvas: HTMLCanvasElement; depth?: number; opacity: number }
   | { card: { corners: V3[]; src: HTMLCanvasElement }; opacity: number; front?: boolean } // (front: no depth, in front of everything)
@@ -303,10 +342,13 @@ export class View3D {
   private zMat = new THREE.ShaderMaterial({ vertexShader: ZDIST_VERT, fragmentShader: ZDIST_FRAG, side: THREE.DoubleSide, uniforms: { floorTop: { value: 0 } } })
   private frameH = 720 // (the frame's height in px, for the outlines' width)
   private bounds = new THREE.Box3(new THREE.Vector3(-1, 0, -1), new THREE.Vector3(1, 2, 1))
+  // the cutaway's state, shared by every material the scene is drawn with (cutMat)
+  readonly cut = { cutOn: { value: 0 }, cutEye: { value: new THREE.Vector3() }, cutFwd: { value: new THREE.Vector3(0, 0, -1) }, cutDist: { value: 0 },
+    cutRoof: { value: 0 }, cutLo: { value: new THREE.Vector3() }, cutHi: { value: new THREE.Vector3() } }
   rig: Rig = { yaw: 0.65, pitch: 0.3, dist: 5, target: new THREE.Vector3(0, 1, 0) }
   moves: CamMoves = { ...NO_MOVE }
   lens = 35
-  clip: { near?: number; far?: number } = {} // the clipping planes (m), when set by hand (else from the scene's size)
+  clip: { near?: number; far?: number; cutaway?: boolean } = {} // the clipping planes (m), when set by hand (else from the scene's size); the cutaway
   aspect = 16 / 9 // the frame's shape (the shot)
   style: StyleJson = { ...DEFAULT_STYLE }
   selected: THREE.Object3D | null = null
@@ -530,7 +572,7 @@ export class View3D {
   pickKey(x: number, y: number) {
     const ray = new THREE.Raycaster()
     ray.setFromCamera(new THREE.Vector2((x / this.size.w) * 2 - 1, -(y / this.size.h) * 2 + 1), this.camera)
-    const hits = [...(this.root ? ray.intersectObject(this.root, true).filter((h) => isShown(h.object)) : []), ...ray.intersectObject(this.actors, true)]
+    const hits = [...(this.root ? ray.intersectObject(this.root, true).filter((h) => isShown(h.object) && !this.cutAt(h)) : []), ...ray.intersectObject(this.actors, true)]
       .filter((h) => (h.object as THREE.Mesh).isMesh) // (only surfaces: a line counts as hit up to a metre away, so a stand-in's outlines took clicks meant for its neighbour)
     hits.sort((a, b) => a.distance - b.distance)
     for (const h of hits) {
@@ -743,6 +785,49 @@ export class View3D {
     if (this.clip.far && this.clip.far > cam.near) cam.far = this.clip.far
     else if (cam.far <= cam.near) cam.far = cam.near * 1000
     cam.updateProjectionMatrix()
+    this.aimCut(cam)
+  }
+
+  /** The cutaway set for this camera: along its view (level), up to a little short of its subject. */
+  private aimCut(cam: THREE.PerspectiveCamera) {
+    const u = this.cut, look = new THREE.Vector3(0, 0, -1).applyQuaternion(cam.quaternion), f = look.clone()
+    f.y = 0
+    u.cutOn.value = this.clip.cutaway ? 1 : 0
+    if (!this.clip.cutaway) return
+    if (f.lengthSq() > 1e-6) f.normalize() // (looking straight down: no wall is in the way, only roofs)
+    else f.set(0, 0, 0)
+    u.cutFwd.value.copy(f)
+    u.cutEye.value.copy(cam.position)
+    const focus = Math.max(0.1, this.rig.dist - this.moves.dolly)
+    const edge = Math.min(1, Math.max(0.3, focus * 0.1)) // (what stands at the subject stays)
+    u.cutDist.value = f.lengthSq() ? focus * look.clone().setY(0).length() - edge : -1e9
+    u.cutRoof.value = cam.position.y + look.y * focus + 0.5
+    // the shell: within this of the box's sides or top (its inside, shrunk by this, is left whole)
+    const b = this.bounds, size = b.getSize(new THREE.Vector3())
+    const shell = Math.min(1.5, Math.max(0.4, Math.max(size.x, size.z) * 0.08))
+    u.cutLo.value.copy(b.min).addScalar(shell)
+    u.cutHi.value.copy(b.max).subScalar(shell)
+    this.root?.traverse((o) => { if ((o as THREE.Mesh).isMesh) for (const m of mats(o as THREE.Mesh)) this.cutMat(m) })
+    for (const m of [this.normMat, this.zMat, this.floorless, ...this.segments.map((s) => s.mat)]) this.cutMat(m)
+  }
+  /** The cutaway added to a material's shaders (once; it is off until cutOn). */
+  private cutMat(m: THREE.Material) {
+    if (m.userData.cut) return
+    m.userData.cut = true
+    const u = this.cut
+    m.onBeforeCompile = (sh) => {
+      Object.assign(sh.uniforms, u)
+      const end = sh.vertexShader.lastIndexOf('}')
+      sh.vertexShader = CUT_VARY + sh.vertexShader.slice(0, end) + CUT_VERT + sh.vertexShader.slice(end)
+      sh.fragmentShader = CUT_VARY + CUT_FRAG + sh.fragmentShader.replace(/void\s+main\s*\(\s*\)\s*\{/, 'void main() { if (cutAway()) discard;')
+    }
+    m.customProgramCacheKey = () => 'cutaway'
+    m.needsUpdate = true
+  }
+  /** A ray's hit on a surface the cutaway hides (picking goes through it). */
+  private cutAt(h: THREE.Intersection) {
+    if (!this.cut.cutOn.value || !h.face) return false
+    return cutHides(this.cut, h.point, h.face.normal.clone().transformDirection(h.object.matrixWorld))
   }
 
   /** Redraw on the next animation frame. */
@@ -1086,6 +1171,7 @@ export class View3D {
     const t = new THREE.WebGLRenderTarget(w, h, { type: THREE.FloatType })
     const mat = new THREE.ShaderMaterial({ vertexShader: ZDIST_VERT, fragmentShader: ZDIST_FRAG, side: THREE.DoubleSide,
       uniforms: { floorTop: { value: this.groundHi + Math.max(0.05, this.gridStep * 0.05) } } })
+    this.cutMat(mat)
     const r = this.renderer
     r.setRenderTarget(t)
     r.setClearColor(0x000000, 0)
@@ -1169,7 +1255,7 @@ export class View3D {
     if (!this.root) return null
     const ray = new THREE.Raycaster()
     ray.setFromCamera(new THREE.Vector2((x / this.size.w) * 2 - 1, -(y / this.size.h) * 2 + 1), this.camera)
-    const hit = ray.intersectObject(this.root, true).find((h) => isShown(h.object))
+    const hit = ray.intersectObject(this.root, true).find((h) => isShown(h.object) && !this.cutAt(h))
     return hit?.object ?? null
   }
 
