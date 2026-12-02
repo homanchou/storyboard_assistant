@@ -6,7 +6,7 @@
  * Opened when a 3D file is imported, and again from the asset's Scale…; the factor is kept with the asset.
  */
 import { useEffect, useRef, useState } from 'react'
-import { Loader2, RotateCcw, X } from 'lucide-react'
+import { Loader2, RotateCcw, Scissors, X } from 'lucide-react'
 import type { Asset, CharSpec } from './api'
 import { glbOf } from './SceneEditor'
 import { DEFAULT_CHAR, standIn } from './character'
@@ -37,6 +37,9 @@ export default function ModelScaleDialog({ asset, assets, frames, first, onSave,
   const host = useRef<HTMLDivElement>(null)
   const v = useRef<View3D | null>(null)
   const at = useRef<[number, number, number]>([0, 0, 0]) // where the figure stands (m, in the set at scale 1)
+  // the walls between the camera and the figure cut away (a closed room is seen into), on to begin with
+  const [cut, setCut] = useState(true)
+  useEffect(() => { const x = v.current; if (x) { x.clip = { cutaway: cut }; x.draw() } }, [cut, state])
 
   useEffect(() => {
     let stop = false
@@ -56,6 +59,7 @@ export default function ModelScaleDialog({ asset, assets, frames, first, onSave,
     const x = new View3D(canvas)
     v.current = x
     x.fill = true
+    x.xray = true // (the figure is never lost inside a closed model: its ghost shows through the walls)
     const size = () => { const r = host.current!.getBoundingClientRect(); x.aspect = r.width / Math.max(1, r.height); x.setSize(r.width, r.height) }
     size()
     const ro = new ResizeObserver(size)
@@ -120,9 +124,13 @@ export default function ModelScaleDialog({ asset, assets, frames, first, onSave,
         <div className="ms-view" ref={host} onPointerDown={down} onContextMenu={(e) => e.preventDefault()}
           onWheel={(e) => { const x = v.current; if (x) { x.dolly(e.deltaY * 0.0012); x.draw() } }}>
           {state !== 'ready' && <p className="ms-msg">{state === 'loading' ? <><Loader2 size={16} className="ed-spin" /> Opening the set…</> : 'Could not open the set'}</p>}
-          <button className="ed-btn ms-home" onClick={() => v.current?.home()} disabled={state !== 'ready'} title="Frame the whole set"><RotateCcw size={13} /> Home</button>
+          <span className="ms-tools">
+            <button className={`ed-btn ${cut ? 'on' : ''}`} aria-pressed={cut} onClick={() => setCut((c) => !c)} disabled={state !== 'ready'}
+              title="Walls between the camera and the middle of the view are not drawn, to see into a closed room"><Scissors size={13} /> Cutaway walls</button>
+            <button className="ed-btn" onClick={() => v.current?.home()} disabled={state !== 'ready'} title="Frame the whole set"><RotateCcw size={13} /> Home</button>
+          </span>
         </div>
-        <p className="ed-hint">Drag to turn the view (middle-drag pans, the wheel goes in); the arrows slide the figure about the floor.</p>
+        <p className="ed-hint">Drag to turn the view (middle-drag pans, the wheel goes in); the arrows slide the figure about the floor. Where the set hides the figure, it shows through in purple.</p>
         <label className="pj-row"><span>Figure</span>
           <select value={fig} disabled={busy} onChange={(e) => { setFig(e.target.value); store.set(FIG, e.target.value) }}>
             <option value="">An average adult ({fmtDist(ADULT.height)})</option>

@@ -368,6 +368,10 @@ export class View3D {
   // pictures, cut by the sets, are the frame's layers), keyed by their layers like the set pieces
   private actors = new THREE.Group()
   onPlaced: (key: string, pos: V3, yaw: number, tilt: [number, number]) => void = () => {}
+  /** The stand-ins seen through the sets: where a set hides one, its ghost (a tint) is drawn over it, so it is never lost. */
+  xray = false
+  private ghost = new THREE.MeshBasicMaterial({ color: 0x8b5cf6, transparent: true, opacity: 0.45, depthTest: true, depthFunc: THREE.GreaterDepth,
+    depthWrite: false, side: THREE.DoubleSide })
 
   constructor(canvas: HTMLCanvasElement) {
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: false, preserveDrawingBuffer: true })
@@ -448,6 +452,7 @@ export class View3D {
     this.normMat.dispose()
     for (const s of this.segments) s.mat.dispose()
     this.floorless.dispose()
+    this.ghost.dispose()
     this.quad.geometry.dispose()
     this.quad.material.dispose()
     this.renderer.dispose()
@@ -978,9 +983,22 @@ export class View3D {
       r.render(this.scene, this.camera)
       this.scene.overrideMaterial = null
     }
+    if (this.xray && !stands && this.actors.children.length) this.drawGhosts()
     this.placeShotRig()
     r.render(this.overlay, this.camera)
     r.autoClear = true
+  }
+  /** The stand-ins' parts behind the sets (the scene's depth is in the buffer: farther than it), as a tint. */
+  private drawGhosts() {
+    const swapped: [THREE.Mesh, THREE.Material | THREE.Material[]][] = [], hid: THREE.Object3D[] = []
+    this.actors.traverse((o) => {
+      const m = o as THREE.Mesh
+      if (m.isMesh) { swapped.push([m, m.material]); m.material = this.ghost }
+      else if (o !== this.actors && o.visible && !o.children.length) { hid.push(o); o.visible = false } // (its lines: not ghosted)
+    })
+    this.renderer.render(this.actors, this.camera)
+    for (const [m, mat] of swapped) m.material = mat
+    for (const o of hid) o.visible = true
   }
 
   /** The shot at w × h (the frame's size), in its look (grid included), without the gizmo or the selection box. */
