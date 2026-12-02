@@ -11,7 +11,7 @@
 import { editDist, parseDist } from './units'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Box, Brush, LocateFixed, Check, ChevronDown, ChevronRight, Eye, EyeOff, FilePlus2, Info, Layers, Lightbulb, LightbulbOff, ListTree,
-  Loader2, Move3d, Rotate3d, Save, Scaling, Scissors, Video, X } from 'lucide-react'
+  Loader2, Move3d, Rotate3d, Save, Scaling, Video, X } from 'lucide-react'
 import { CameraControls, NO_MOVE, PADS, stepPad, type CamMoves } from './camMoves'
 import { View3D, normStyle, toneSteps, DEFAULT_STYLE, type GizmoMode, type NavStyle, type SceneNode } from './view3d'
 import { borderIn, store, useSize, clamp } from './AssetWindow'
@@ -21,7 +21,8 @@ import { standIn } from './character'
 import * as THREE from 'three'
 import type { Clip, Asset, SceneEdits, Smart3D, SmartSet, StyleJson, V3 } from './api'
 
-const NAV = 'storyboard.nav3d'
+const CTRL = 'storyboard.camCtrl3d' // (how the mouse moves the camera: the camera pane's buttons, or as in Maya or Blender)
+type Ctrl = 'buttons' | NavStyle
 const TAB = 'storyboard.tab3d'
 const CAM_MODE = 'storyboard.camMode3d' // (the camera pane's mode: what a drag in the view does)
 type Tab = 'camera' | 'objects' | 'style'
@@ -34,7 +35,7 @@ export type Shot = { canvas: HTMLCanvasElement; zbuf: Float32Array; smart: Smart
 
 /** A camera as compared for changes (whatever order its fields were saved in). */
 const sig = (s: Smart3D) => JSON.stringify([s.rig.yaw, s.rig.pitch, s.rig.dist, s.rig.target, { ...NO_MOVE, ...s.moves }, s.lens,
-  Object.entries(normStyle(s.style)).sort(([a], [b]) => a.localeCompare(b)), s.ground ?? 0, s.clip?.near ?? 0, s.clip?.far ?? 0, s.clip?.cutaway ? 1 : 0].map((v) => (typeof v === 'number' ? Math.round(v * 1e5) / 1e5 : v)))
+  Object.entries(normStyle(s.style)).sort(([a], [b]) => a.localeCompare(b)), s.ground ?? 0, s.clip?.near ?? 0, s.clip?.far ?? 0].map((v) => (typeof v === 'number' ? Math.round(v * 1e5) / 1e5 : v)))
 
 const depthsOf = (x: View3D, pieces: SetPiece[]) => {
   const out: Record<string, number> = {}
@@ -74,7 +75,7 @@ export const GRID_RIG = { yaw: 0, pitch: 0.06, dist: 8, target: [0, 1.15, 0] as 
 
 const camOf = (x: View3D, moves: CamMoves, lens: number, style: StyleJson): Smart3D => {
   const p = x.pose()
-  return { kind: '3d', rig: x.rigJson(), moves, lens, style, ...(x.clip.near || x.clip.far || x.clip.cutaway ? { clip: { ...x.clip } } : {}),
+  return { kind: '3d', rig: x.rigJson(), moves, lens, style, ...(x.clip.near || x.clip.far ? { clip: { ...x.clip } } : {}),
     cam: { pos: p.position.toArray() as V3, quat: p.quaternion.toArray() as [number, number, number, number], vfov: p.vfov, aspect: x.aspect },
     ground: x.floorY() }
 }
@@ -177,15 +178,16 @@ export default function SceneEditor(props: Props) {
   const [style, setStyle] = useState<StyleJson>(() => normStyle(start?.style))
   const [tab, setTab] = useState<Tab>(() => (store.get(TAB) as Tab) || 'camera')
   useEffect(() => { store.set(TAB, tab) }, [tab])
-  const [nav, setNav] = useState<NavStyle>(() => (store.get(NAV) as NavStyle) || 'maya')
-  useEffect(() => { store.set(NAV, nav) }, [nav])
+  const [ctrl, setCtrl] = useState<Ctrl>(() => { const c = store.get(CTRL); return c === 'maya' || c === 'blender' ? c : 'buttons' })
+  useEffect(() => { store.set(CTRL, ctrl) }, [ctrl])
+  const nav: NavStyle = ctrl === 'blender' ? 'blender' : 'maya' // (the keys: Maya's unless Blender's controls)
   const [help, setHelp] = useState(false)
   const [gizmo, setGizmo] = useState<GizmoMode>('translate')
   const [nodes, setNodes] = useState<SceneNode[]>([])
   const [saving, setSaving] = useState(false)
   // (the latest of everything, for the commit that runs a moment after the last change)
-  const cur = useRef({ moves, lens, style, state, props, camMode })
-  cur.current = { moves, lens, style, state, props, camMode }
+  const cur = useRef({ moves, lens, style, state, props, camMode, ctrl })
+  cur.current = { moves, lens, style, state, props, camMode, ctrl }
 
   const meta = (): Smart3D | null => {
     const x = v.current
@@ -473,7 +475,10 @@ export default function SceneEditor(props: Props) {
       window.addEventListener('pointerup', up)
       return
     }
-    if (!View3D.gesture(e)) return
+    // Maya's or Blender's mouse (orbit, track, dolly the view), or the camera pane's move picked
+    const ctrl = cur.current.ctrl
+    const orbit = ctrl === 'buttons' ? null : View3D.navGesture(ctrl, e)
+    if (ctrl === 'buttons' ? !View3D.gesture(e) : !orbit) return
     e.preventDefault()
     const el = e.currentTarget
     const id = e.pointerId, button = e.button
@@ -493,6 +498,10 @@ export default function SceneEditor(props: Props) {
       lx = ev.clientX; ly = ev.clientY
       if (!moved && Math.hypot(ev.clientX - x0, ev.clientY - y0) < 4) return
       moved = true
+      if (orbit) { // (each step capped too: never a sudden swing)
+        if (orbit !== 'pick') x.drag(orbit, clamp(dx, -40, 40), clamp(dy, -40, 40))
+        return
+      }
       const out = stepPad(pad, m, dx, dy, depth, reach, ev.shiftKey)
       if (!Object.keys(out).length) return
       m = { ...m, ...out }
@@ -508,7 +517,7 @@ export default function SceneEditor(props: Props) {
       window.removeEventListener('blur', blur)
       try { el.releasePointerCapture(id) } catch { /* already released */ }
       held.current = false
-      if (button === 0 && !moved) {
+      if ((orbit ? orbit === 'pick' : button === 0) && !moved) {
         if (live) cur.current.props.onPick?.(x.pickKey(x0 - r.left, y0 - r.top))
         else {
           const o = x.pick(x0 - r.left, y0 - r.top)
@@ -626,36 +635,40 @@ export default function SceneEditor(props: Props) {
         </nav>
         <div className="aw-pane" onPointerUp={schedule} onKeyUp={schedule}>
           {tab === 'camera' && <>
-            <button className="ed-btn sc-refocus" onClick={() => refocus(x?.selected ?? null)} disabled={state !== 'ready'}
-              title={`Bring the camera back to ${x?.selected ? 'the picked piece' : 'the whole scene'}: it frames it and resets the moves (F)`}>
-              <LocateFixed size={14} /> Refocus on {x?.selected ? 'the picked piece' : 'the scene'}
-            </button>
-            <label className="aw-row">Keys
+            <label className="aw-row">Controls
               <span className="aw-row">
-                <select value={nav} onChange={(e) => setNav(e.target.value as NavStyle)} title="Which program's keys the view uses (W E R or G R S, the numpad views)">
-                  <option value="maya">Maya</option><option value="blender">Blender</option>
+                <select value={ctrl} onChange={(e) => setCtrl(e.target.value as Ctrl)}
+                  title="How the mouse moves the camera: the camera buttons below (pick a move, drag in the view), or as in Maya or Blender (their mouse and keys)">
+                  <option value="buttons">Camera buttons</option><option value="maya">Maya</option><option value="blender">Blender</option>
                 </select>
                 <button className={`aw-info sc-help-btn ${help ? 'on' : ''}`} onClick={(e) => { e.preventDefault(); setHelp((h) => !h) }}
                   title="How to move around: the mouse, the keys, a trackpad" aria-expanded={help}><Info size={14} /></button>
               </span>
             </label>
-            {help && <NavHelp nav={nav} live={!!live} onClose={() => setHelp(false)} />}
-            <CameraControls moves={moves} scene={{ depth: x?.rig.dist ?? 5, mm: lens }} mode={camMode} onMode={setCamMode} onMoves={setMoves} />
+            {help && <NavHelp ctrl={ctrl} live={!!live} onClose={() => setHelp(false)} />}
+            <CameraControls moves={moves} scene={{ depth: x?.rig.dist ?? 5, mm: lens }} mode={camMode} off={ctrl === 'buttons' ? undefined : ctrl === 'maya' ? 'Maya' : 'Blender'}
+              onMode={setCamMode} onMoves={setMoves} />
             <div className="m3-lens-wrap">
               <LensInput mm={lens * moves.zoom} onMm={(mm) => setLens(mm / moves.zoom)} />
             </div>
-            <button className={`ed-btn sc-refocus sc-cut ${clip.cutaway ? 'on' : ''}`} aria-pressed={!!clip.cutaway}
-              onClick={() => setClip((c) => ({ ...c, cutaway: !c.cutaway }))}
-              title="Walls between the camera and what it looks at are not drawn (floors, ceilings, side and far walls stay), so you can see into a closed room. Clicks go through them too">
-              <Scissors size={14} /> Cutaway walls: {clip.cutaway ? 'on' : 'off'}
-            </button>
-            <div className="m3-clip" title="The clipping planes: nothing nearer than Near or farther than Far is drawn (Near past a wall sees through it). Empty: automatic">
-              <ClipInput label="Near clip" value={clip.near} onChange={(m) => setClip((c) => ({ ...c, near: m }))} />
-              <ClipInput label="Far clip" value={clip.far} onChange={(m) => setClip((c) => ({ ...c, far: m }))} />
-            </div>
+            {(() => {
+              const auto = x && state === 'ready' ? x.autoClip() : { near: 0.05, far: 100 }, reach = x?.reach() ?? 10
+              return (
+                <div className="m3-clip" title="The clipping planes: nothing nearer than Near or farther than Far is drawn. Slide Near past a wall to see through it. Auto: the view picks them">
+                  <ClipSlider label="Near clip" value={clip.near} auto={auto.near} min={0.01} max={Math.max(reach, auto.far / 2)}
+                    onChange={(m) => setClip((c) => ({ ...c, near: m }))} />
+                  <ClipSlider label="Far clip" value={clip.far} auto={auto.far} min={0.5} max={Math.max(reach * 4, auto.far * 1.5)}
+                    onChange={(m) => setClip((c) => ({ ...c, far: m }))} />
+                </div>
+              )
+            })()}
             {live && <p className="ed-hint">{sel
               ? `${live.doc.layers.find((l) => l.id === props.selected)?.name ?? 'It'}: drag its arrows in the view to move it (the up arrow lifts it; near the floor it lands on it), its rings to turn it (the green one: about the upright; the red and blue ones tip it over). Its layers go with it. Esc lets go.`
               : 'Click a set piece, character or prop in the view (or its layer) to move or turn it.'}</p>}
+            <button className="ed-btn sc-refocus" onClick={() => refocus(x?.selected ?? null)} disabled={state !== 'ready'}
+              title={`Bring the camera back to ${x?.selected ? 'the picked piece' : 'the whole scene'}: it frames it and resets the moves (F)`}>
+              <LocateFixed size={14} /> Frame {x?.selected ? 'picked piece' : 'scene'}
+            </button>
           </>}
 
           {tab === 'objects' && !live && <>
@@ -720,21 +733,30 @@ export default function SceneEditor(props: Props) {
 
 /** The usual prime lenses (mm). */
 const PRIMES = [18, 24, 35, 50, 85, 135]
-/** A clipping plane's distance, typed in the project's units; empty: automatic. */
-function ClipInput({ label, value, onChange }: { label: string; value?: number; onChange: (m: number | undefined) => void }) {
-  const [text, setText] = useState(value ? editDist(value) : '')
-  useEffect(() => setText(value ? editDist(value) : ''), [value])
+/** A clipping plane's distance (m): a slider (by ratio, so it is fine near the camera), the distance in the project's
+ *  units to type, and Auto (none set: the view picks it, shown where it is). */
+function ClipSlider({ label, value, auto, min, max, onChange }: {
+  label: string; value?: number; auto: number; min: number; max: number; onChange: (m: number | undefined) => void
+}) {
+  const shown = value ?? auto
+  const [text, setText] = useState<string | null>(null)
+  const t = clamp(Math.log(shown / min) / Math.log(max / min), 0, 1)
   const take = () => {
-    if (!text.trim()) return onChange(undefined)
-    const m = parseDist(text)
+    const m = parseDist(text ?? '')
+    setText(null)
     if (m !== null && m > 0) onChange(m)
-    else setText(value ? editDist(value) : '')
   }
   return (
-    <label className="m3-clip-in"><span>{label}</span>
-      <input value={text} placeholder="Auto" onChange={(e) => setText(e.target.value)} onBlur={take}
+    <div className="m3-clip-row">
+      <span className="m3-clip-label">{label}</span>
+      <input type="range" min={0} max={1} step={0.001} value={t} aria-label={label}
+        onChange={(e) => onChange(+(min * Math.pow(max / min, Number(e.target.value))).toPrecision(3))} />
+      <input className="m3-clip-num" value={text ?? editDist(shown)} aria-label={`${label}, distance`}
+        onFocus={(e) => { setText(editDist(shown)); e.currentTarget.select() }} onChange={(e) => setText(e.target.value)} onBlur={take}
         onKeyDown={(e) => { if (e.key === 'Enter') (e.target as HTMLInputElement).blur() }} />
-    </label>
+      <button className={`ed-btn m3-clip-auto ${value === undefined ? 'on' : ''}`} onClick={() => onChange(undefined)} disabled={value === undefined}
+        title={value === undefined ? 'Automatic: the view picks it' : 'Back to automatic'}>Auto</button>
+    </div>
   )
 }
 
@@ -787,16 +809,28 @@ function LensInput({ mm, onMm }: { mm: number; onMm: (mm: number) => void }) {
 
 /** How to move around the view, for the chosen mouse style: the mouse, without a middle or right button, a trackpad,
  *  the keys (they work while the pointer is over the view). */
-function NavHelp({ nav, live, onClose }: { nav: NavStyle; live: boolean; onClose: () => void }) {
-  const maya = nav === 'maya'
-  const rows: [string, [string, string][]][] = [
+function NavHelp({ ctrl, live, onClose }: { ctrl: Ctrl; live: boolean; onClose: () => void }) {
+  const maya = ctrl !== 'blender'
+  const pick: [string, string] = ['Pick', live ? 'Click a set piece, character or prop' : 'Click an object']
+  const lost: [string, string] = ['Lost the scene?', 'Frame scene (or F): the camera frames it again']
+  const mouse: [string, [string, string][]][] = ctrl === 'buttons' ? [
     ['Mouse or trackpad', [
       ['Move the camera', 'Pick a move in the Camera pane (Pan / Tilt, Truck / Pedestal…), then drag in the view'],
       ['Fine', 'Shift while dragging'],
       ['Dolly in · out', 'The scroll wheel, a two-finger scroll, or pinch'],
-      ['Lost the scene?', 'Refocus (or F): the camera frames it again'],
-      ['Pick', live ? 'Click a set piece, character or prop' : 'Click an object'],
+      lost, pick,
     ]],
+  ] : ctrl === 'maya' ? [
+    ['Mouse', [['Orbit (tumble)', 'Alt + left-drag'], ['Pan (track)', 'Alt + middle-drag'], ['Zoom (dolly)', 'Alt + right-drag, or the scroll wheel'], lost, pick]],
+    ['No middle or right button', [['Orbit', 'Alt + left-drag'], ['Pan', 'Alt + Shift + left-drag'], ['Zoom', 'Alt + Ctrl + left-drag (⌘ on a Mac)']]],
+    ['Trackpad', [['Zoom', 'Two-finger scroll, or pinch'], ['Orbit · pan', 'As without a middle button (Alt + click-drag)']]],
+  ] : [
+    ['Mouse', [['Orbit', 'Middle-drag'], ['Pan', 'Shift + middle-drag'], ['Zoom', 'The scroll wheel, or Ctrl + middle-drag'], lost, pick]],
+    ['No middle button (Emulate 3 Button Mouse)', [['Orbit', 'Alt + left-drag'], ['Pan', 'Alt + Shift + left-drag'], ['Zoom', 'Alt + Ctrl + left-drag (⌘ on a Mac)']]],
+    ['Trackpad', [['Zoom', 'Two-finger scroll, or pinch'], ['Orbit · pan', 'As without a middle button (Alt + click-drag)']]],
+  ]
+  const rows: [string, [string, string][]][] = [
+    ...mouse,
     ['Keys', [
       ...(live ? [['Move · Turn the picked one', 'Its arrows · its ring']] as [string, string][] : []),
       ...(maya ? [...(live ? [] : [['Move · Turn', 'W · E']] as [string, string][]), ['Frame the picked one', 'F'], ['Frame everything', 'A or Home']] as [string, string][]
@@ -809,7 +843,7 @@ function NavHelp({ nav, live, onClose }: { nav: NavStyle; live: boolean; onClose
   ]
   return (
     <div className="sc-help" role="dialog" aria-label="Moving around the view">
-      <header><b>Moving around ({maya ? 'Maya' : 'Blender'} keys)</b><button className="ed-icon" onClick={onClose} title="Close"><X size={13} /></button></header>
+      <header><b>Moving around ({ctrl === 'buttons' ? 'camera buttons, Maya keys' : maya ? 'Maya' : 'Blender'})</b><button className="ed-icon" onClick={onClose} title="Close"><X size={13} /></button></header>
       {rows.map(([group, items]) => (
         <section key={group}>
           <h5>{group}</h5>

@@ -24,8 +24,7 @@ export type Smart3D = { kind: '3d'; rig: CamRig; moves: CamMovesJson; lens: numb
   /** the clipping planes (m from the camera), when set by hand: nearer and farther than these is not drawn */
   clip?: Clip
 }
-/** cutaway: the walls between the camera and what it looks at are not drawn (View3D's CUT_*) */
-export type Clip = { near?: number; far?: number; cutaway?: boolean }
+export type Clip = { near?: number; far?: number }
 export type Corners = [{ x: number; y: number }, { x: number; y: number }, { x: number; y: number }, { x: number; y: number }]
 export type Smart2D = { kind: '2d'; asset: string; corners: Corners } // tl, tr, br, bl in frame px
 /** A character's stand-in (character.ts): its height (m), colour, head size (heads tall), shoulder width (a share of

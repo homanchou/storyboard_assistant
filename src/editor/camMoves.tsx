@@ -107,14 +107,14 @@ export function stepPad(pad: Pad, m: CamMoves, dx: number, dy: number, depth: nu
 }
 
 /** One camera mode: a click picks it (then a drag in the view does it), a double-click resets its moves. */
-function ModeButton({ pad, on, moves, scene, onPick, onReset }: {
-  pad: Pad; on: boolean; moves: CamMoves; scene: CamScene; onPick: () => void; onReset: () => void
+function ModeButton({ pad, on, moves, scene, disabled, onPick, onReset }: {
+  pad: Pad; on: boolean; moves: CamMoves; scene: CamScene; disabled?: boolean; onPick: () => void; onReset: () => void
 }) {
   const defs = [pad.x, pad.y].filter((d): d is MoveDef => !!d)
   const how = pad.x && pad.y ? `drag left / right to ${pad.x.name.toLowerCase()} (${pad.x.hint}), up / down to ${pad.y.name.toLowerCase()} (${pad.y.hint})`
     : `${defs[0].hint}: drag ${pad.x ? 'left / right' : 'up / down'}`
   return (
-    <button className={`ed-cam-move ${on ? 'on' : ''}`} aria-pressed={on} onClick={onPick} onDoubleClick={onReset}
+    <button className={`ed-cam-move ${on && !disabled ? 'on' : ''}`} aria-pressed={on && !disabled} disabled={disabled} onClick={onPick} onDoubleClick={onReset}
       title={`${pad.name}: click, then drag in the view: ${how} (Shift: fine). Double-click resets it.`}>
       <svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">{pad.glyph}</svg>
       <b>{pad.name}</b>
@@ -124,18 +124,19 @@ function ModeButton({ pad, on, moves, scene, onPick, onReset }: {
 }
 
 /** The camera pane's moves: pick one, then drag in the view. */
-export function CameraControls({ moves, scene, mode, onMode, onMoves }: {
-  moves: CamMoves; scene: CamScene; mode: string; onMode: (name: string) => void; onMoves: (m: CamMoves) => void
+export function CameraControls({ moves, scene, mode, off, onMode, onMoves }: {
+  moves: CamMoves; scene: CamScene; mode: string; off?: string; onMode: (name: string) => void; onMoves: (m: CamMoves) => void
 }) {
   return (
     <>
       <div className="ed-cam-moves">
         {PADS.map((p) => (
-          <ModeButton key={p.name} pad={p} on={mode === p.name} moves={moves} scene={scene} onPick={() => onMode(p.name)}
+          <ModeButton key={p.name} pad={p} on={mode === p.name} moves={moves} scene={scene} disabled={!!off} onPick={() => onMode(p.name)}
             onReset={() => onMoves({ ...moves, ...Object.fromEntries([p.x, p.y].filter((d): d is MoveDef => !!d).map((d) => [d.key, NO_MOVE[d.key]])) })} />
         ))}
       </div>
-      <p className="ed-hint">Pick a move, then drag in the view. Shift: fine. Double-click a move: reset it.</p>
+      <p className="ed-hint">{off ? `The mouse moves the camera as in ${off} (ⓘ: how). Choose Camera buttons to use these.`
+        : 'Pick a move, then drag in the view. Shift: fine. Double-click a move: reset it.'}</p>
     </>
   )
 }

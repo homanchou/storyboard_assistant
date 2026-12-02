@@ -6,7 +6,7 @@
  * Opened when a 3D file is imported, and again from the asset's Scale…; the factor is kept with the asset.
  */
 import { useEffect, useRef, useState } from 'react'
-import { Loader2, RotateCcw, Scissors, X } from 'lucide-react'
+import { Loader2, RotateCcw, X } from 'lucide-react'
 import type { Asset, CharSpec } from './api'
 import { glbOf } from './SceneEditor'
 import { DEFAULT_CHAR, standIn } from './character'
@@ -37,9 +37,6 @@ export default function ModelScaleDialog({ asset, assets, frames, first, onSave,
   const host = useRef<HTMLDivElement>(null)
   const v = useRef<View3D | null>(null)
   const at = useRef<[number, number, number]>([0, 0, 0]) // where the figure stands (m, in the set at scale 1)
-  // the walls between the camera and the figure cut away (a closed room is seen into), on to begin with
-  const [cut, setCut] = useState(true)
-  useEffect(() => { const x = v.current; if (x) { x.clip = { cutaway: cut }; x.draw() } }, [cut, state])
 
   useEffect(() => {
     let stop = false
@@ -125,8 +122,6 @@ export default function ModelScaleDialog({ asset, assets, frames, first, onSave,
           onWheel={(e) => { const x = v.current; if (x) { x.dolly(e.deltaY * 0.0012); x.draw() } }}>
           {state !== 'ready' && <p className="ms-msg">{state === 'loading' ? <><Loader2 size={16} className="ed-spin" /> Opening the set…</> : 'Could not open the set'}</p>}
           <span className="ms-tools">
-            <button className={`ed-btn ${cut ? 'on' : ''}`} aria-pressed={cut} onClick={() => setCut((c) => !c)} disabled={state !== 'ready'}
-              title="Walls between the camera and the middle of the view are not drawn, to see into a closed room"><Scissors size={13} /> Cutaway walls</button>
             <button className="ed-btn" onClick={() => v.current?.home()} disabled={state !== 'ready'} title="Frame the whole set"><RotateCcw size={13} /> Home</button>
           </span>
         </div>
