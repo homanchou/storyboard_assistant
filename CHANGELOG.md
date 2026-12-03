@@ -2,6 +2,18 @@
 
 What changed in each release of Storyboard Assistant. The release build copies a version's section here into its GitHub release notes, so keep each bullet on one line (GitHub shows a line break as a break).
 
+## v0.1.2 (not released yet)
+
+### Updates
+
+- **Check for updates.** The app can update itself: click Check for updates… on the first screen (it reads Update to … when there is a newer version), or in the project menu or the About box. It shows what changed, then Download and install downloads the new version, checks it, closes the app, swaps the new version in and opens it again. No Terminal and no install script; projects and settings are kept. If the app cannot change the folder it is installed in, it says so and nothing changes.
+
+### 3D Scout: the camera
+
+- **Arc and Crane circle what is in the middle of the frame**, also after panning, trucking or dollying: the first thing drawn there (clipped and hidden pieces are skipped), else the floor ahead. The Arc / Crane button shows the crane arm's length.
+- **Drag on a move's button to jog it finely**: 0.1″ or 0.1° a pixel (Shift: a quarter of that). A click still picks the move.
+- A drag in the view moves the camera about twice as far as before, and a quick steady drag a little further; each step is still limited, so a pen flick cannot throw the camera. With a mouse, the pointer is held while dragging, so a drag can go past the edge of the view.
+
 ## v0.1.1 (2026-12-02)
 
 ### 3D Scout: the camera

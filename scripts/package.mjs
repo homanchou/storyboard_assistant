@@ -77,5 +77,8 @@ To install or update:
 
 It copies the app into Applications and opens it. Your projects and settings are kept when you update.
 From then on, open it from Applications or the Dock like any app.
+
+Later versions: in the app, click Check for updates… (on the first screen, or in the project menu).
+It downloads and installs the new version itself, with no Terminal.
 `
 }

@@ -2,8 +2,9 @@
  * About Storyboard Assistant: what it is for, and how far along each aim is. The list is kept by hand: update an
  * aim's status and note when a feature lands.
  */
-import { useEffect } from 'react'
-import { X } from 'lucide-react'
+import { useEffect, useState } from 'react'
+import { RefreshCw, X } from 'lucide-react'
+import { desktopApp } from './Updates'
 
 type Status = 'ready' | 'partly' | 'planned'
 const STATUS: Record<Status, string> = { ready: 'Ready', partly: 'Partly there', planned: 'Not started' }
@@ -31,7 +32,9 @@ const AIMS: { aim: string; status: Status; note: string }[] = [
     note: 'A pressure-sensitive brush with tips: round hard and soft, grainy pencil, charcoal, flat marker and tapering ink, with spacing, size and angle jitter, the angle following the stroke, and pressure on size and opacity. Photoshop brushes (.abr, sampled tips with their spacing and jitter) can be imported and are kept for every project. Dodge and burn lighten or darken shadows, midtones or highlights with the same tips. Not yet: Photoshop\'s texture, dual brush and other brush dynamics, a taper at the end of a stroke, line smoothing, or tidying rough lines into the artist\'s line.' },
 ]
 
-export default function About({ onClose }: { onClose: () => void }) {
+export default function About({ onClose, onUpdates }: { onClose: () => void; onUpdates?: () => void }) {
+  const [version, setVersion] = useState('')
+  useEffect(() => { desktopApp()?.info().then((i) => setVersion(i?.version || '')).catch(() => {}) }, [])
   useEffect(() => {
     const key = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose() }
     window.addEventListener('keydown', key)
@@ -52,6 +55,10 @@ export default function About({ onClose }: { onClose: () => void }) {
             the timeline and the exports. Pictures and models made elsewhere (in an AI chat, Blender, a photo) come in
             as project assets.
           </p>
+          {onUpdates && <p className="about-version">
+            {version && <span>Version {version}</span>}
+            <button onClick={onUpdates}><RefreshCw size={13} /> Check for updates…</button>
+          </p>}
           <p className="about-tally">
             <span className="about-badge ready">{count('ready')} ready</span>
             <span className="about-badge partly">{count('partly')} partly there</span>

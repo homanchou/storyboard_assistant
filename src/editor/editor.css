@@ -1134,3 +1134,25 @@ input.inline-name { font: inherit; min-width: 0; width: 100%; padding: 1px 4px; 
 /* a frame linked to a Photoshop file (photoshop.ts) */
 .ed-pill.psd { color: #31a8ff; border-color: #31a8ff55; cursor: pointer; }
 .ed-pill.psd:hover { background: #31a8ff22; }
+
+/* Check for updates (Updates.tsx) */
+.ed-dialog.up { width: min(600px, 94vw); max-height: 88vh; display: flex; flex-direction: column; }
+.ed-dialog.up .ex-head { margin-bottom: 10px; }
+.ed-dialog p.up-line { display: flex; align-items: center; gap: 8px; color: var(--ed-text); margin: 0 0 12px; }
+.ed-dialog p.up-line.ok svg { color: var(--ed-ok); }
+.ed-dialog p.up-line.bad { color: var(--ed-bad); }
+.up-notes { overflow-y: auto; min-height: 60px; border: 1px solid var(--ed-line); border-radius: 6px; padding: 4px 12px; margin-bottom: 12px; background: var(--ed-bg); font-size: 12px; line-height: 1.45; }
+.up-notes h4 { margin: 10px 0 4px; font-size: 12px; font-weight: 600; }
+.up-notes ul { margin: 0 0 6px; padding-left: 18px; }
+.up-notes li { margin: 3px 0; }
+.ed-dialog .up-notes p { margin: 6px 0; color: var(--ed-text); }
+.up-progress { display: flex; flex-direction: column; gap: 6px; margin-bottom: 12px; color: var(--ed-dim); font-size: 12px; }
+.up-progress progress { width: 100%; height: 8px; accent-color: var(--ed-accent); }
+.ed-dialog p.up-small { font-size: 12px; margin-bottom: 14px; }
+.ed-dialog p.up-small a { color: var(--ed-accent); }
+.ed-dialog-btns button:disabled { opacity: 0.5; cursor: default; }
+.ed-dialog p.about-version { display: flex; align-items: center; gap: 12px; margin: 0 0 12px; color: var(--ed-text); }
+.about-version button { display: inline-flex; align-items: center; gap: 6px; background: var(--ed-panel-2); border: 1px solid var(--ed-line); border-radius: 4px; padding: 4px 10px; }
+.about-version button:hover { border-color: var(--ed-dim); }
+.pp-actions button.pp-update { margin-top: 10px; font-size: 12px; padding: 6px 10px; }
+.pp-actions button.pp-update.new { border-color: var(--ed-accent); color: var(--ed-text); }

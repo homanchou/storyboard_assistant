@@ -37,6 +37,7 @@ import Player, { type PreviewMode } from './Preview'
 import { store, useSize } from './AssetWindow'
 import { Splitter, usePanelSize } from './Splitter'
 import About from './About'
+import Updates, { desktopApp } from './Updates'
 import { installPenDrag } from './penDrag'
 import Filters from './Filters'
 import { shown,
@@ -47,7 +48,7 @@ import { shown,
 import Workspace, { isPaintTool, type Tool } from './Workspace'
 import { inkOnly, ONION_NEXT, ONION_PREV, sameCamera, tweenShot } from './tween'
 import { BrushOptions, useBrushTools } from './BrushPanel'
-import { Flame, SunDim, ExternalLink, Unlink, Camera, ClipboardPaste } from 'lucide-react'
+import { Flame, SunDim, ExternalLink, Unlink, Camera, ClipboardPaste, RefreshCw } from 'lucide-react'
 import { fromPsd, mergePsd, toPsd } from './photoshop'
 import './editor.css'
 
@@ -98,6 +99,7 @@ export default function Editor() {
   const [pickerError, setPickerError] = useState('')
   const [exporting, setExporting] = useState(false)
   const [about, setAbout] = useState(false)
+  const [updates, setUpdates] = useState(false)
   const [filtering, setFiltering] = useState(false) // Image > Filters…
   const [projDlg, setProjDlg] = useState(false) // Project > Project settings…
   const [scaleDlg, setScaleDlg] = useState<{ asset: Asset; docs: FrameDoc[]; first?: boolean } | null>(null) // a 3D asset's scale (first: just imported)
@@ -2186,6 +2188,7 @@ export default function Editor() {
       { label: 'Show project folder', icon: <FolderOpen size={14} />, run: () => api.reveal(p.slug) },
       { label: 'Export timeline…', icon: <Film size={14} />, run: () => setExporting(true) },
       { label: 'About Storyboard Assistant', icon: <Info size={14} />, run: () => setAbout(true) },
+      ...(desktopApp() ? [{ label: 'Check for updates…', icon: <RefreshCw size={14} />, run: () => setUpdates(true) }] : []),
       { label: 'Close project', icon: <LogOut size={14} />, run: closeProject },
     ] })
   }
@@ -2734,7 +2737,8 @@ export default function Editor() {
           onClose={closeWin} onFocus={() => setWinFocus(true)} />
       )}
       {menu && <ContextMenu menu={menu} onClose={closeMenu} />}
-      {about && <About onClose={() => setAbout(false)} />}
+      {about && <About onClose={() => setAbout(false)} onUpdates={desktopApp() ? () => { setAbout(false); setUpdates(true) } : undefined} />}
+      {updates && <Updates onClose={() => setUpdates(false)} />}
       {filtering && doc && active && <Filters doc={doc} layer={active} selection={selection} onClose={() => setFiltering(false)}
         onCopy={(canvas, x, y, name) => setClip({ canvas, x, y, name })}
         onApply={(l, canvas, label) => {

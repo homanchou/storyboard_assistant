@@ -6,7 +6,8 @@
 import { SHAPES, type Shape } from './FrameShape'
 import { ProjectFields } from './ProjectDialog'
 import { useCallback, useEffect, useState } from 'react'
-import { AlertTriangle, ArrowUp, Clapperboard, FileBox, Folder, FolderOpen, FolderPlus, HardDrive, Loader2, Plus, X } from 'lucide-react'
+import { AlertTriangle, ArrowUp, Clapperboard, FileBox, Folder, FolderOpen, FolderPlus, HardDrive, Loader2, Plus, RefreshCw, X } from 'lucide-react'
+import Updates, { desktopApp, useNewerVersion } from './Updates'
 import { api, type DirListing, type ProjectInfo, type RecentProject, type Units } from './api'
 
 const LAST_DIR = 'storyboard.lastDir'
@@ -23,6 +24,8 @@ export default function ProjectPicker({ onOpen, error: outerError }: { onOpen: (
   const [mode, setMode] = useState<'home' | 'new' | 'open'>('home')
   const [error, setError] = useState(outerError || '')
   const [busy, setBusy] = useState(false)
+  const [updates, setUpdates] = useState(false)
+  const newer = useNewerVersion()
 
   useEffect(() => { api.recent().then(setRecent).catch((e) => { setRecent([]); setError(`Project service: ${e.message}`) }) }, [])
   useEffect(() => { if (outerError) setError(outerError) }, [outerError])
@@ -70,6 +73,10 @@ export default function ProjectPicker({ onOpen, error: outerError }: { onOpen: (
               <button className="primary" onClick={() => { setError(''); setMode('new') }}><Plus size={16} /> New project…</button>
               <button onClick={() => { setError(''); setMode('open') }}><FolderOpen size={16} /> Open project…</button>
               <p className="pp-muted">Each project is a folder with a <code>.sba</code> project file, plus its frames, assets and outputs.</p>
+              {desktopApp() && <button className={`pp-update ${newer ? 'new' : ''}`} onClick={() => setUpdates(true)}
+                title={newer ? `Version ${newer} is out: see what changed, and install it` : 'Look for a newer version of the app'}>
+                <RefreshCw size={14} /> {newer ? `Update to ${newer}…` : 'Check for updates…'}
+              </button>}
             </aside>
           </div>
         )}
@@ -82,6 +89,7 @@ export default function ProjectPicker({ onOpen, error: outerError }: { onOpen: (
 
         {mode === 'open' && <OpenProject busy={busy} onCancel={() => setMode('home')} onOpen={(file, dir) => { remember(dir); open(file) }} />}
       </div>
+      {updates && <Updates onClose={() => setUpdates(false)} />}
     </div>
   )
 }

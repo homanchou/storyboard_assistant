@@ -4,11 +4,14 @@
  * second launch brings the first one's window forward), since both would share the same projects and app data.
  *
  * STORYBOARD_DEV_URL (pnpm desktop): load that dev server instead; the service is then the one `pnpm dev` runs.
+ *
+ * Check for updates (in the app's menu and on the first screen) goes through preload.cjs to updater.cjs.
  */
-const { app, BrowserWindow, dialog, shell } = require('electron')
+const { app, BrowserWindow, dialog, ipcMain, shell } = require('electron')
 const net = require('node:net')
 const path = require('node:path')
 const { pathToFileURL } = require('node:url')
+const updater = require('./updater.cjs')
 
 const ROOT = path.join(__dirname, '..')
 let win = null
@@ -49,7 +52,7 @@ function createWindow(url) {
     backgroundColor: '#1e1f22',
     title: 'Storyboard Assistant',
     autoHideMenuBar: true, // (Windows: Alt shows it)
-    webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true },
+    webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true, preload: path.join(__dirname, 'preload.cjs') },
   })
   const local = (u) => u.startsWith(url)
   // links to other sites open in the person's browser, not in the app
@@ -81,8 +84,52 @@ else {
       dialog.showErrorBox('Storyboard Assistant could not start', String(e?.stack || e))
       return app.quit()
     }
+    serveUpdates(url)
     createWindow(url)
+    reportLastUpdate()
     app.on('activate', () => { if (!win && url) createWindow(url) }) // (macOS: the Dock icon clicked with no window)
   })
   app.on('window-all-closed', () => app.quit()) // (the service stops with the app, so quit on macOS too)
+}
+
+/** The update steps the page can ask for (only our own pages). */
+function serveUpdates(url) {
+  let found = null, busy = false
+  const ours = (e) => String(e.senderFrame?.url || '').startsWith(url)
+  const where = () => ({ current: app.getVersion(), platform: process.platform, arch: process.arch })
+  ipcMain.handle('update:info', (e) => ours(e) ? { version: app.getVersion(), canInstall: app.isPackaged && !process.env.STORYBOARD_DEV_URL } : null)
+  ipcMain.handle('update:check', async (e) => {
+    if (!ours(e)) return null
+    found = await updater.check(where())
+    return found
+  })
+  ipcMain.handle('update:install', async (e) => {
+    if (!ours(e) || busy) return false
+    if (!app.isPackaged || process.env.STORYBOARD_DEV_URL) throw new Error('Only the installed app can update itself (this one runs from the source)')
+    if (!found?.newer) throw new Error('Check for updates first')
+    busy = true
+    try {
+      const send = (got, total) => { if (!e.sender.isDestroyed()) e.sender.send('update:progress', { got, total }) }
+      const p = await updater.prepare({ info: found, execPath: process.execPath, platform: process.platform, onProgress: send })
+      updater.start(p, { pid: process.pid, platform: process.platform })
+      setTimeout(() => app.quit(), 300) // (lets the page show "Restarting…")
+      return true
+    } finally { busy = false }
+  })
+}
+
+/** If the last update's swap failed (the old copy was put back), say so once. */
+function reportLastUpdate() {
+  if (!app.isPackaged) return
+  let r = null
+  try { r = updater.lastResult(process.execPath, process.platform) } catch { return }
+  if (r && !r.ok) {
+    dialog.showMessageBox(win, {
+      type: 'warning',
+      message: 'The update could not be installed',
+      detail: `Storyboard Assistant ${app.getVersion()} was kept. Install the new version by hand instead.
+
+${r.log.slice(-1500)}`,
+    })
+  }
 }
