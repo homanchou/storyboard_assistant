@@ -139,9 +139,13 @@ function start(p, { pid, platform }) {
   const script = path.join(p.stage, platform === 'win32' ? 'swap.ps1' : 'swap.sh')
   fs.writeFileSync(script, platform === 'win32' ? SWAP_PS1 : SWAP_SH, { mode: 0o755 })
   const args = [String(pid), p.install, p.fresh, p.stage, log, p.exe]
+  // Windows: PowerShell started straight from here as a detached process has no console and quits at once, so cmd's
+  // `start` gives it its own (minimised, then hidden) and it outlives the app. (Paths cannot hold a ".)
+  const q = (a) => `"${a}"`
   const child = platform === 'win32'
-    ? spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', script, ...args],
-      { detached: true, stdio: 'ignore', windowsHide: true, cwd: path.dirname(p.install) })
+    ? spawn('cmd.exe', ['/d', '/s', '/c', q(['start', '""', '/min', 'powershell.exe', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
+      '-WindowStyle', 'Hidden', '-File', q(script), ...args.map(q)].join(' '))],
+    { detached: true, stdio: 'ignore', windowsHide: true, windowsVerbatimArguments: true, cwd: path.dirname(p.install) })
     : spawn('/bin/bash', [script, ...args], { detached: true, stdio: 'ignore', cwd: path.dirname(p.install) })
   child.unref()
 }
