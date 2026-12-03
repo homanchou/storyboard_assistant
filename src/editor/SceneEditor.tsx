@@ -497,7 +497,9 @@ export default function SceneEditor(props: Props) {
       return
     }
     // (while hiding, a click hides what is under the gizmo too: the gizmo is left alone)
-    if (!cur.current.hiding && x.overGizmo(e.clientX - vr.left, e.clientY - vr.top)) {
+    // (with Arc / Crane picked, a click sets what they circle and a drag does them: over the gizmo too)
+    const circling = cur.current.ctrl === 'buttons' && cur.current.camMode === 'Arc / Crane'
+    if (!cur.current.hiding && !circling && x.overGizmo(e.clientX - vr.left, e.clientY - vr.top)) {
       // the gizmo drags; a plain click on it that doesn't move swaps its arrows and its rings, or picks a character or
       // prop under it (a gizmo often sits over one: a set's at its origin, where a character may stand)
       if (e.button !== 0 || e.altKey || !live) return
@@ -564,7 +566,11 @@ export default function SceneEditor(props: Props) {
       try { el.releasePointerCapture(id) } catch { /* already released */ }
       held.current = false
       if ((orbit ? orbit === 'pick' : button === 0) && !moved) {
-        if (live && cur.current.hiding) { // the object clicked hidden (in the frame's set piece's edits)
+        if (!orbit && isOrbitPad(pad) && !cur.current.hiding) { // what Arc and Crane circle: what was clicked (nothing: the middle of the frame)
+          const name = x.focusAt(x0 - r.left, y0 - r.top)
+          cur.current.props.onStatus(name ? `Arc and Crane circle “${name}” (click empty space, or × on the button, for the middle of the frame)` : 'Arc and Crane circle what is in the middle of the frame')
+        }
+        else if (live && cur.current.hiding) { // the object clicked hidden (in the frame's set piece's edits)
           const o = x.objectAt(x0 - r.left, y0 - r.top)
           if (o) { cur.current.props.onHide?.(o.key, o.path, true); cur.current.props.onStatus(`Hid “${o.name}” (Hidden shows it again)`) }
         }
@@ -723,6 +729,7 @@ export default function SceneEditor(props: Props) {
             {help && <NavHelp ctrl={ctrl} live={!!live} onClose={() => setHelp(false)} />}
             <CameraControls moves={moves} scene={{ depth: x?.rig.dist ?? 5, mm: lens }} mode={camMode} off={ctrl === 'buttons' ? undefined : ctrl === 'maya' ? 'Maya' : 'Blender'}
               arm={x && state === 'ready' && ctrl === 'buttons' ? x.orbitPoint() : null} jog={jog}
+              focus={{ clear: () => { x?.clearFocus(); x?.draw(); tick((n) => n + 1) } }}
               onMode={setCamMode} onMoves={setMoves} />
             <div className="m3-lens-wrap">
               <LensInput mm={lens * moves.zoom} onMm={(mm) => setLens(mm / moves.zoom)} />

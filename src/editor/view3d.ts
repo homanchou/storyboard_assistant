@@ -342,6 +342,9 @@ export class View3D {
     this.scene.add(this.sky, this.camera)
     this.overlay.add(this.box)
     this.box.visible = false
+    this.overlay.add(this.focusBox, this.focusDot)
+    this.focusBox.visible = this.focusDot.visible = false
+    ;(this.focusBox.material as THREE.Material).depthTest = false
     ;(this.box.material as THREE.Material).depthTest = false // (over the sets: the scene's depth is there for the stand-ins)
     this.gizmo = new TransformControls(this.camera, canvas)
     this.gizmo.setSpace('local')
@@ -743,17 +746,56 @@ export class View3D {
   rigJson(): CamRig { return rigOf(this.rig) }
   /** The floor's height (m): where characters stand. */
   floorY() { return this.groundY }
-  setRig(r: CamRig) { this.rig = { yaw: r.yaw, pitch: r.pitch, dist: r.dist, target: new THREE.Vector3(...r.target) }; this.draw() }
+  setRig(r: CamRig) { this.rig = { yaw: r.yaw, pitch: r.pitch, dist: r.dist, target: new THREE.Vector3(...r.target) }; this.clearFocus(); this.draw() }
   /** The shot's camera in the world: position, rotation, vertical fov at the frame's shape. */
   pose(): ShotPose { return this.shotPose && this.throughShot ? this.shotPose : cameraPose(this.rigJson(), this.moves, this.lens, this.aspect) }
 
   private arm: number | null = null // (the crane's arm last found: kept while nothing is in the middle of the frame)
+  // what Arc and Crane circle when one was clicked (instead of what is in the middle of the frame): the spot clicked,
+  // and the piece it is on, outlined
+  private focus: { at: THREE.Vector3; obj: THREE.Object3D; name: string } | null = null
+  private focusBox = new THREE.Box3Helper(new THREE.Box3(), 0xffb020)
+  private focusDot = focusSprite()
+  /** Arc and Crane circle the spot on what is under this point of the view (css px; the near clip and hidden pieces
+   *  are passed through): its name, or null (nothing there: they circle the middle of the frame again). */
+  focusAt(px: number, py: number): string | null {
+    const cam = this.camera
+    cam.updateMatrixWorld()
+    const fwd = new THREE.Vector3(0, 0, -1).applyQuaternion(cam.quaternion)
+    const ray = new THREE.Raycaster()
+    ray.setFromCamera(new THREE.Vector2((px / this.size.w) * 2 - 1, -(py / this.size.h) * 2 + 1), cam)
+    const hits = [...(this.root ? ray.intersectObject(this.root, true) : []), ...ray.intersectObject(this.actors, true)]
+      .filter((h) => isShown(h.object) && (h.object as THREE.Mesh).isMesh && h.point.clone().sub(cam.position).dot(fwd) > cam.near)
+      .sort((a, b) => a.distance - b.distance)
+    const h = hits[0]
+    if (!h) { this.clearFocus(); this.draw(); return null }
+    let o: THREE.Object3D | null = h.object, name = nameOf(h.object)
+    for (; o; o = o.parent) if (o.parent === this.actors) { if (o.name) name = nameOf(o); break } // (a stand-in: its own name)
+    this.focus = { at: h.point.clone(), obj: h.object, name }
+    this.orbitMemo = null
+    this.draw()
+    return name
+  }
+  /** Back to circling what is in the middle of the frame. */
+  clearFocus() { this.focus = null; this.orbitMemo = null; this.focusBox.visible = this.focusDot.visible = false }
+  /** The focus in the overlay: the piece's box and the spot (or nothing, when it has gone or been hidden). */
+  private showFocus() {
+    const f = this.focus
+    if (f && !(isShown(f.obj) && inScene(f.obj))) this.clearFocus()
+    this.focusBox.visible = this.focusDot.visible = !!this.focus
+    if (!this.focus) return
+    this.focusBox.box.setFromObject(this.focus.obj)
+    this.focusDot.position.copy(this.focus.at)
+  }
   private orbitMemo: { key: string; t: number; o: { at: THREE.Vector3; dist: number; kept: boolean } } | null = null
   /** What Arc and Crane circle: what is in the middle of the frame, the first surface drawn there straight along the
    *  view (a set's, a character's or a prop's; what the near clip cuts away and hidden pieces are not drawn, so not
    *  counted); else the floor ahead; else the arm it had (kept). `dist`: the crane's arm, from the camera. */
-  orbitPoint(): { at: THREE.Vector3; dist: number; kept: boolean } {
+  orbitPoint(): { at: THREE.Vector3; dist: number; kept: boolean; name?: string } {
     const p = cameraPose(this.rigJson(), this.moves, this.lens, this.aspect)
+    if (this.focus && isShown(this.focus.obj) && inScene(this.focus.obj)) {
+      return { at: this.focus.at.clone(), dist: p.position.distanceTo(this.focus.at), kept: false, name: this.focus.name }
+    }
     const fwd = new THREE.Vector3(0, 0, -1).applyQuaternion(p.quaternion)
     const key = [...p.position.toArray(), ...p.quaternion.toArray(), this.clip.near ?? -1].map((v) => v.toFixed(5)).join()
     const now = performance.now() // (the same view: the same answer, for a moment; a piece hidden or moved since shows soon after)
@@ -1034,6 +1076,7 @@ export class View3D {
     }
     if (this.xray && !stands && this.actors.children.length) this.drawGhosts()
     this.placeShotRig()
+    this.showFocus()
     r.render(this.overlay, this.camera)
     r.autoClear = true
   }
@@ -1567,6 +1610,20 @@ function minFilter(src: Float32Array, w: number, h: number, r: number) {
 }
 
 function mats(m: THREE.Mesh): THREE.Material[] { return Array.isArray(m.material) ? m.material : [m.material] }
+/** Still in a scene (not taken out with its piece or stand-in). */
+function inScene(o: THREE.Object3D) { let x: THREE.Object3D | null = o; while (x?.parent) x = x.parent; return !!(x as THREE.Scene | null)?.isScene }
+/** The orbit focus's spot: a ring with a dot, a fixed size on screen, over everything. */
+function focusSprite() {
+  const c = document.createElement('canvas'); c.width = c.height = 64
+  const g = c.getContext('2d')!
+  g.strokeStyle = 'rgba(0,0,0,0.6)'; g.lineWidth = 9; g.beginPath(); g.arc(32, 32, 22, 0, Math.PI * 2); g.stroke()
+  g.strokeStyle = '#ffb020'; g.lineWidth = 5; g.beginPath(); g.arc(32, 32, 22, 0, Math.PI * 2); g.stroke()
+  g.fillStyle = '#ffb020'; g.beginPath(); g.arc(32, 32, 5, 0, Math.PI * 2); g.fill()
+  const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: new THREE.CanvasTexture(c), depthTest: false, sizeAttenuation: false, transparent: true }))
+  s.scale.set(0.08, 0.08, 1)
+  s.renderOrder = 10
+  return s
+}
 function isShown(o: THREE.Object3D | null): boolean { for (let x = o; x; x = x.parent) if (!x.visible) return false; return true }
 function opacityAbove(o: THREE.Object3D, root: THREE.Object3D | null) {
   let k = 1

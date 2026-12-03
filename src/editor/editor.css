@@ -1156,3 +1156,9 @@ input.inline-name { font: inherit; min-width: 0; width: 100%; padding: 1px 4px; 
 .about-version button:hover { border-color: var(--ed-dim); }
 .pp-actions button.pp-update { margin-top: 10px; font-size: 12px; padding: 6px 10px; }
 .pp-actions button.pp-update.new { border-color: var(--ed-accent); color: var(--ed-text); }
+
+/* the crane's arm when Arc / Crane circle a piece clicked (camMoves.tsx) */
+.ed-cam-move .ed-cam-arm.picked { color: #ffb020; }
+.ed-cam-move .ed-cam-arm i { font-style: normal; }
+.ed-cam-unfocus { margin-left: 4px; padding: 0 4px; border-radius: 3px; cursor: pointer; }
+.ed-cam-unfocus:hover { background: rgba(255, 255, 255, 0.15); }

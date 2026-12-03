@@ -2,6 +2,14 @@
 
 What changed in each release of Storyboard Assistant. The release build copies a version's section here into its GitHub release notes, so keep each bullet on one line (GitHub shows a line break as a break).
 
+## v0.1.3 (not released yet)
+
+### 3D Scout: the camera
+
+- **Click something to circle it.** With Arc / Crane picked, click a piece of the set, the floor or a stand-in in the view: Arc and Crane then circle that spot (marked with a ring, the piece outlined), not the middle of the frame. The button shows the arm's length and what is circled; click empty space, or × on the button, to go back. A click picks the one piece, not the whole set.
+- Dragging on a move's button also picks that move.
+- Truck, pedestal and dolly go about half as far per drag in the view.
+
 ## v0.1.2 (2026-12-02)
 
 ### Updates

@@ -28,7 +28,7 @@ type MoveDef = {
 const signed = (v: number, unit: string, digits = 0) => `${v > 0 ? '+' : ''}${v.toFixed(digits)}${unit}`
 const metres = (v: number) => `${v > 0 ? '+' : ''}${fmtDist(v)}` // (in the project's units)
 const angle = (lo: number, hi: number) => (v: number, d: number) => THREE.MathUtils.clamp(v + d * 0.25, lo, hi)
-const dist = (v: number, d: number, depth: number) => v + d * depth * 0.004
+const dist = (v: number, d: number, depth: number) => v + d * depth * 0.0018 // (a drag across the view: about the subject's distance)
 // the buttons' jog: a tenth of an inch, a tenth of a degree a pixel
 const JOG_M = 0.00254, JOG_DEG = 0.1
 const jogAngle = (lo: number, hi: number) => (v: number, px: number) => THREE.MathUtils.clamp(v + px * JOG_DEG, lo, hi)
@@ -125,13 +125,14 @@ export function jogPad(pad: Pad, m: CamMoves, dx: number, dy: number, finer = fa
   return out
 }
 
-export type Arm = { dist: number; kept: boolean } // (the crane's arm: what Arc and Crane circle, this far from the camera)
+export type Arm = { dist: number; kept: boolean; name?: string } // (the crane's arm: what Arc and Crane circle, this far from the camera)
 export type Jog = { start: (pad: Pad) => void; move: (pad: Pad, dx: number, dy: number, finer: boolean) => void; end: () => void }
+export type Focus = { clear: () => void } // (Arc and Crane circle a piece clicked: back to the middle of the frame)
 
 /** One camera mode: a click picks it (then a drag in the view does it); a drag on it does it finely (a mouse can keep
  *  going past the edge of the screen); a double-click resets its moves. */
-function ModeButton({ pad, on, moves, scene, arm, disabled, jog, onPick, onReset }: {
-  pad: Pad; on: boolean; moves: CamMoves; scene: CamScene; arm?: Arm | null; disabled?: boolean; jog?: Jog; onPick: () => void; onReset: () => void
+function ModeButton({ pad, on, moves, scene, arm, disabled, jog, focus, onPick, onReset }: {
+  pad: Pad; on: boolean; moves: CamMoves; scene: CamScene; arm?: Arm | null; disabled?: boolean; jog?: Jog; focus?: Focus; onPick: () => void; onReset: () => void
 }) {
   const defs = [pad.x, pad.y].filter((d): d is MoveDef => !!d)
   const how = pad.x && pad.y ? `drag left / right to ${pad.x.name.toLowerCase()} (${pad.x.hint}), up / down to ${pad.y.name.toLowerCase()} (${pad.y.hint})`
@@ -152,6 +153,7 @@ function ModeButton({ pad, on, moves, scene, arm, disabled, jog, onPick, onReset
       if (!going) {
         if (Math.hypot(ev.clientX - x0, ev.clientY - y0) < 3) return
         going = true; jogged.current = true
+        if (!on) onPick() // (the move jogged is the one picked)
         try { el.setPointerCapture(id) } catch { /* (window listeners follow anyway) */ }
         if (mouse) { try { void (el.requestPointerLock() as unknown as Promise<void> | undefined)?.catch?.(() => {}) } catch { /* (no lock: stops at the screen's edge) */ } }
         jog.start(pad)
@@ -179,27 +181,33 @@ function ModeButton({ pad, on, moves, scene, arm, disabled, jog, onPick, onReset
       <svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">{pad.glyph}</svg>
       <b>{pad.name}</b>
       <span>{defs.map((d) => d.show(moves[d.key], scene)).join(' · ')}</span>
-      {crane && arm && <span className="ed-cam-arm" title={arm.kept
-        ? 'The crane\'s arm: nothing is in the middle of the frame, so Arc and Crane keep circling this far ahead'
-        : 'The crane\'s arm: Arc and Crane circle what is in the middle of the frame, this far from the camera'}>
-        Arm {fmtDist(arm.dist)}{arm.kept ? ' (kept)' : ''}</span>}
+      {crane && arm && <span className={`ed-cam-arm ${arm.name ? 'picked' : ''}`} title={arm.name
+        ? `The crane's arm: Arc and Crane circle the spot clicked on “${arm.name}” (outlined in the view), this far from the camera`
+        : arm.kept ? 'The crane\'s arm: nothing is in the middle of the frame, so Arc and Crane keep circling this far ahead'
+        : 'The crane\'s arm: Arc and Crane circle what is in the middle of the frame, this far from the camera. With Arc / Crane picked, click something in the view to circle it instead'}>
+        Arm {fmtDist(arm.dist)}{arm.name ? <> · <i>{arm.name}</i></> : arm.kept ? ' (kept)' : ''}
+        {arm.name && focus && <span className="ed-cam-unfocus" role="button" aria-label="Circle the middle of the frame again"
+          title="Circle what is in the middle of the frame again" onPointerDown={(e) => e.stopPropagation()}
+          onClick={(e) => { e.stopPropagation(); focus.clear() }}>×</span>}
+      </span>}
     </button>
   )
 }
 
 /** The camera pane's moves: pick one, then drag in the view; or drag on one, finely. */
-export function CameraControls({ moves, scene, mode, off, arm, jog, onMode, onMoves }: {
-  moves: CamMoves; scene: CamScene; mode: string; off?: string; arm?: Arm | null; jog?: Jog; onMode: (name: string) => void; onMoves: (m: CamMoves) => void
+export function CameraControls({ moves, scene, mode, off, arm, jog, focus, onMode, onMoves }: {
+  moves: CamMoves; scene: CamScene; mode: string; off?: string; arm?: Arm | null; jog?: Jog; focus?: Focus; onMode: (name: string) => void; onMoves: (m: CamMoves) => void
 }) {
   return (
     <>
       <div className="ed-cam-moves">
         {PADS.map((p) => (
-          <ModeButton key={p.name} pad={p} on={mode === p.name} moves={moves} scene={scene} arm={arm} jog={jog} disabled={!!off} onPick={() => onMode(p.name)}
+          <ModeButton key={p.name} pad={p} on={mode === p.name} moves={moves} scene={scene} arm={arm} jog={jog} focus={focus} disabled={!!off} onPick={() => onMode(p.name)}
             onReset={() => onMoves({ ...moves, ...Object.fromEntries([p.x, p.y].filter((d): d is MoveDef => !!d).map((d) => [d.key, NO_MOVE[d.key]])) })} />
         ))}
       </div>
       <p className="ed-hint">{off ? `The mouse moves the camera as in ${off} (ⓘ: how). Choose Camera buttons to use these.`
+        : mode === 'Arc / Crane' ? 'Drag in the view to circle what is in the middle of the frame, or click something in the view first to circle it (click empty space or × to go back). Shift: fine.'
         : 'Pick a move, then drag in the view; or drag on a move\'s button: fine (0.1″ or 0.1° a pixel). Shift: finer. Double-click a move: reset it.'}</p>
     </>
   )
