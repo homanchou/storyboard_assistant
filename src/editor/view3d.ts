@@ -326,6 +326,8 @@ export class View3D {
   // pictures, cut by the sets, are the frame's layers), keyed by their layers like the set pieces
   private actors = new THREE.Group()
   onPlaced: (key: string, pos: V3, yaw: number, tilt: [number, number]) => void = () => {}
+  /** One object inside a set piece (key) moved or turned with the gizmo: its place in its parent, as the file's path has it. */
+  onPartMoved: (key: string, path: string, e: { pos: V3; quat: [number, number, number, number] }) => void = () => {}
   /** The stand-ins seen through the sets: where a set hides one, its ghost (a tint) is drawn over it, so it is never lost. */
   xray = false
   private ghost = new THREE.MeshBasicMaterial({ color: 0x8b5cf6, transparent: true, opacity: 0.45, depthTest: true, depthFunc: THREE.GreaterDepth,
@@ -353,6 +355,7 @@ export class View3D {
     canvas.addEventListener('pointerup', (e) => { this.upAt = [e.clientX, e.clientY] }, true)
     // a stand-in moved near the floor sticks to it as it is dragged (a magnet; pulled further, it lifts off)
     this.gizmo.addEventListener('objectChange', () => {
+      if (this.selected?.userData.part) { this.followProxy(); this.updateBox(); return }
       const o = this.selected
       if (!o || this.gizmo.mode !== 'translate' || !this.actors.children.includes(o)) return
       if (Math.abs(o.position.y - this.groundY) < FLOOR_SNAP) o.position.y = this.groundY
@@ -362,7 +365,13 @@ export class View3D {
       g.addEventListener('dragging-changed', (e) => {
         this.dragging = !!(e as unknown as { value: boolean }).value
         const o = this.selected
-        if (this.dragging) { this.dragFrom = o ? o.matrix.toArray().join() : null; return }
+        if (this.dragging) {
+          o?.updateMatrixWorld(true)
+          this.dragFrom = o ? o.matrix.toArray().join() : null
+          this.proxyFrom = o?.userData.part ? { p: this.proxy.matrixWorld.clone(), o: o.matrixWorld.clone() } : null
+          return
+        }
+        this.proxyFrom = null
         {
           // a click on the gizmo (it hardly moved): it is put back as it was; the click swaps the gizmo or picks
           // what is under it (SceneEditor)
@@ -370,17 +379,21 @@ export class View3D {
             new THREE.Matrix4().fromArray(this.dragFrom.split(',').map(Number)).decompose(o.position, o.quaternion, o.scale)
             o.updateMatrix()
           }
+          if (o?.userData.part) { o.updateMatrixWorld(true); this.placeProxy() }
           this.updateBox()
           const key = o ? keyOf(o) : null
           if (o && key !== null && o.matrix.toArray().join() !== this.dragFrom) {
             const e = new THREE.Euler().setFromQuaternion(o.quaternion, 'YXZ')
             this.onPlaced(key, o.position.toArray() as V3, e.y, [e.x, e.z])
+          } else if (o && key === null && o.userData.part && o.matrix.toArray().join() !== this.dragFrom) {
+            const { key: pk, path } = o.userData.part as { key: string; path: string }
+            this.onPartMoved(pk, path, { pos: o.position.toArray() as V3, quat: o.quaternion.toArray() as [number, number, number, number] })
           }
           this.onChange()
         }
       })
     }
-    this.overlay.add(this.gizmo.getHelper())
+    this.overlay.add(this.gizmo.getHelper(), this.proxy)
     this.overlay.add(this.actors, new THREE.HemisphereLight(0xffffff, 0x8a8478, 2.2)) // (the stand-ins lit; the gizmo is unlit)
     this.rt = makeTarget(2, 2)
     this.fillRt = new THREE.WebGLRenderTarget(2, 2)
@@ -547,6 +560,36 @@ export class View3D {
       if (o) return keyOf(o)
     }
     return null
+  }
+  /** What a click at a point of the view (css px) picks: a character's or prop's stand-in (its key), or one object of
+   *  a set piece (its piece's key, its path in the piece's file, its name: the anvil, not the whole forge). What the
+   *  near clip cuts away and hidden objects are passed through. Null: nothing there. */
+  pickAt(px: number, py: number): { kind: 'actor'; key: string; name: string } | { kind: 'part'; key: string; path: string; name: string } | null {
+    const cam = this.camera
+    cam.updateMatrixWorld()
+    const fwd = new THREE.Vector3(0, 0, -1).applyQuaternion(cam.quaternion)
+    const ray = new THREE.Raycaster()
+    ray.setFromCamera(new THREE.Vector2((px / this.size.w) * 2 - 1, -(py / this.size.h) * 2 + 1), cam)
+    const hits = [...(this.root ? ray.intersectObject(this.root, true) : []), ...ray.intersectObject(this.actors, true)]
+      .filter((h) => isShown(h.object) && (h.object as THREE.Mesh).isMesh && h.point.clone().sub(cam.position).dot(fwd) > cam.near)
+      .sort((a, b) => a.distance - b.distance)
+    const h = hits[0]
+    if (!h) return null
+    for (let a: THREE.Object3D | null = h.object; a; a = a.parent) if (a.parent === this.actors) return { kind: 'actor', key: a.userData.key as string, name: nameOf(a) }
+    let p: THREE.Object3D | null = h.object
+    while (p && typeof p.userData.piece !== 'string') p = p.parent
+    if (!p) return null
+    const m = movable(h.object, p.children[0])
+    return { kind: 'part', key: p.userData.piece as string, path: this.pathOf(m), name: nameOf(m) }
+  }
+  /** One object of a set piece selected (the gizmo on it: it moves and turns on its own). False: it is not there. */
+  selectPart(key: string, path: string) {
+    const lift = this.piece(key)?.children[0]
+    const o = lift ? byPathIn(lift, path) : null
+    if (!o) { if (this.selected?.userData.part) this.select(null); return false }
+    o.userData.part = { key, path }
+    if (o !== this.selected) this.select(o)
+    return true
   }
   /** The set piece or stand-in with this key selected (the gizmo on it), or none. */
   selectKey(key: string | null) {
@@ -753,7 +796,7 @@ export class View3D {
   private arm: number | null = null // (the crane's arm last found: kept while nothing is in the middle of the frame)
   // what Arc and Crane circle when one was clicked (instead of what is in the middle of the frame): the spot clicked,
   // and the piece it is on, outlined
-  private focus: { at: THREE.Vector3; obj: THREE.Object3D; name: string } | null = null
+  private focus: { at: THREE.Vector3; local: THREE.Vector3; obj: THREE.Object3D; name: string } | null = null
   private focusBox = new THREE.Box3Helper(new THREE.Box3(), 0xffb020)
   private focusDot = focusSprite()
   /** Arc and Crane circle the spot on what is under this point of the view (css px; the near clip and hidden pieces
@@ -771,10 +814,18 @@ export class View3D {
     if (!h) { this.clearFocus(); this.draw(); return null }
     let o: THREE.Object3D | null = h.object, name = nameOf(h.object)
     for (; o; o = o.parent) if (o.parent === this.actors) { if (o.name) name = nameOf(o); break } // (a stand-in: its own name)
-    this.focus = { at: h.point.clone(), obj: h.object, name }
+    h.object.updateWorldMatrix(true, false)
+    this.focus = { at: h.point.clone(), local: h.object.worldToLocal(h.point.clone()), obj: h.object, name }
     this.orbitMemo = null
     this.draw()
     return name
+  }
+  /** The focus where its object is now (it may have been moved since it was clicked). */
+  private focusFollow() {
+    const f = this.focus
+    if (!f) return
+    f.obj.updateWorldMatrix(true, false)
+    f.at.copy(f.obj.localToWorld(f.local.clone()))
   }
   /** Back to circling what is in the middle of the frame. */
   clearFocus() { this.focus = null; this.orbitMemo = null; this.focusBox.visible = this.focusDot.visible = false }
@@ -784,6 +835,7 @@ export class View3D {
     if (f && !(isShown(f.obj) && inScene(f.obj))) this.clearFocus()
     this.focusBox.visible = this.focusDot.visible = !!this.focus
     if (!this.focus) return
+    this.focusFollow()
     this.focusBox.box.setFromObject(this.focus.obj)
     this.focusDot.position.copy(this.focus.at)
   }
@@ -794,6 +846,7 @@ export class View3D {
   orbitPoint(): { at: THREE.Vector3; dist: number; kept: boolean; name?: string } {
     const p = cameraPose(this.rigJson(), this.moves, this.lens, this.aspect)
     if (this.focus && isShown(this.focus.obj) && inScene(this.focus.obj)) {
+      this.focusFollow()
       return { at: this.focus.at.clone(), dist: p.position.distanceTo(this.focus.at), kept: false, name: this.focus.name }
     }
     const fwd = new THREE.Vector3(0, 0, -1).applyQuaternion(p.quaternion)
@@ -1059,6 +1112,7 @@ export class View3D {
   }
 
   render() {
+    if (this.selected?.userData.part && !this.dragging) this.placeProxy() // (moved since: an undo, another view)
     this.place(this.camera, this.size.w / this.size.h, this.size.h / this.border().h)
     this.camera.add(this.head)
     this.camera.updateMatrixWorld()
@@ -1207,6 +1261,32 @@ export class View3D {
     this.draw()
   }
 
+  private movedKey = ''
+  private movedTouched = new Map<string, Set<string>>()
+  /** The objects moved in each frame (by set piece: its moved objects' places) part way (k: 0..1) from one shot's to
+   *  the next's: they glide. Objects neither shot moved go back to where the file has them. */
+  blendMoved(a: Record<string, SceneEdits>, b: Record<string, SceneEdits>, k: number) {
+    const key = JSON.stringify([a, b, Math.round(k * 1000)])
+    if (key === this.movedKey) return
+    this.movedKey = key
+    const v = new THREE.Vector3(), q = new THREE.Quaternion()
+    for (const pk of new Set([...Object.keys(a), ...Object.keys(b), ...this.movedTouched.keys()])) {
+      const lift = this.piece(pk)?.children[0]
+      if (!lift) continue
+      const ea = a[pk] ?? {}, eb = b[pk] ?? {}, touched = this.movedTouched.get(pk) ?? new Set<string>()
+      for (const path of new Set([...Object.keys(ea), ...Object.keys(eb), ...touched])) {
+        const o = byPathIn(lift, path), orig = o?.userData.orig
+        if (!o || !orig) continue
+        const x = ea[path] ?? {}, y = eb[path] ?? {}
+        o.position.fromArray(x.pos ?? orig.pos).lerp(v.fromArray(y.pos ?? orig.pos), k)
+        o.quaternion.fromArray(x.quat ?? orig.quat).slerp(q.fromArray(y.quat ?? orig.quat), k)
+        touched.add(path)
+      }
+      this.movedTouched.set(pk, touched)
+    }
+    this.draw()
+  }
+
   /** The scene's objects part way (k: 0..1) from one shot's edits to the next's: moved ones glide, hidden, shown and
    *  lights switch half way. Nodes neither shot touches stay as the file has them. */
   blendEdits(a: { edits?: SceneEdits; lights?: Record<string, boolean> }, b: { edits?: SceneEdits; lights?: Record<string, boolean> }, k: number) {
@@ -1262,7 +1342,8 @@ export class View3D {
     g.visible = true
     g.position.copy(sp.position)
     g.quaternion.copy(sp.quaternion)
-    const k = Math.min(2, Math.max(0.4, size / 25)) // (the model's size: readable in a room or a city)
+    // (the model's size: readable in a room or a city; and never too small to find from where the view looks)
+    const k = Math.max(Math.min(2, Math.max(0.4, size / 25)), this.camera.position.distanceTo(sp.position) * 0.06)
     for (const c of g.children) if (c.name !== 'frustum') c.scale.setScalar(k)
     const ty = Math.tan(d2r(sp.vfov) / 2), tx = ty * this.aspect, d = Math.min(6, Math.max(1.5, size / 8))
     const c = [[-tx, ty], [tx, ty], [tx, -ty], [-tx, -ty]].map(([x, y]) => [x * d, y * d, -d])
@@ -1313,12 +1394,35 @@ export class View3D {
    *  and on out of it. How far is not capped (the callers cap each step: a flick never throws it far). */
   dolly(step: number) {
     const r = this.rig
+    const before = cameraPose(this.rigJson(), this.moves, this.lens, this.aspect)
     const d = r.dist * Math.exp(step)
     const min = Math.max(0.05, this.bounds.getSize(new THREE.Vector3()).length() / 400)
-    if (d < min) {
-      r.target.addScaledVector(new THREE.Vector3(0, 0, -1).applyQuaternion(this.camera.quaternion), min - d)
-      r.dist = min
-    } else r.dist = d
+    const inward = r.dist - d
+    r.dist = Math.max(min, d)
+    this.slideFrom(before.position, before.quaternion, inward, 0, 0)
+  }
+
+  /** New moves (all but Arc and Crane, which orbitBy turns): dolly, truck and pedestal go from where the camera is,
+   *  along how it points now (dolly along the lens, truck to its own right, pedestal straight up), never along the
+   *  rig's first direction (after a pan or tilt that slid them off to the side). The totals stay the moves' names. */
+  setMoves(next: CamMoves, prev: CamMoves = this.moves) {
+    this.moves = prev
+    const before = cameraPose(this.rigJson(), prev, this.lens, this.aspect).position
+    this.moves = next
+    const di = next.dolly - prev.dolly, dt = next.truck - prev.truck, dp = next.pedestal - prev.pedestal
+    if (di || dt || dp) this.slideFrom(before, cameraPose(this.rigJson(), next, this.lens, this.aspect).quaternion, di, dt, dp)
+  }
+
+  /** The camera `inward` along its lens, `right` to its own right and `up` straight up from `before` (q: how it points),
+   *  wherever the rig's sums would put it: the rig's target takes up the difference. */
+  private slideFrom(before: THREE.Vector3, q: THREE.Quaternion, inward: number, right: number, up: number) {
+    const want = before.clone()
+      .addScaledVector(new THREE.Vector3(0, 0, -1).applyQuaternion(q), inward)
+      .addScaledVector(new THREE.Vector3(1, 0, 0).applyQuaternion(q), right)
+    want.y += up
+    const now = cameraPose(this.rigJson(), this.moves, this.lens, this.aspect).position
+    this.rig.target.add(want.sub(now))
+    this.orbitMemo = null
   }
 
   /** What a pointer press does: a left or middle drag does the camera mode picked in the camera pane ('camera'); a left
@@ -1406,7 +1510,8 @@ export class View3D {
 
   select(o: THREE.Object3D | null) {
     this.selected = o
-    if (o) this.gizmo.attach(o)
+    if (o?.userData.part) { this.placeProxy(); this.gizmo.attach(this.proxy) } // (one object of a set: the gizmo on its middle)
+    else if (o) this.gizmo.attach(o)
     else this.gizmo.detach()
     this.constrain()
     this.updateBox()
@@ -1425,7 +1530,7 @@ export class View3D {
    *  gizmo at a time, the arrows to move or the rings to turn (a click on it swaps them). Neither scales (a set's size
    *  is its asset's, a prop's is typed). */
   private constrain() {
-    const o = this.selected, whole = !!o && keyOf(o) !== null, flat = false
+    const o = this.selected, whole = !!o && (keyOf(o) !== null || !!o.userData.part), flat = false
     this.gizmo.showE = !whole; this.gizmo.showXYZE = !whole // (a whole one's rings: turned upright, or tipped over)
     if (whole) {
       this.gizmo.setMode(this.wholeMode)
@@ -1439,7 +1544,32 @@ export class View3D {
     this.gizmo.showY = !(flat && !turn)
     this.gizmo.setSpace(whole && !turn ? 'world' : 'local')
   }
-  get gizmoMode() { return (this.selected && keyOf(this.selected) !== null ? this.wholeMode : this.gizmo.mode) as GizmoMode }
+  get gizmoMode() { return (this.selected && (keyOf(this.selected) !== null || this.selected.userData.part) ? this.wholeMode : this.gizmo.mode) as GizmoMode }
+  // one object of a set: the gizmo sits on a stand-in at the object's middle (a file's objects often have their origin
+  // far from them: the room's middle), and what the stand-in does, the object does
+  private proxy = new THREE.Object3D()
+  private proxyFrom: { p: THREE.Matrix4; o: THREE.Matrix4 } | null = null
+  private placeProxy() {
+    const o = this.selected
+    if (!o) return
+    const b = new THREE.Box3().setFromObject(o)
+    if (b.isEmpty()) o.getWorldPosition(this.proxy.position)
+    else b.getCenter(this.proxy.position)
+    this.proxy.quaternion.identity()
+    this.proxy.updateMatrixWorld()
+  }
+  /** The object where the gizmo's stand-in has taken it (as it moved and turned since the drag began). */
+  private followProxy() {
+    const o = this.selected, f = this.proxyFrom
+    if (!o?.userData.part || !f || !o.parent) return
+    this.proxy.updateMatrixWorld()
+    const world = this.proxy.matrixWorld.clone().multiply(f.p.clone().invert()).multiply(f.o)
+    const keep = o.scale.clone()
+    o.parent.updateWorldMatrix(true, false)
+    o.parent.matrixWorld.clone().invert().multiply(world).decompose(o.position, o.quaternion, new THREE.Vector3())
+    o.scale.copy(keep)
+    o.updateMatrixWorld(true)
+  }
   private updateBox() {
     const o = this.selected
     this.box.visible = !!o
@@ -1580,6 +1710,16 @@ function nameOf(o: THREE.Object3D) {
   const say = (n: string) => n.replace(/_/g, ' ').trim()
   for (let x: THREE.Object3D | null = o; x && !x.userData.lift; x = x.parent) if (x.name && !/^(mesh|object|node)?[_ .-]?\d*$/i.test(x.name)) return say(x.name)
   return say(o.name) || 'Object'
+}
+
+/** What moves when a surface of a set piece is clicked: its object; or, when that is one part of a mesh made of several
+ *  materials (loaded as a group of meshes of one name: "Anvil", "Anvil_1"), the whole mesh. Never the file's scene. */
+function movable(m: THREE.Object3D, lift: THREE.Object3D | undefined) {
+  const g = m.parent, file = lift?.children[0]
+  const base = (n: string) => n.replace(/_\d+$/, '')
+  if (g && g !== lift && g !== file && g.children.length > 1 && g.children.every((c) => (c as THREE.Mesh).isMesh && !c.children.length)
+    && new Set(g.children.map((c) => base(c.name))).size === 1) return g
+  return m
 }
 
 function byPathIn(base: THREE.Object3D, path: string): THREE.Object3D | null {

@@ -45,13 +45,30 @@ const depthsOf = (x: View3D, pieces: SetPiece[]) => {
   return out
 }
 
+/** Which camera 3D Scout shows: the story's (the frame's shot: the timeline and exports use it), the admin's (one for
+ *  the whole project, to look around and move things without touching the shot), or both side by side. */
+export type CamView = 'story' | 'admin' | 'both'
+type Saved = { rig: { yaw: number; pitch: number; dist: number; target: V3 }; moves: CamMoves; lens: number }
+const adminKey = (project?: string) => `storyboard.adminCam.${project ?? ''}`
+const readAdmin = (project?: string): Saved | null => { try { return JSON.parse(store.get(adminKey(project)) || 'null') } catch { return null } }
+/** One object of a set piece (its layer's key, its path in the piece's file), picked to be moved on its own. */
+export type Part = { key: string; path: string; name: string }
 /** A frame's set piece, as the 3D view loads it (key: its layer). */
 export type SetPiece = { key: string; smart: SmartSet; visible: boolean }
 export const piecesOf = (d: FrameDoc): SetPiece[] =>
   d.layers.flatMap((l) => (l.smart?.kind === 'set' ? [{ key: l.id, smart: l.smart, visible: shown(l, d.layers) }] : []))
+/** A set's object edits as shown in its frame: the shared ones (hidden, ...) with the frame's own moves over them. */
+export const editsOf = (s: SmartSet): SceneEdits => {
+  const out: SceneEdits = { ...s.edits }
+  for (const [path, e] of Object.entries(s.moved ?? {})) out[path] = { ...out[path], ...e }
+  return out
+}
 /** What a live view of a frame's sets is loaded from (places are not: they are set in place). */
 export const piecesLoadKey = (ps: SetPiece[], assets: Asset[]) =>
-  JSON.stringify(ps.filter((p) => p.visible).map((p) => [p.key, p.smart.asset, p.smart.edits, p.smart.lights, assets.find((a) => a.id === p.smart.asset)?.scale ?? 1]))
+  JSON.stringify(ps.filter((p) => p.visible).map((p) => [p.key, p.smart.asset, editsOf(p.smart), p.smart.lights, assets.find((a) => a.id === p.smart.asset)?.scale ?? 1]))
+/** Which frames can share one 3D view in the player: the same sets, wherever their objects were moved in each. */
+export const setsKey = (ps: SetPiece[], assets: Asset[]) =>
+  JSON.stringify(ps.filter((p) => p.visible).map((p) => [p.key, { ...p.smart, moved: undefined }, assets.find((a) => a.id === p.smart.asset)?.scale ?? 1]))
 /** What a picture of a frame's sets depends on. */
 export const piecesKey = (ps: SetPiece[], assets: Asset[]) =>
   JSON.stringify(ps.filter((p) => p.visible).map((p) => [p.key, p.smart, assets.find((a) => a.id === p.smart.asset)?.scale ?? 1]))
@@ -67,7 +84,7 @@ export async function loadSets(x: View3D, pieces: SetPiece[], assets: Asset[]) {
     if (!p.visible || !a?.model) continue
     if (!x.usePiece(p.key, fileKey(a))) await x.addPiece(p.key, (await glbOf(a)).slice(0), a.scale, fileKey(a))
     x.placePiece(p.key, p.smart.pos, p.smart.yaw, p.smart.tilt)
-    x.applyPieceEdits(p.key, p.smart.edits ?? {}, p.smart.lights)
+    x.applyPieceEdits(p.key, editsOf(p.smart), p.smart.lights)
   }
   x.refresh()
 }
@@ -143,6 +160,15 @@ type Props = {
   selected?: string | null // (live) the set piece, character or prop (its layer) with the gizmo on it
   onPick?: (key: string | null) => void // (live) a set piece or stand-in clicked in the view (null: nothing there)
   onPlace?: (key: string, pos: V3, yaw: number, tilt: [number, number]) => void // (live) one moved or turned with the gizmo
+  role?: 'admin' // (live) the admin camera's view: its own camera (kept for the project), the story camera drawn in it
+  projectId?: string
+  camView?: CamView; onCamView?: (v: CamView) => void // (live, 3D Scout) the Story / Admin / Both tabs
+  layout?: 'full' | 'left' | 'right' | 'off' // (where the view goes: all of the main area, a half, or hidden)
+  panel?: boolean // (its panel shown: false when the other view's is)
+  onActivate?: () => void // (a press in the view: its panel is the one shown)
+  part?: Part | null // (live) one object of a set piece with the gizmo on it (the anvil of the forge)
+  onPickPart?: (p: Part | null) => void // (live) one object of a set piece clicked in the view
+  onMovePart?: (key: string, path: string, e: { pos: V3; quat: [number, number, number, number] }, name: string) => void // (live) it moved, in this frame
   onHide?: (key: string, path: string, hidden: boolean) => void // (live) a set piece's object hidden or shown again (its edits, in the frame)
   onShowAll?: () => void // (live) every hidden object of the frame's sets shown again
   onSaveModel: (name: string, glb: ArrayBuffer) => Promise<void>
@@ -164,8 +190,10 @@ export function glbOf(a: Asset) {
 
 export default function SceneEditor(props: Props) {
   const { asset, live, frame } = props
-  const title = live ? 'Camera' : asset?.name ?? '3D' 
+  const admin = props.role === 'admin'
+  const title = admin ? 'Admin camera' : live ? 'Camera' : asset?.name ?? '3D'
   const start = props.start
+  const saved = useRef(admin ? readAdmin(props.projectId) : null)
   const view = useRef<HTMLDivElement>(null)
   const host = useRef<HTMLDivElement>(null)
   const v = useRef<View3D | null>(null)
@@ -173,13 +201,13 @@ export default function SceneEditor(props: Props) {
   const [state, setState] = useState<'loading' | 'ready' | 'error'>('loading')
   const [error, setError] = useState('')
   const [, tick] = useState(0)
-  const [moves, setMoves] = useState<CamMoves>(start ? { ...NO_MOVE, ...start.moves } : { ...NO_MOVE })
+  const [moves, setMoves] = useState<CamMoves>(admin ? { ...NO_MOVE, ...saved.current?.moves } : start ? { ...NO_MOVE, ...start.moves } : { ...NO_MOVE })
   // the camera mode picked in the camera pane: a drag in the view does it (kept for next time)
   const [camMode, setCamMode] = useState<string>(() => { const m = store.get(CAM_MODE); return m && PADS.some((p) => p.name === m) ? m : 'Arc / Crane' })
   useEffect(() => { store.set(CAM_MODE, camMode) }, [camMode])
-  const [lens, setLens] = useState(start?.lens ?? 35)
-  // (the near clip starts at 5 ft, unless the frame's camera has its own, or has it off)
-  const [clip, setClip] = useState<Clip>(clipOf(start?.clip))
+  const [lens, setLens] = useState(admin ? saved.current?.lens ?? 24 : start?.lens ?? 35)
+  // (the near clip starts at 5 ft, unless the frame's camera has its own, or has it off; the admin's: off)
+  const [clip, setClip] = useState<Clip>(admin ? { near: 0 } : clipOf(start?.clip))
   const [aimNear, setAimNear] = useState(false) // (the next click in the view sets the near clip past what is there)
   const [hiding, setHiding] = useState(false) // (live) each click in the view hides the object there, until turned off
   useEffect(() => {
@@ -243,6 +271,11 @@ export default function SceneEditor(props: Props) {
     timer.current = window.setTimeout(commit, 300)
   }
   const commit = () => {
+    if (admin) { // (the admin camera: kept for the project, never the frame's)
+      const x = v.current
+      if (x && cur.current.state === 'ready') store.set(adminKey(props.projectId), JSON.stringify({ rig: x.rigJson(), moves: cur.current.moves, lens: cur.current.lens }))
+      return
+    }
     if (switching.current) return // (the view still shows the frame left: nothing of it goes into the one opened)
     if (cur.current.props.under && !driving.current) return // (under the drawing: only an Alt-drag moves the camera)
     if (held.current) return schedule()
@@ -258,6 +291,7 @@ export default function SceneEditor(props: Props) {
   const revert = () => {
     const x = v.current, st = cur.current.props.start
     if (!x || !st) return
+    if (admin) { showStory(x); setStyle(normStyle(st.style)); tick((n) => n + 1); return }
     committed.current = sig(st)
     x.setRig(st.rig)
     setMoves({ ...NO_MOVE, ...st.moves })
@@ -267,6 +301,13 @@ export default function SceneEditor(props: Props) {
     tick((n) => n + 1)
   }
   useEffect(() => () => window.clearTimeout(timer.current), [])
+  /** (admin) The story camera in the view: a camera with its view cone, where the frame's shot is. */
+  const showStory = (x: View3D) => {
+    const st = cur.current.props.start
+    x.shotPose = st?.cam ? poseOf(st) : null
+    x.throughShot = false
+    x.draw()
+  }
 
   // live: another frame opened (the view is kept for it: going along the timeline is instant). Its sets are loaded only
   // when they differ from the ones in the view; then the view takes its camera.
@@ -308,6 +349,7 @@ export default function SceneEditor(props: Props) {
     view3.setSize(view.current!.clientWidth, view.current!.clientHeight)
     view3.onChange = () => { tick((n) => n + 1); schedule() }
     view3.onPlaced = (key, pos, yaw, tilt) => cur.current.props.onPlace?.(key, pos, yaw, tilt)
+    view3.onPartMoved = (key, path, e) => cur.current.props.onMovePart?.(key, path, e, view3.objectName(key, path) ?? 'Object')
     let stop = false
     ;(async () => {
       try {
@@ -318,7 +360,13 @@ export default function SceneEditor(props: Props) {
         view3.lens = lens
         view3.clip = { ...clip }
         view3.style = style
-        if (start) view3.setRig(start.rig)
+        if (admin) {
+          view3.fill = true
+          if (saved.current) view3.setRig(saved.current.rig)
+          else view3.home()
+          showStory(view3)
+        }
+        else if (start) view3.setRig(start.rig)
         else view3.home()
         setNodes(live ? [] : view3.nodes())
         cur.current.state = 'ready'
@@ -358,7 +406,7 @@ export default function SceneEditor(props: Props) {
   useEffect(() => {
     const x = v.current
     if (!live || !start || !x || state !== 'ready') return
-    if (sig(start) === committed.current) return
+    if (!admin && sig(start) === committed.current) return
     revert()
   }, [start, state]) // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -371,7 +419,7 @@ export default function SceneEditor(props: Props) {
     window.clearTimeout(lazy.current)
     if (props.under && !driving.current) lazy.current = window.setTimeout(syncScene, 400)
     else syncScene()
-  }, [live?.version, live?.doc, state, props.selected, props.under]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [live?.version, live?.doc, state, props.selected, props.under, props.part?.key, props.part?.path]) // eslint-disable-line react-hooks/exhaustive-deps
   const syncScene = () => {
     const x = v.current, { live, selected } = cur.current.props
     if (!x || !live || cur.current.state !== 'ready') return
@@ -379,9 +427,9 @@ export default function SceneEditor(props: Props) {
     const ps = piecesOf(d), now = JSON.stringify(ps.map((p) => [p.key, p.smart.pos, p.smart.yaw, p.smart.tilt]))
     let moved = now !== placed.current // (moved with the gizmo: in place already, but the floor is found again)
     placed.current = now
-    const ed = JSON.stringify(ps.map((p) => [p.key, p.smart.edits ?? {}]))
-    if (ed !== edited3d.current) { // (objects hidden or shown again, or undone)
-      if (edited3d.current) { for (const p of ps) if (x.piece(p.key)) x.setPieceEdits(p.key, p.smart.edits ?? {}); moved = true }
+    const ed = JSON.stringify(ps.map((p) => [p.key, editsOf(p.smart)]))
+    if (ed !== edited3d.current) { // (objects hidden or shown again, moved, or undone)
+      if (edited3d.current) { for (const p of ps) if (x.piece(p.key)) x.setPieceEdits(p.key, editsOf(p.smart)); moved = true }
       edited3d.current = ed
     }
     for (const p of ps) {
@@ -398,7 +446,9 @@ export default function SceneEditor(props: Props) {
       const pose = poseOf(sm)
       x.setActors(d.layers.flatMap((l) => (shown(l, d.layers) && (l.smart?.kind === 'char' || l.smart?.kind === 'prop') ? [{ key: l.id, obj: standIn(l.smart, pose), opacity: l.opacity }] : [])))
     }
-    x.selectKey(selected ?? null)
+    const part = cur.current.props.part
+    if (part && !selected) x.selectPart(part.key, part.path)
+    else x.selectKey(selected ?? null)
     tick((n) => n + 1)
   }
 
@@ -418,7 +468,7 @@ export default function SceneEditor(props: Props) {
     const sm = d && sceneOf(d)?.smart, pose = sm?.kind === '3d' ? poseOf(sm) : null
     // (not the characters' and props' own pictures: those are their stand-ins, which are in the view in 3D already, and
     // a flat copy of them turned with the camera)
-    x.setLayers(!d ? [] : d.layers.filter((l) => shown(l, d.layers) && !l.scene && !isAnchor(l) && l.smart?.kind !== 'set' && l.id !== selected).map((l) => {
+    const all = !d ? [] : d.layers.filter((l) => shown(l, d.layers) && !l.scene && !isAnchor(l) && l.smart?.kind !== 'set' && l.id !== selected).map((l) => {
       // a picture on a card in the world, at its depth as the frame's camera sees it: a moved camera sees it in perspective
       const st = pose ? plant(l, pose, d, l.depth ?? DEFAULT_DEPTH, planeOf(d.layers, l, pose)) : null
       if (st) return { card: st, opacity: l.opacity, front: l.depth === undefined }
@@ -430,7 +480,9 @@ export default function SceneEditor(props: Props) {
       g.setTransform(...l.matrix)
       g.drawImage(l.canvas, 0, 0)
       return { canvas: c, depth: l.depth, opacity: l.opacity }
-    }), d?.height ?? frame.height)
+    })
+    // (the admin camera: only what stands in the world; a flat picture belongs to the story camera's frame)
+    x.setLayers(admin ? all.filter((o) => 'card' in o) : all, d?.height ?? frame.height)
   }
 
   // under the drawing: lined up with it (its zoom and scroll too), and moved by its Alt-drag
@@ -499,7 +551,7 @@ export default function SceneEditor(props: Props) {
     // (while hiding, a click hides what is under the gizmo too: the gizmo is left alone)
     // (with Arc / Crane picked, a click sets what they circle and a drag does them: over the gizmo too)
     const circling = cur.current.ctrl === 'buttons' && cur.current.camMode === 'Arc / Crane'
-    if (!cur.current.hiding && !circling && x.overGizmo(e.clientX - vr.left, e.clientY - vr.top)) {
+    if (!cur.current.hiding && x.overGizmo(e.clientX - vr.left, e.clientY - vr.top)) {
       // the gizmo drags; a plain click on it that doesn't move swaps its arrows and its rings, or picks a character or
       // prop under it (a gizmo often sits over one: a set's at its origin, where a character may stand)
       if (e.button !== 0 || e.altKey || !live) return
@@ -510,8 +562,9 @@ export default function SceneEditor(props: Props) {
         window.removeEventListener('pointermove', move)
         window.removeEventListener('pointerup', up)
         if (far) return
-        const key = x.pickKey(x0 - vr.left, y0 - vr.top)
-        if (key !== null && key !== cur.current.props.selected && x.isActor(key)) cur.current.props.onPick?.(key)
+        const px = x0 - vr.left, py = y0 - vr.top, h = x.pickAt(px, py), { selected, part } = cur.current.props
+        const other = h && (h.kind === 'actor' ? h.key !== selected : !part || h.key !== part.key || h.path !== part.path)
+        if (circling || other) pickIn(x, px, py, circling)
         else { x.toggleGizmo(); setGizmo(x.gizmoMode) }
       }
       window.addEventListener('pointermove', move)
@@ -566,15 +619,11 @@ export default function SceneEditor(props: Props) {
       try { el.releasePointerCapture(id) } catch { /* already released */ }
       held.current = false
       if ((orbit ? orbit === 'pick' : button === 0) && !moved) {
-        if (!orbit && isOrbitPad(pad) && !cur.current.hiding) { // what Arc and Crane circle: what was clicked (nothing: the middle of the frame)
-          const name = x.focusAt(x0 - r.left, y0 - r.top)
-          cur.current.props.onStatus(name ? `Arc and Crane circle “${name}” (click empty space, or × on the button, for the middle of the frame)` : 'Arc and Crane circle what is in the middle of the frame')
-        }
-        else if (live && cur.current.hiding) { // the object clicked hidden (in the frame's set piece's edits)
+        if (live && cur.current.hiding) { // the object clicked hidden (in the frame's set piece's edits)
           const o = x.objectAt(x0 - r.left, y0 - r.top)
           if (o) { cur.current.props.onHide?.(o.key, o.path, true); cur.current.props.onStatus(`Hid “${o.name}” (Hidden shows it again)`) }
         }
-        else if (live) cur.current.props.onPick?.(x.pickKey(x0 - r.left, y0 - r.top))
+        else if (live) pickIn(x, x0 - r.left, y0 - r.top, !orbit && isOrbitPad(pad))
         else {
           const o = x.pick(x0 - r.left, y0 - r.top)
           x.select(o)
@@ -589,6 +638,19 @@ export default function SceneEditor(props: Props) {
     window.addEventListener('pointerup', up)
     window.addEventListener('pointercancel', up)
     window.addEventListener('blur', blur)
+  }
+  /** A click in the view: what is there gets the gizmo (a character, a prop, or one object of a set: the anvil, not the
+   *  forge), and with Arc / Crane picked they circle the spot clicked. Empty space lets go. */
+  const pickIn = (x: View3D, px: number, py: number, circle: boolean) => {
+    const p = cur.current.props, h = x.pickAt(px, py)
+    if (circle) {
+      const name = x.focusAt(px, py)
+      p.onStatus(name ? `Arc and Crane circle “${name}”; its arrows move it (click empty space, or × on the button, for the middle of the frame)` : 'Arc and Crane circle what is in the middle of the frame')
+    }
+    if (!h) { p.onPickPart?.(null); p.onPick?.(null); return }
+    if (h.kind === 'actor') { p.onPickPart?.(null); p.onPick?.(h.key); return }
+    p.onPickPart?.({ key: h.key, path: h.path, name: h.name })
+    if (!circle) p.onStatus(`${h.name}: drag its arrows to move it, click its arrows (without dragging) for rings to turn it (this frame only). Esc lets go`)
   }
   // a drag on a move's button: fine, on the moves as they are (Arc and Crane around what is in the middle of the frame)
   const jogAt = useRef<{ m: CamMoves; at: THREE.Vector3 | null } | null>(null)
@@ -676,7 +738,7 @@ export default function SceneEditor(props: Props) {
       }
       else if (nav === 'blender' && (e.code === 'NumpadAdd' || e.code === 'NumpadSubtract' || k === '=' || k === '-')) { x.dolly(e.code === 'NumpadAdd' || k === '=' ? -0.15 : 0.15); x.draw() }
       else if ((k === 'h' || k === 'delete') && x.selected && !cur.current.props.live) { x.setHidden(x.selected, true); x.select(null) }
-      else if (k === 'escape') { if (cur.current.props.live) cur.current.props.onPick?.(null); else x.select(null) }
+      else if (k === 'escape') { if (cur.current.props.live) { cur.current.props.onPickPart?.(null); cur.current.props.onPick?.(null) } else x.select(null) }
       else done = false
       if (done) { e.preventDefault(); e.stopImmediatePropagation(); schedule() }
     }
@@ -700,15 +762,23 @@ export default function SceneEditor(props: Props) {
 
   return (
     <>
-      {!props.under && <aside className="ed-tools sc-tools">
+      {!props.under && <aside className={`ed-tools sc-tools ${props.panel === false || props.layout === 'off' ? 'sc-off' : ''}`}>
         <header className="sc-head">
           <Box size={14} />
           {live ? <Video size={14} /> : null}
           <b title={title}>{title}</b>
           {!live && <button className="ed-icon" onClick={props.onClose} title="Close"><X size={15} /></button>}
         </header>
+        {props.camView && props.onCamView && <nav className="sc-views" role="tablist" aria-label="Camera">
+          {([['story', 'Story', "The story camera: the frame's shot (the timeline and exports use it)"],
+            ['admin', 'Admin', 'The admin camera: one for the whole project, to look around and move things without touching the story camera'],
+            ['both', 'Both', 'The story and admin cameras side by side, both live']] as const).map(([k, label, tip]) => (
+            <button key={k} role="tab" aria-selected={props.camView === k} className={props.camView === k ? 'on' : ''} onClick={() => props.onCamView!(k)} title={tip}>{label}</button>
+          ))}
+        </nav>}
+        {admin && <p className="ed-hint sc-admin-hint">Moving this camera never changes the frame's shot (the blue camera). Things moved here move in the frame.</p>}
         <nav className="aw-tabs" role="tablist">
-          {([['camera', <Video size={13} key="c" />, 'Camera'], ['style', <Brush size={13} key="s" />, 'Style'], ['objects', live ? <EyeOff size={13} key="o" /> : <ListTree size={13} key="o" />, live ? 'Hidden' : 'Objects']] as const)
+          {([['camera', <Video size={13} key="c" />, 'Camera'], ...(admin ? [] : [['style', <Brush size={13} key="s" />, 'Style'] as const]), ['objects', live ? <EyeOff size={13} key="o" /> : <ListTree size={13} key="o" />, live ? 'Hidden' : 'Objects']] as const)
             .map(([t, icon, label]) => (
             <button key={t} role="tab" aria-selected={tab === t} className={tab === t ? 'on' : ''} onClick={() => setTab(t)} title={t === 'style' ? 'Board style' : label}>{icon} {label}
               {t === 'objects' && (live ? hiddenList.length : edited) ? <em className="aw-edited">{live ? hiddenList.length : edited}</em> : null}</button>
@@ -730,7 +800,10 @@ export default function SceneEditor(props: Props) {
             <CameraControls moves={moves} scene={{ depth: x?.rig.dist ?? 5, mm: lens }} mode={camMode} off={ctrl === 'buttons' ? undefined : ctrl === 'maya' ? 'Maya' : 'Blender'}
               arm={x && state === 'ready' && ctrl === 'buttons' ? x.orbitPoint() : null} jog={jog}
               focus={{ clear: () => { x?.clearFocus(); x?.draw(); tick((n) => n + 1) } }}
-              onMode={setCamMode} onMoves={setMoves} />
+              onMode={setCamMode} onMoves={(n) => { // (a reset: dolly, truck and pedestal go back along the lens as it points now)
+                const x = v.current
+                if (x && state === 'ready') { setMoves(applyMoves(x, cur.current.moves, n, null)); schedule() } else setMoves(n)
+              }} />
             <div className="m3-lens-wrap">
               <LensInput mm={lens * moves.zoom} onMm={(mm) => setLens(mm / moves.zoom)} />
             </div>
@@ -741,9 +814,11 @@ export default function SceneEditor(props: Props) {
               title="Turn on, then click objects in the view to hide them in this frame (a wall, a lamp: each part the model was made of). The Hidden tab shows them again">
               <EyeOff size={14} /> {hiding ? 'Hiding: click objects in the view' : 'Hide objects…'}</button>}
             {hiding && <p className="ed-hint sc-aim-hint">Click an object in the view to hide it in this frame; dragging still moves the camera. Click the button or Esc when done.</p>}
-            {live && <p className="ed-hint">{sel
+            {live && <p className="ed-hint">{sel && props.part && !props.selected
+              ? `${props.part.name} (in ${live.doc.layers.find((l) => l.id === props.part!.key)?.name ?? 'its set'}): drag its arrows in the view to move it, click its arrows (without dragging) for rings to turn it. It moves in this frame only (the bar under the view can do the other frames too). Esc lets go.`
+              : sel
               ? `${live.doc.layers.find((l) => l.id === props.selected)?.name ?? 'It'}: drag its arrows in the view to move it (the up arrow lifts it; near the floor it lands on it), its rings to turn it (the green one: about the upright; the red and blue ones tip it over). Its layers go with it. Esc lets go.`
-              : 'Click a set piece, character or prop in the view (or its layer) to move or turn it.'}</p>}
+              : 'Click anything in the view to move or turn it: a character, a prop, or one object of a set (the whole set: its layer).'}</p>}
             <button className="ed-btn sc-refocus" onClick={() => refocus(x?.selected ?? null)} disabled={state !== 'ready'}
               title={`Bring the camera back to ${x?.selected ? 'the picked piece' : 'the whole scene'}: it frames it and resets the moves (F)`}>
               <LocateFixed size={14} /> Frame {x?.selected ? 'picked piece' : 'scene'}
@@ -812,12 +887,12 @@ export default function SceneEditor(props: Props) {
             title="Add this asset to the open frame as a set piece (where its camera is)"><Layers size={14} /> Add to “{props.openFrame}”</button>}
         </div>}
       </aside>}
-      <main className="ed-main sc-main" onPointerEnter={() => { over.current = true }} onPointerLeave={() => { over.current = false }}>
+      <main className={`ed-main sc-main sc-${props.layout ?? 'full'}`} onPointerDownCapture={() => props.onActivate?.()} onPointerEnter={() => { over.current = true }} onPointerLeave={() => { over.current = false }}>
         <div className="aw-view" ref={view}>
           <div ref={host} className={`aw-3d ${aimNear ? 'sc-aiming' : ''}`} style={{ width: size.w, height: size.h }} onPointerDown={down}
             onContextMenu={(e) => e.preventDefault()} onAuxClick={(e) => e.preventDefault()} onMouseDown={(e) => { if (e.button === 1) e.preventDefault() }} />
-          <div className="aw-border" style={{ left: b.x, top: b.y, width: b.w, height: b.h }} />
-          {live && !props.under && <span className="sc-badge">Live: {live.doc.name}</span>}
+          {!admin && <div className="aw-border" style={{ left: b.x, top: b.y, width: b.w, height: b.h }} />}
+          {live && !props.under && <span className={`sc-badge ${admin ? 'sc-badge-admin' : ''}`}>{admin ? 'Admin camera (not in the timeline)' : props.camView === 'both' ? `Story camera: ${live.doc.name}` : `Live: ${live.doc.name}`}</span>}
           {state !== 'ready' && !props.under && <p className="aw-msg">{state === 'error' ? <span className="ex-error">{error}</span> : <><Loader2 size={18} className="ed-spin" /> Opening {live ? 'the sets' : asset?.name}…</>}</p>}
         </div>
       </main>
@@ -1108,7 +1183,7 @@ function applyMoves(x: View3D, m: CamMoves, out: Partial<CamMoves>, at: THREE.Ve
   const da = out.arc !== undefined ? out.arc - m.arc : 0, dc = out.crane !== undefined ? out.crane - m.crane : 0
   const rest = { ...out }
   delete rest.arc; delete rest.crane
-  x.moves = { ...m, ...rest }
+  x.setMoves({ ...m, ...rest }, m)
   if (at && (da || dc)) x.orbitBy(da, dc, at)
   else if (da || dc) x.moves = { ...x.moves, ...(out.arc !== undefined ? { arc: out.arc } : {}), ...(out.crane !== undefined ? { crane: out.crane } : {}) }
   x.draw()

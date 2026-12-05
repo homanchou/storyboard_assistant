@@ -10,18 +10,19 @@
  */
 import { useEffect, useRef, useState } from 'react'
 import { Box, Camera, ChevronLeft, ChevronRight, Loader2, Pause, Play, X } from 'lucide-react'
-import type { Asset, Project, Smart3D } from './api'
+import type { Asset, Project, SceneEdits, Smart3D } from './api'
 import { composite, ctx2d, sceneOf, shown, DEFAULT_DEPTH, type FrameDoc } from './doc'
 import { plant, planeOf, poseOf, type Pose } from './cards'
 import { View3D, normStyle, type LiveLayer } from './view3d'
-import { loadSets, piecesKey, piecesOf, type SetPiece } from './SceneEditor'
+import { loadSets, piecesOf, setsKey, type SetPiece } from './SceneEditor'
 import { useSize } from './AssetWindow'
 import { fmtTime } from './ExportDialog'
 
 export type PreviewMode = 'animatic' | 'previz'
 type ShotData = {
   id: string; n: number; name: string; start: number; seconds: number; pic: HTMLCanvasElement
-  smart: Smart3D | null; set: string; pieces: SetPiece[]; pose: Pose | null; cards: LiveLayer[]; first: number // (its first card among its set's)
+  smart: Smart3D | null; set: string; pieces: SetPiece[]; moved: Record<string, SceneEdits> // (each set's objects moved in this frame: they glide to the next's)
+  pose: Pose | null; cards: LiveLayer[]; first: number // (its first card among its set's)
   dialogue?: string; action?: string
 }
 const FLY = 1 // s: the camera's flight to the next shot, over the end of a shot (at most half of it)
@@ -67,7 +68,8 @@ export default function Preview({ project, assets, getDoc, startAt, mode: mode0,
           const sm = sceneOf(d)?.smart
           const pieces = piecesOf(d)
           const smart = sm?.kind === '3d' && pieces.some((p) => p.visible && assets.some((a) => a.id === p.smart.asset && a.model)) ? sm : null
-          const set = smart ? piecesKey(pieces, assets) : ''
+          const set = smart ? setsKey(pieces, assets) : ''
+          const moved = Object.fromEntries(pieces.map((p) => [p.key, p.smart.moved ?? {}]))
           const pose = smart && poseOf(smart)
           const cards: LiveLayer[] = []
           if (pose) for (const l of d.layers) {
@@ -77,7 +79,7 @@ export default function Preview({ project, assets, getDoc, startAt, mode: mode0,
           }
           const text = project.frames.find((f) => f.id === id)?.text ?? {}
           const seconds = project.durations[id] ?? 2
-          out.push({ id, n: i + 1, name: d.name, start: at, seconds, pic: composite(d, { background: '#ffffff' }), smart, set, pieces, pose, cards, first: 0,
+          out.push({ id, n: i + 1, name: d.name, start: at, seconds, pic: composite(d, { background: '#ffffff' }), smart, set, pieces, moved, pose, cards, first: 0,
             dialogue: text.dialogue, action: text.action })
           at += seconds
         }
@@ -173,6 +175,7 @@ export default function Preview({ project, assets, getDoc, startAt, mode: mode0,
       const a = s.pose!, b = to.pose!
       x.shotPose = { position: a.position.clone().lerp(b.position, k), quaternion: a.quaternion.clone().slerp(b.quaternion, k), vfov: a.vfov + (b.vfov - a.vfov) * k }
       x.throughShot = through
+      x.blendMoved(s.moved, to.moved, k)
       if (!through && !homed.current.has(s.set)) { homed.current.add(s.set); x.home() }
       x.style = normStyle((k < 0.5 ? s : to).smart!.style)
       const alphas = new Array<number>(shots.filter((z) => z.smart && z.set === s.set).reduce((n, z) => n + z.cards.length, 0)).fill(0)

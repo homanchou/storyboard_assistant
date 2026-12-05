@@ -1162,3 +1162,27 @@ input.inline-name { font: inherit; min-width: 0; width: 100%; padding: 1px 4px; 
 .ed-cam-move .ed-cam-arm i { font-style: normal; }
 .ed-cam-unfocus { margin-left: 4px; padding: 0 4px; border-radius: 3px; cursor: pointer; }
 .ed-cam-unfocus:hover { background: rgba(255, 255, 255, 0.15); }
+
+/* 3D Scout: the story and admin cameras (tabs; side by side in Both) */
+.sc-tools.sc-off, .sc-main.sc-off { display: none; }
+.sc-main.sc-left, .sc-main.sc-right { width: 50%; }
+.sc-main.sc-left { justify-self: start; border-right: 2px solid var(--ed-line); }
+.sc-main.sc-right { justify-self: end; }
+.sc-views { display: flex; gap: 2px; margin: 6px 8px 0; padding: 2px; border-radius: 6px; background: var(--ed-panel-2); }
+.sc-views button { flex: 1; padding: 4px 0; border-radius: 4px; font-size: 12px; color: var(--ed-dim); background: none; }
+.sc-views button.on { background: var(--ed-accent, #3d7eff); color: #fff; }
+.sc-admin-hint { margin: 6px 10px 0; }
+.sc-badge.sc-badge-admin { background: #7a4dd8; }
+
+/* the bar under the 3D view: a move, in this frame only, offered in the other frames */
+.sb-bar { grid-area: main; align-self: end; justify-self: center; z-index: 6; margin-bottom: 14px; max-width: min(640px, calc(100% - 24px));
+  background: var(--ed-panel); border: 1px solid var(--ed-line); border-radius: 8px; box-shadow: 0 4px 18px rgba(0, 0, 0, 0.35); font-size: 12px; }
+.sb-row { display: flex; align-items: center; gap: 8px; padding: 6px 6px 6px 12px; }
+.sb-what { min-width: 0; }
+.sb-share { white-space: nowrap; }
+.sb-done { color: #5fbf7a; display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
+.sb-dim { color: var(--ed-dim); white-space: nowrap; }
+.sb-more { font-size: 12px; width: auto; padding: 0 6px; gap: 2px; display: inline-flex; align-items: center; white-space: nowrap; }
+.sb-list { list-style: none; margin: 0; padding: 4px 8px 8px 12px; border-top: 1px solid var(--ed-line); max-height: 180px; overflow-y: auto; }
+.sb-list li { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 3px 0; }
+.sb-list em { color: var(--ed-dim); font-style: normal; margin-left: 4px; }

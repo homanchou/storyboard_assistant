@@ -1,5 +1,5 @@
 /**
- * Image > Filters…: blur, sharpen, hue / saturation / lightness, desaturate, brightness / contrast and find edges on
+ * Image > Filters…: blur, radial blur (spin / zoom round a centre clicked on the preview), sharpen, hue / saturation / lightness, desaturate, brightness / contrast and find edges on
  * the active layer (inside the lasso selection, when there is one), in a modal with a live preview of the frame.
  *
  * Apply replaces the layer's pixels (one undo step); Copy puts the result on the clipboard as a PNG (Ctrl+V pastes it
@@ -90,6 +90,13 @@ function within(orig: HTMLCanvasElement, filtered: HTMLCanvasElement, selection:
   return out
 }
 
+/** The radial blur's centre (frame px) in the pixels a filter runs on (`toPx`: frame px → those px), as px / py. */
+function withCentre(kind: FilterKind, p: Params, at: Pt, toPx: Mat) {
+  if (kind !== 'radial') return p
+  const [a, b, c, d, e, f] = toPx
+  return { ...p, px: a * at.x + c * at.y + e, py: b * at.x + d * at.y + f }
+}
+
 /** Lengths in the layer's pixels, scaled for a copy of the layer `s` times its size. */
 function scaled(kind: FilterKind, p: Params, s: number) {
   const out = { ...p }
@@ -138,10 +145,19 @@ export default function Filters({ doc, layer, selection, onApply, onCopy, onClos
     return { small, data: imageData(small), s: Math.min(sx, sy), toSmall: mul([sx, 0, 0, sy, 0, 0], invert(layer.matrix)), ps, below, above }
   }, [doc, layer])
   const [result, setResult] = useState<HTMLCanvasElement | null>(null) // the small layer, filtered (in the selection)
+  // the radial blur's centre (frame px): where it was clicked, else the selection's middle, else the frame's
+  const centre = useMemo((): Pt => {
+    if (params.cx >= 0 && params.cy >= 0) return { x: params.cx * doc.width, y: params.cy * doc.height }
+    if (selection?.length) {
+      const xs = selection.map((q) => q.x), ys = selection.map((q) => q.y)
+      return { x: (Math.min(...xs) + Math.max(...xs)) / 2, y: (Math.min(...ys) + Math.max(...ys)) / 2 }
+    }
+    return { x: doc.width / 2, y: doc.height / 2 }
+  }, [params.cx, params.cy, selection, doc.width, doc.height])
 
   // the preview: the newest settings only (a slider dragged while one runs waits for it, then jumps to the latest)
-  const latest = useRef({ kind, params, src })
-  latest.current = { kind, params, src }
+  const latest = useRef({ kind, params, src, centre })
+  latest.current = { kind, params, src, centre }
   const queue = useRef({ running: false, dirty: false })
   useEffect(() => {
     const q = queue.current
@@ -152,9 +168,9 @@ export default function Filters({ doc, layer, selection, onApply, onCopy, onClos
       setWorking(true)
       while (q.dirty && alive.current) {
         q.dirty = false
-        const { kind: k, params: p, src: s } = latest.current
+        const { kind: k, params: p, src: s, centre: at } = latest.current
         try {
-          const out = changes(k, p) ? toCanvas(await runner().run(k, s.data, scaled(k, p, s.s))) : s.small
+          const out = changes(k, p) ? toCanvas(await runner().run(k, s.data, withCentre(k, scaled(k, p, s.s), at, s.toSmall))) : s.small
           if (alive.current) setResult(within(s.small, out, selection, s.toSmall))
         } catch (e) { if (alive.current) setNote(`Preview failed: ${(e as Error).message}`) }
       }
@@ -184,15 +200,24 @@ export default function Filters({ doc, layer, selection, onApply, onCopy, onClos
     x.drawImage(original || !result ? small : result, 0, 0)
     x.restore()
     if (!alone) x.drawImage(above, 0, 0)
-
-  }, [src, result, alone, original, doc.width, doc.height, layer])
+    if (kind === 'radial') { // the centre: a ring and a cross
+      const cx = centre.x * ps, cy = centre.y * ps, r = Math.max(6, cv.width / 90)
+      for (const [col, lw] of [['rgba(0,0,0,0.6)', 4], ['#ffb020', 2]] as const) {
+        x.strokeStyle = col; x.lineWidth = lw
+        x.beginPath(); x.arc(cx, cy, r, 0, Math.PI * 2)
+        x.moveTo(cx - r * 2, cy); x.lineTo(cx - r * 0.5, cy); x.moveTo(cx + r * 0.5, cy); x.lineTo(cx + r * 2, cy)
+        x.moveTo(cx, cy - r * 2); x.lineTo(cx, cy - r * 0.5); x.moveTo(cx, cy + r * 0.5); x.lineTo(cx, cy + r * 2)
+        x.stroke()
+      }
+    }
+  }, [src, result, alone, original, doc.width, doc.height, layer, kind, centre])
 
   // full size, for Apply and Copy (kept, so Copy then Apply works it out once)
   const full = useRef<{ key: string; canvas: Promise<HTMLCanvasElement> } | null>(null)
   const fullResult = () => {
-    const key = `${kind}|${JSON.stringify(params)}`
+    const key = `${kind}|${JSON.stringify(params)}|${centre.x},${centre.y}`
     if (full.current?.key !== key) {
-      const k = kind, p = params
+      const k = kind, p = withCentre(kind, params, centre, invert(layer.matrix))
       const canvas = (async () => {
         if (!changes(k, p)) return layer.canvas
         const out = toCanvas(await runner().run(k, imageData(layer.canvas), p))
@@ -273,6 +298,16 @@ export default function Filters({ doc, layer, selection, onApply, onCopy, onClos
   const set = (key: string, v: number) => setAll((a) => ({ ...a, [kind]: { ...defaults(kind), ...a[kind], [key]: v } }))
   const info = FILTERS.find((f) => f.kind === kind)!
   const isDefault = info.controls.every((c) => params[c.key] === c.def)
+  const radial = kind === 'radial'
+  /** (radial) The centre where the preview was pressed or dragged. */
+  const aim = (e: React.PointerEvent<HTMLDivElement>) => {
+    const cv = view.current
+    if (!cv) return
+    const r = cv.getBoundingClientRect()
+    if (!r.width || !r.height) return
+    const fx = Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)), fy = Math.max(0, Math.min(1, (e.clientY - r.top) / r.height))
+    setAll((a) => ({ ...a, radial: { ...defaults('radial'), ...a.radial, cx: +fx.toFixed(4), cy: +fy.toFixed(4) } }))
+  }
   const asset = doc.kind === 'assets'
   return (
     <div className="ed-modal" onMouseDown={(e) => { if (e.target === e.currentTarget && !busy) onClose() }}>
@@ -291,7 +326,7 @@ export default function Filters({ doc, layer, selection, onApply, onCopy, onClos
             </div>
             <p className="ed-hint">{info.hint}</p>
             <div className="flt-controls">
-              {info.controls.filter((c) => !c.when || c.when(params)).map((c) => c.check ? (
+              {info.controls.filter((c) => !c.hidden && (!c.when || c.when(params))).map((c) => c.check ? (
                 <label key={c.key} className="ed-check" title={c.title}>
                   <input type="checkbox" checked={!!params[c.key]} onChange={(e) => set(c.key, e.target.checked ? 1 : 0)} /> {c.label}
                 </label>
@@ -306,6 +341,12 @@ export default function Filters({ doc, layer, selection, onApply, onCopy, onClos
                 </label>
               ))}
             </div>
+            {radial && <div className="flt-centre">
+              <span>Centre: {params.cx >= 0 ? `${Math.round(params.cx * 100)}% across, ${Math.round(params.cy * 100)}% down` : selection ? 'the middle of the selection' : 'the middle of the frame'}.
+                {' '}Click or drag on the picture to move it.</span>
+              {params.cx >= 0 && <button className="ed-btn" onClick={() => setAll((a) => ({ ...a, radial: { ...defaults('radial'), ...a.radial, cx: -1, cy: -1 } }))}
+                title={`Back to the middle of the ${selection ? 'selection' : 'frame'}`}>Middle</button>}
+            </div>}
             <button className="ed-btn" onClick={() => setAll((a) => ({ ...a, [kind]: defaults(kind) }))} disabled={isDefault}
               title="Back to this filter's starting settings (double-click a slider resets just that one)"><RotateCcw size={14} /> Reset</button>
             <p className="ed-hint">
@@ -322,8 +363,9 @@ export default function Filters({ doc, layer, selection, onApply, onCopy, onClos
             </div>
           </div>
           <div className="flt-main">
-            <div className="flt-view" title="Hold the mouse down to see the original"
-              onPointerDown={(e) => { e.currentTarget.setPointerCapture(e.pointerId); setOriginal(true) }}
+            <div className={`flt-view ${radial ? 'flt-aim' : ''}`} title={radial ? 'Click or drag to put the blur\'s centre' : 'Hold the mouse down to see the original'}
+              onPointerDown={(e) => { e.currentTarget.setPointerCapture(e.pointerId); if (radial) aim(e); else setOriginal(true) }}
+              onPointerMove={(e) => { if (radial && e.buttons) aim(e) }}
               onPointerUp={() => setOriginal(false)} onPointerCancel={() => setOriginal(false)}>
               <canvas ref={view} aria-label={`Preview: ${filterLabel(kind)}`} />
               {working && <Loader2 size={16} className="spin flt-working" />}
@@ -331,7 +373,9 @@ export default function Filters({ doc, layer, selection, onApply, onCopy, onClos
             </div>
             <div className="flt-viewbar">
               <label className="ed-check"><input type="checkbox" checked={alone} onChange={(e) => setAlone(e.target.checked)} /> The layer alone</label>
-              <span className="ed-hint">Hold the mouse on the picture to see the original</span>
+              {radial ? <button className="ed-btn" onPointerDown={(e) => { e.currentTarget.setPointerCapture(e.pointerId); setOriginal(true) }}
+                onPointerUp={() => setOriginal(false)} onPointerCancel={() => setOriginal(false)} title="Hold to see the original">Hold: original</button>
+                : <span className="ed-hint">Hold the mouse on the picture to see the original</span>}
             </div>
           </div>
         </div>

@@ -2,6 +2,23 @@
 
 What changed in each release of Storyboard Assistant. The release build copies a version's section here into its GitHub release notes, so keep each bullet on one line (GitHub shows a line break as a break).
 
+## v0.1.4 (not released yet)
+
+### 3D Scout: the camera
+
+- **Every move follows the camera's own direction.** Dolly goes along the lens and truck along the camera's sideways line, also after panning, tilting or arcing, and also with the mouse wheel and the Blender / Maya mouse moves. Before, dolly and truck slid off sideways after a few other moves.
+- **Two cameras.** The story camera is the one the timeline and exports use, one per frame, as before. The new admin camera is one camera for the whole project: it stays where you left it from frame to frame and never shows in the timeline. Tabs over the view switch between Story, Admin and Both (side by side, both live). The admin view shows the story camera as a camera shape with its view cone.
+
+### 3D Scout: moving objects
+
+- **Move one object of a set** (the anvil, a wall) with the same arrows used to pick what the camera circles: click it, drag its arrows; click its arrows without dragging for rings to turn it. Esc lets go; Undo takes it back.
+- A move changes this frame only (the usual way: duplicate a frame, then move things in the copy). A bar under the view then offers **Also in the other frames**, without stopping you: keep moving, and earlier moves stay in its list to carry over later.
+- The player glides moved objects from one frame to the next.
+
+### Storyboarding: filters
+
+- **Radial blur (spin / zoom)**, like Photoshop's: Spin smears along circles round a centre, Zoom along lines out from it; use either or both. Click or drag on the preview to put the centre (Middle puts it back). With a lasso selection it blurs inside the selection only, centred on the selection.
+
 ## v0.1.3 (2026-12-03)
 
 ### 3D Scout: the camera

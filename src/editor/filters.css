@@ -20,3 +20,7 @@
 .flt-tag { position: absolute; top: 8px; left: 8px; background: rgba(0, 0, 0, 0.7); color: #fff; font-size: 11px; padding: 2px 6px; border-radius: 3px; }
 .flt-viewbar { display: flex; align-items: center; gap: 14px; flex: none; }
 .flt-viewbar .ed-hint { margin: 0; }
+
+.flt-view.flt-aim { cursor: crosshair; }
+.flt-centre { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--ed-dim); margin-bottom: 8px; }
+.flt-centre span { flex: 1; }

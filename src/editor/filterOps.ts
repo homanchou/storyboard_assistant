@@ -6,7 +6,7 @@
  * fringe into its edges.
  */
 
-export type FilterKind = 'blur' | 'sharpen' | 'hsl' | 'desaturate' | 'levels' | 'edges'
+export type FilterKind = 'blur' | 'radial' | 'sharpen' | 'hsl' | 'desaturate' | 'levels' | 'edges'
 export type Params = Record<string, number> // a checkbox is 0 or 1
 
 export type Control = {
@@ -15,12 +15,19 @@ export type Control = {
   check?: boolean // a checkbox instead of a slider
   px?: boolean // a length in the layer's pixels (scaled down with the preview)
   when?: (p: Params) => boolean // only shown when this holds
+  hidden?: boolean // set another way (the radial blur's centre: a click on the preview)
   title?: string
 }
 
 export const FILTERS: { kind: FilterKind; label: string; hint: string; controls: Control[] }[] = [
   { kind: 'blur', label: 'Gaussian blur', hint: 'Softens the layer evenly.', controls: [
     { key: 'radius', label: 'Radius', def: 4, min: 0, max: 100, step: 0.5, unit: 'px', px: true },
+  ] },
+  { kind: 'radial', label: 'Radial blur (spin / zoom)', hint: 'Blurs round a centre, as Photoshop’s Radial Blur: Spin smears along circles round it (a wheel, a twirl), Zoom along lines out from it (rushing in). Use either or both. Click the picture to put the centre.', controls: [
+    { key: 'spin', label: 'Spin', def: 12, min: 0, max: 90, unit: '°', title: 'How far round the centre each point is smeared (Photoshop’s Spin)' },
+    { key: 'zoom', label: 'Zoom', def: 0, min: 0, max: 100, unit: '%', title: 'How far in and out from the centre each point is smeared (Photoshop’s Zoom)' },
+    { key: 'cx', label: 'Centre across', def: -1, hidden: true }, // (frame: 0..1; -1: the selection's middle, else the frame's)
+    { key: 'cy', label: 'Centre down', def: -1, hidden: true },
   ] },
   { kind: 'sharpen', label: 'Sharpen (unsharp mask)', hint: 'Crisper edges: each pixel pushed away from its blurred surroundings.', controls: [
     { key: 'amount', label: 'Amount', def: 100, min: 0, max: 500, unit: '%' },
@@ -56,6 +63,7 @@ export const defaults = (k: FilterKind): Params =>
 export function changes(k: FilterKind, p: Params) {
   switch (k) {
     case 'blur': return p.radius > 0
+    case 'radial': return p.spin > 0 || p.zoom > 0
     case 'sharpen': return p.amount > 0
     case 'hsl': return !!(p.hue || p.sat || p.light)
     case 'desaturate': return p.amount > 0
@@ -67,6 +75,7 @@ export function changes(k: FilterKind, p: Params) {
 export function describe(k: FilterKind, p: Params) {
   switch (k) {
     case 'blur': return `Gaussian blur ${p.radius} px`
+    case 'radial': return `Radial blur${p.spin ? `, spin ${p.spin}°` : ''}${p.zoom ? `, zoom ${p.zoom}%` : ''}`
     case 'sharpen': return `Sharpen ${p.amount}%, ${p.radius} px`
     case 'hsl': return `Hue ${p.hue}°, saturation ${p.sat}, lightness ${p.light}`
     case 'desaturate': return `Desaturate${p.amount < 100 ? ` ${p.amount}%` : ''}`
@@ -79,6 +88,7 @@ export function describe(k: FilterKind, p: Params) {
 export function runFilter(kind: FilterKind, data: Uint8ClampedArray, w: number, h: number, p: Params): Uint8ClampedArray {
   switch (kind) {
     case 'blur': return blur(data, w, h, p.radius)
+    case 'radial': return radial(data, w, h, p.spin, p.zoom, p.px, p.py)
     case 'sharpen': return sharpen(data, w, h, p.amount / 100, p.radius, p.threshold)
     case 'hsl': return hsl(data, p.hue, p.sat / 100, p.light / 100)
     case 'desaturate': return desaturate(data, p.amount / 100)
@@ -154,6 +164,56 @@ function blur(data: Uint8ClampedArray, w: number, h: number, radius: number) {
     out[k + 1] = ps[1][i] * s
     out[k + 2] = ps[2][i] * s
     out[k + 3] = a
+  }
+  return out
+}
+
+// --- radial blur: each pixel the average of the picture along its circle round the centre (spin) and its line out from
+// it (zoom), both at once when both are set; bilinear samples, more of them the longer the path (up to RADIAL_MAX)
+const RADIAL_MAX = 96
+/** spin: degrees round; zoom: % in and out; (cx, cy): the centre, in these pixels. */
+export function radial(data: Uint8ClampedArray, w: number, h: number, spin: number, zoom: number, cx: number, cy: number) {
+  const n = w * h, ps = planes(data, n)
+  const out = new Uint8ClampedArray(data.length)
+  const a = (spin * Math.PI) / 180, z = zoom / 100
+  const tables = new Map<number, { c: Float64Array; s: Float64Array; k: Float64Array }>()
+  const table = (m: number) => {
+    let t = tables.get(m)
+    if (!t) {
+      t = { c: new Float64Array(m), s: new Float64Array(m), k: new Float64Array(m) }
+      for (let i = 0; i < m; i++) { const u = m > 1 ? i / (m - 1) - 0.5 : 0; t.c[i] = Math.cos(u * a); t.s[i] = Math.sin(u * a); t.k[i] = 1 + u * z }
+      tables.set(m, t)
+    }
+    return t
+  }
+  const [P0, P1, P2, P3] = ps, W1 = w - 1, H1 = h - 1
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const i = y * w + x, o = i * 4
+      const dx = x - cx, dy = y - cy, r = Math.hypot(dx, dy)
+      const m = Math.min(RADIAL_MAX, Math.ceil((r * (a + z)) / 1.2))
+      if (m < 2) { out[o] = data[o]; out[o + 1] = data[o + 1]; out[o + 2] = data[o + 2]; out[o + 3] = data[o + 3]; continue }
+      const t = table(m)
+      let r0 = 0, g0 = 0, b0 = 0, a0 = 0
+      for (let j = 0; j < m; j++) {
+        const k = t.k[j]
+        let sx = cx + (dx * t.c[j] - dy * t.s[j]) * k, sy = cy + (dx * t.s[j] + dy * t.c[j]) * k
+        sx = sx < 0 ? 0 : sx > W1 ? W1 : sx
+        sy = sy < 0 ? 0 : sy > H1 ? H1 : sy
+        const x0 = sx | 0, y0 = sy | 0, x1 = x0 < W1 ? x0 + 1 : x0, y1 = y0 < H1 ? y0 + 1 : y0
+        const fx = sx - x0, fy = sy - y0
+        const i00 = y0 * w + x0, i10 = y0 * w + x1, i01 = y1 * w + x0, i11 = y1 * w + x1
+        const w00 = (1 - fx) * (1 - fy), w10 = fx * (1 - fy), w01 = (1 - fx) * fy, w11 = fx * fy
+        r0 += P0[i00] * w00 + P0[i10] * w10 + P0[i01] * w01 + P0[i11] * w11
+        g0 += P1[i00] * w00 + P1[i10] * w10 + P1[i01] * w01 + P1[i11] * w11
+        b0 += P2[i00] * w00 + P2[i10] * w10 + P2[i01] * w01 + P2[i11] * w11
+        a0 += P3[i00] * w00 + P3[i10] * w10 + P3[i01] * w01 + P3[i11] * w11
+      }
+      const al = a0 / m
+      if (al <= 0.01) continue
+      const s = 255 / al / m
+      out[o] = r0 * s; out[o + 1] = g0 * s; out[o + 2] = b0 * s; out[o + 3] = al
+    }
   }
   return out
 }

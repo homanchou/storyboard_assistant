@@ -40,7 +40,8 @@ export type SmartChar = { kind: 'char'; asset: string; spec: CharSpec; stance: S
 export type SmartProp = { kind: 'prop'; asset: ''; size: V3; pos: V3; yaw?: number; tilt?: Tilt; object?: string }
 /** A set piece in a frame: a 3D asset standing in the frame's world, its floor at pos (m), turned by yaw (radians),
  *  with its objects' edits and lights (paths and keys as in its own file). */
-export type SmartSet = { kind: 'set'; asset: string; pos: V3; yaw: number; tilt?: Tilt; edits: SceneEdits; lights: Record<string, boolean>; object?: string }
+export type SmartSet = { kind: 'set'; asset: string; pos: V3; yaw: number; tilt?: Tilt; edits: SceneEdits; lights: Record<string, boolean>; object?: string
+  moved?: SceneEdits } // (moved: objects of the set moved or turned in this frame only (pos, quat), over the shared edits)
 /** (object: the scene object it is a keyframe of, when that is not its layer's id: see objects.ts) */
 /** A set piece, character or prop of the project's scene: its latest name and smart, and each frame it is in. */
 export type SceneObject = { id: string; kind: 'set' | 'char' | 'prop'; name: string; smart: SmartChar | SmartProp | SmartSet
