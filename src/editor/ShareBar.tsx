@@ -11,13 +11,13 @@ import type { V3 } from './api'
 export type MoveEntry = {
   id: string
   at: number // when (ms)
-  kind: 'part' | 'set' // one object of a set (the anvil), or the whole set piece
-  object: string // the scene object (objects.ts) it belongs to
+  kind: 'part' | 'set' // objects of sets (the anvil; Shift-click: several), or a whole set piece
+  objects: string[] // the scene objects (objects.ts) it belongs to
   frame: string; frameName: string // the frame it was moved in
-  name: string // what moved
+  name: string // what moved ("Anvil", "3 objects")
   set: string // the set piece's name
-  path?: string; quat?: [number, number, number, number] // (part) its path in the set's file, its turn
-  pos: V3; yaw?: number; tilt?: [number, number] // its place: a part's in its parent, a set's on the floor
+  parts?: { object: string; path: string; pos: V3; quat: [number, number, number, number] }[] // (part) each object: its path in its set's file, its place in its parent
+  pos?: V3; yaw?: number; tilt?: [number, number] // (set) its place on the floor
   others: number | null // other frames with the object (null: not known yet)
   shared?: number // carried over to this many frames
 }

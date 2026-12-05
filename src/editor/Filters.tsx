@@ -64,8 +64,8 @@ class Runner {
   }
 }
 
-// the last filter and settings used, to start from next time
-let last: { kind: FilterKind; params: Partial<Record<FilterKind, Params>> } = { kind: 'blur', params: {} }
+// the last filter used, to start on next time (its settings start at nothing, to dial in each time)
+let last: { kind: FilterKind } = { kind: 'blur' }
 
 const toCanvas = (img: ImageData) => {
   const c = newCanvas(img.width, img.height)
@@ -113,7 +113,7 @@ export default function Filters({ doc, layer, selection, onApply, onCopy, onClos
   onClose: () => void
 }) {
   const [kind, setKind] = useState<FilterKind>(last.kind)
-  const [all, setAll] = useState<Partial<Record<FilterKind, Params>>>(last.params)
+  const [all, setAll] = useState<Partial<Record<FilterKind, Params>>>({})
   const params = useMemo(() => ({ ...defaults(kind), ...all[kind] }), [kind, all])
   const [alone, setAlone] = useState(false) // the layer by itself, or the frame
   const [original, setOriginal] = useState(false) // holding the mouse on the preview
@@ -127,7 +127,7 @@ export default function Filters({ doc, layer, selection, onApply, onCopy, onClos
     alive.current = true
     return () => { alive.current = false; runnerRef.current?.dispose(); runnerRef.current = null }
   }, [])
-  useEffect(() => { last = { kind, params: all } }, [kind, all])
+  useEffect(() => { last = { kind } }, [kind])
 
   // the layer, smaller, to preview on; and the frame's other layers at the preview's size
   const src = useMemo(() => {

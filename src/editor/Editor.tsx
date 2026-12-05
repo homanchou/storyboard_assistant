@@ -23,8 +23,9 @@ import ModelScaleDialog from './ModelScaleDialog'
 import ArchiveDialog from './ArchiveDialog'
 import AssetWindow, { type WindowOpen } from './AssetWindow'
 import { bake, planeOf, poseOf } from './cards'
-import SceneEditor, { piecesKey, piecesOf, shootSets, type CamView, type Part, type SceneBus, type Shot } from './SceneEditor'
+import SceneEditor, { piecesKey, piecesOf, shootSets, storyLink, type CamView, type Part, type SceneBus, type Shot } from './SceneEditor'
 import ShareBar, { type MoveEntry } from './ShareBar'
+import type { PartMove } from './view3d'
 import type { View3D } from './view3d'
 import { betaOn } from './beta'
 import type { CamDragMode } from './Workspace'
@@ -173,7 +174,8 @@ export default function Editor() {
   // 3D Scout: one object of a set picked to move on its own (the anvil, not the forge); the session's moves (the bar
   // under the view offers each in the other frames); which camera the view shows: the story's (the frame's shot), the
   // admin's (one for the project, to look around and move things without touching the shot), or both side by side
-  const [part, setPart] = useState<Part | null>(null)
+  const [parts, setParts] = useState<Part[]>([]) // objects of sets selected in 3D Scout (Shift-click: several)
+  const part = parts[0] ?? null
   const [moveLog, setMoveLog] = useState<MoveEntry[]>([])
   const [sharing, setSharing] = useState<string | null>(null)
   const [camView, setCamView] = useState<CamView>(() => { const v = store.get('storyboard.camView'); return v === 'admin' || v === 'both' ? v : 'story' })
@@ -458,8 +460,8 @@ export default function Editor() {
 
   // --- layer operations --------------------------------------------------------------------------------------------
   const active = doc?.layers.find((l) => l.id === doc.activeId) ?? null
-  useEffect(() => { if (active && isGroup(active)) setPart(null) }, [active?.id]) // eslint-disable-line react-hooks/exhaustive-deps
-  useEffect(() => { setPart((p) => (p && doc?.layers.some((l) => l.id === p.key) ? p : null)) }, [doc?.id]) // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (active && isGroup(active)) setParts([]) }, [active?.id]) // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { setParts((ps) => ps.filter((p) => doc?.layers.some((l) => l.id === p.key))) }, [doc?.id]) // eslint-disable-line react-hooks/exhaustive-deps
   const changed = (layer?: Layer, pixels = true) => {
     if (layer) { if (pixels) layer.dirty = true; layer.bounds = null }
     bump()
@@ -1872,7 +1874,7 @@ export default function Editor() {
       await restage(d)
     } catch (e) { setStatus(`Could not redraw the sets: ${(e as Error).message}`) }
     changed(l)
-    logMove(d, l, { kind: 'set', name: l.name, pos, yaw, tilt })
+    if (isObject(l)) logMove(d, { kind: 'set', name: l.name, set: l.name, objects: [objectOf(l)], pos, yaw, tilt })
   }
   /** A set piece to a new place in a frame (any frame), the drawings inside it along. */
   const setPlace = async (d: FrameDoc, l: Layer, pos: V3, yaw: number, tilt?: [number, number]) => {
@@ -1894,36 +1896,44 @@ export default function Editor() {
       }
     }
   }
-  /** One object of a set piece moved or turned in 3D Scout: in this frame only (its `moved`); the bar under the view
-   *  offers it in the other frames. */
-  const movePart = async (key: string, path: string, e: { pos: V3; quat: [number, number, number, number] }, name: string) => {
+  /** Objects of set pieces moved or turned in 3D Scout (one drag: all the selected ones): in this frame only (their
+   *  `moved`), one undo; the bar under the view offers it in the other frames. */
+  const movePart = async (list: (PartMove & { name: string })[]) => {
     const d = docRef.current
-    const l = d?.layers.find((x) => x.id === key)
-    if (!d || l?.smart?.kind !== 'set') return
+    if (!d) return
+    const ms = list.flatMap((m) => { const l = d.layers.find((x) => x.id === m.key); return l?.smart?.kind === 'set' ? [{ ...m, l }] : [] })
+    if (!ms.length) return
+    const name = ms.length === 1 ? ms[0].name : `${ms.length} objects`
     pushUndo(`Move ${name}`)
-    l.smart = { ...l.smart, moved: { ...l.smart.moved, [path]: { pos: e.pos, quat: e.quat } } }
+    for (const m of ms) if (m.l.smart?.kind === 'set') m.l.smart = { ...m.l.smart, moved: { ...m.l.smart.moved, [m.path]: { pos: m.pos, quat: m.quat } } }
     try { await restage(d) } catch (err) { setStatus(`Could not redraw the sets: ${(err as Error).message}`) }
-    changed(l)
-    logMove(d, l, { kind: 'part', name, path, pos: e.pos, quat: e.quat })
+    for (const l of new Set(ms.map((m) => m.l))) changed(l)
+    const items = ms.filter((m) => isObject(m.l)).map((m) => ({ object: objectOf(m.l), path: m.path, pos: m.pos, quat: m.quat }))
+    const sets = [...new Set(ms.map((m) => m.l.name))]
+    logMove(d, { kind: 'part', name, set: sets.length === 1 ? sets[0] : 'these sets', objects: [...new Set(items.map((q) => q.object))], parts: items })
     setStatus(`Moved ${name} in this frame`)
   }
-  /** One object of a set picked in the view (or none): the whole piece is let go. */
-  const pickPart = (p: Part | null) => {
-    setPart(p)
+  /** One object of a set picked in the view (or none): the whole piece is let go. add (Shift-click): it joins the
+   *  selected objects, or leaves them if it was one. */
+  const pickPart = (p: Part | null, add = false) => {
+    const same = (q: Part) => !!p && q.key === p.key && q.path === p.path
+    if (add && p) setParts((ps) => (ps.some(same) ? ps.filter((q) => !same(q)) : [...ps, p]))
+    else setParts(p ? [p] : [])
     const d = docRef.current, a = d?.layers.find((l) => l.id === d.activeId)
     if (p && d && a && isGroup(a)) { d.activeId = sceneOf(d)?.id ?? d.activeId; bump() }
   }
   /** A move for the bar under the view: how many other frames have the object, found as it shows. */
-  const logMove = (d: FrameDoc, l: Layer, m: Pick<MoveEntry, 'kind' | 'name' | 'path' | 'pos' | 'quat' | 'yaw' | 'tilt'>) => {
+  const logMove = (d: FrameDoc, m: Omit<MoveEntry, 'id' | 'at' | 'frame' | 'frameName' | 'others' | 'shared'>) => {
     const p = projectRef.current
-    if (!p || !isObject(l)) return
-    const o = objectOf(l), id = uid()
-    // (the same object moved again in the same frame: the newer move takes the older one's place)
-    setMoveLog((log) => [{ ...m, id, at: Date.now(), object: o, frame: d.id, frameName: d.name, set: l.name, others: null },
-      ...log.filter((x) => !(x.object === o && x.frame === d.id && x.kind === m.kind && x.path === m.path))].slice(0, 12))
+    if (!p || !m.objects.length) return
+    const id = uid()
+    // (the same objects moved again in the same frame: the newer move takes the older one's place)
+    const what = (x: typeof m) => x.kind + ':' + (x.parts ? x.parts.map((q) => q.object + '/' + q.path).sort().join('|') : x.objects.join('|'))
+    setMoveLog((log) => [{ ...m, id, at: Date.now(), frame: d.id, frameName: d.name, others: null },
+      ...log.filter((x) => !(x.frame === d.id && what(x) === what(m)))].slice(0, 12))
     api.objects(p.slug).then((all) => {
       setObjects(all)
-      const n = new Set(all.find((x) => x.id === o)?.frames.map((f) => f.frame).filter((f) => f !== d.id)).size
+      const n = new Set(all.filter((x) => m.objects.includes(x.id)).flatMap((x) => x.frames.map((f) => f.frame)).filter((f) => f !== d.id)).size
       setMoveLog((log) => log.map((x) => (x.id === id ? { ...x, others: n } : x)))
     }).catch(() => {})
   }
@@ -1936,17 +1946,18 @@ export default function Editor() {
       await flushSave()
       await shareJob.current
       const all = await api.objects(p.slug)
-      const ids = new Set((all.find((x) => x.id === e.object)?.frames.map((f) => f.frame) ?? []).filter((f) => f !== e.frame))
+      const ids = new Set(all.filter((x) => e.objects.includes(x.id)).flatMap((x) => x.frames.map((f) => f.frame)).filter((f) => f !== e.frame))
       let n = 0
       for (const fid of ids) {
         const d = await loadDoc(p.slug, fid), here = docRef.current === d
-        const ls = d.layers.filter((l) => l.smart?.kind === 'set' && objectOf(l) === e.object)
+        const ls = d.layers.filter((l) => l.smart?.kind === 'set' && e.objects.includes(objectOf(l)))
         if (!ls.length) continue
         if (here) pushUndo(`Move ${e.name}`)
         for (const l of ls) {
           if (l.smart?.kind !== 'set') continue
-          if (e.kind === 'part' && e.path && e.quat) l.smart = { ...l.smart, moved: { ...l.smart.moved, [e.path]: { pos: e.pos, quat: e.quat } } }
-          else if (e.kind === 'set') await setPlace(d, l, e.pos, e.yaw ?? 0, e.tilt)
+          const mine = (e.parts ?? []).filter((q) => q.object === objectOf(l))
+          if (e.kind === 'part' && mine.length) l.smart = { ...l.smart, moved: { ...l.smart.moved, ...Object.fromEntries(mine.map((q) => [q.path, { pos: q.pos, quat: q.quat }])) } }
+          else if (e.kind === 'set' && e.pos) await setPlace(d, l, e.pos, e.yaw ?? 0, e.tilt)
         }
         await restage(d).catch(() => null)
         if (here) changed()
@@ -2133,6 +2144,7 @@ export default function Editor() {
   // shows while the drag goes (the drawn layers on it as in 3D Scout); the frame takes the new view when it ends (one
   // undo step, saved).
   const sceneBus = useRef<SceneBus | null>(null)
+  const camLink = useRef(storyLink()).current // the story camera, live, into the admin view
   const [peek, setPeek] = useState(false)
   const camDragTo = (phase: 'start' | 'move' | 'end', mode: CamDragMode, dx = 0, dy = 0) => {
     const b = sceneBus.current
@@ -2572,26 +2584,26 @@ export default function Editor() {
             onDuration={setDuration} pics={standIns === 'frame' ? undefined : bare} />
         </main>
       </> : <>
-        {scene3d && <SceneEditor key={scene3d.key} under={!!underStage} focus={focus} bus={sceneBus} asset={scene3d.asset} assets={assets} live={scene3d.live} start={scene3d.start} preload={projectSets}
+        {scene3d && <SceneEditor key={scene3d.key} under={!!underStage} focus={focus} bus={sceneBus} link={camLink} asset={scene3d.asset} assets={assets} live={scene3d.live} start={scene3d.start} preload={projectSets}
           {...(sceneStage?.live ? { camView, onCamView: pickView, layout: camView === 'admin' ? 'off' as const : camView === 'both' ? 'left' as const : 'full' as const,
             panel: camView === 'story' || (camView === 'both' && activeView === 'story'), onActivate: () => setActiveView('story') } : {})}
-          part={sceneStage?.live ? part : null} onPickPart={(p) => pickPart(p)} onMovePart={movePart}
+          part={sceneStage?.live ? part : null} more={sceneStage?.live ? parts.slice(1) : []} onPickPart={(p, add) => pickPart(p, add)} onMovePart={movePart}
           frame={{ width: project.frameWidth, height: project.frameHeight }}
           openFrame={!scene3d.live && doc?.kind === 'frames' ? short(doc.name, 22) : null}
           onCommit={(s) => sceneCommit(scene3d.live!.doc.id, s)} onNewFrame={(s) => sceneNewFrame(s, scene3d.live?.doc)}
           onUseInFrame={() => { const a = scene3d.asset; setStage(null); if (a) addSet(a) }}
           selected={scene3d.live && !underStage && !part && active && isGroup(active) ? active.id : null}
-          onPick={(key) => { if (key) setPart(null); const d = docRef.current, l = key ? d?.layers.find((x) => x.id === key) : null; if (d && l && d.activeId !== l.id) { d.activeId = l.id; bump() } else if (d && !key && active && isGroup(active)) { d.activeId = sceneOf(d)?.id ?? d.activeId; bump() } }}
+          onPick={(key) => { if (key) setParts([]); const d = docRef.current, l = key ? d?.layers.find((x) => x.id === key) : null; if (d && l && d.activeId !== l.id) { d.activeId = l.id; bump() } else if (d && !key && active && isGroup(active)) { d.activeId = sceneOf(d)?.id ?? d.activeId; bump() } }}
           onPlace={(key, pos, yaw, tilt) => { const l = docRef.current?.layers.find((x) => x.id === key); if (!l) return; if (l.smart?.kind === 'set') placeSet(l, pos, yaw, tilt); else placeAnchor(l, pos, yaw, tilt) }}
           onHide={(key, path, hidden) => { hideInSet(key, path, hidden) }} onShowAll={() => { hideInSet(null, null, false) }}
           onSaveModel={saveModel} onStatus={setStatus} onClose={() => { if (stage) setStage(null); else setTab('board') }} />}
-        {sceneStage?.live && project && camView !== 'story' && <SceneEditor key="admin" role="admin" projectId={project.id} asset={null} assets={assets} live={sceneStage.live}
+        {sceneStage?.live && project && camView !== 'story' && <SceneEditor key="admin" role="admin" link={camLink} projectId={project.id} asset={null} assets={assets} live={sceneStage.live}
           start={sceneStage.start} preload={projectSets} frame={{ width: project.frameWidth, height: project.frameHeight }} openFrame={null}
           camView={camView} onCamView={pickView} layout={camView === 'both' ? 'right' : 'full'} panel={camView === 'admin' || activeView === 'admin'}
           onActivate={() => setActiveView('admin')}
           onCommit={() => {}} onNewFrame={() => {}} onUseInFrame={() => {}}
-          selected={!part && active && isGroup(active) ? active.id : null} part={part} onPickPart={(p) => pickPart(p)} onMovePart={movePart}
-          onPick={(key) => { if (key) setPart(null); const d = docRef.current, l = key ? d?.layers.find((x) => x.id === key) : null; if (d && l && d.activeId !== l.id) { d.activeId = l.id; bump() } else if (d && !key && active && isGroup(active)) { d.activeId = sceneOf(d)?.id ?? d.activeId; bump() } }}
+          selected={!part && active && isGroup(active) ? active.id : null} part={part} more={parts.slice(1)} onPickPart={(p, add) => pickPart(p, add)} onMovePart={movePart}
+          onPick={(key) => { if (key) setParts([]); const d = docRef.current, l = key ? d?.layers.find((x) => x.id === key) : null; if (d && l && d.activeId !== l.id) { d.activeId = l.id; bump() } else if (d && !key && active && isGroup(active)) { d.activeId = sceneOf(d)?.id ?? d.activeId; bump() } }}
           onPlace={(key, pos, yaw, tilt) => { const l = docRef.current?.layers.find((x) => x.id === key); if (!l) return; if (l.smart?.kind === 'set') placeSet(l, pos, yaw, tilt); else placeAnchor(l, pos, yaw, tilt) }}
           onHide={(key, path, hidden) => { hideInSet(key, path, hidden) }} onShowAll={() => { hideInSet(null, null, false) }}
           onSaveModel={saveModel} onStatus={setStatus} onClose={() => {}} />}

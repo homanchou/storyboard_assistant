@@ -21,16 +21,16 @@ export type Control = {
 
 export const FILTERS: { kind: FilterKind; label: string; hint: string; controls: Control[] }[] = [
   { kind: 'blur', label: 'Gaussian blur', hint: 'Softens the layer evenly.', controls: [
-    { key: 'radius', label: 'Radius', def: 4, min: 0, max: 100, step: 0.5, unit: 'px', px: true },
+    { key: 'radius', label: 'Radius', def: 0, min: 0, max: 100, step: 0.5, unit: 'px', px: true },
   ] },
   { kind: 'radial', label: 'Radial blur (spin / zoom)', hint: 'Blurs round a centre, as Photoshop’s Radial Blur: Spin smears along circles round it (a wheel, a twirl), Zoom along lines out from it (rushing in). Use either or both. Click the picture to put the centre.', controls: [
-    { key: 'spin', label: 'Spin', def: 12, min: 0, max: 90, unit: '°', title: 'How far round the centre each point is smeared (Photoshop’s Spin)' },
+    { key: 'spin', label: 'Spin', def: 0, min: 0, max: 90, unit: '°', title: 'How far round the centre each point is smeared (Photoshop’s Spin)' },
     { key: 'zoom', label: 'Zoom', def: 0, min: 0, max: 100, unit: '%', title: 'How far in and out from the centre each point is smeared (Photoshop’s Zoom)' },
     { key: 'cx', label: 'Centre across', def: -1, hidden: true }, // (frame: 0..1; -1: the selection's middle, else the frame's)
     { key: 'cy', label: 'Centre down', def: -1, hidden: true },
   ] },
   { kind: 'sharpen', label: 'Sharpen (unsharp mask)', hint: 'Crisper edges: each pixel pushed away from its blurred surroundings.', controls: [
-    { key: 'amount', label: 'Amount', def: 100, min: 0, max: 500, unit: '%' },
+    { key: 'amount', label: 'Amount', def: 0, min: 0, max: 500, unit: '%' },
     { key: 'radius', label: 'Radius', def: 2, min: 0.5, max: 50, step: 0.5, unit: 'px', px: true },
     { key: 'threshold', label: 'Threshold', def: 0, min: 0, max: 64, title: 'Leave differences smaller than this alone (keeps flat areas and paper grain smooth)' },
   ] },
@@ -40,14 +40,14 @@ export const FILTERS: { kind: FilterKind; label: string; hint: string; controls:
     { key: 'light', label: 'Lightness', def: 0, min: -100, max: 100 },
   ] },
   { kind: 'desaturate', label: 'Desaturate', hint: 'Grey, by each colour\'s brightness.', controls: [
-    { key: 'amount', label: 'Amount', def: 100, min: 0, max: 100, unit: '%' },
+    { key: 'amount', label: 'Amount', def: 0, min: 0, max: 100, unit: '%' },
   ] },
   { kind: 'levels', label: 'Brightness / Contrast', hint: 'Lighter or darker; more or less contrast.', controls: [
     { key: 'brightness', label: 'Brightness', def: 0, min: -100, max: 100 },
     { key: 'contrast', label: 'Contrast', def: 0, min: -100, max: 100 },
   ] },
   { kind: 'edges', label: 'Find edges', hint: 'The picture\'s outlines as lines (Sobel): a start for tracing, or a hand-drawn look.', controls: [
-    { key: 'strength', label: 'Line strength', def: 250, min: 25, max: 1000, unit: '%', title: 'How dark (or bright) a line gets for the same edge' },
+    { key: 'strength', label: 'Line strength', def: 0, min: 0, max: 1000, unit: '%', title: 'How dark (or bright) a line gets for the same edge' },
     { key: 'smooth', label: 'Smoothing', def: 1, min: 0, max: 8, step: 0.5, unit: 'px', px: true, title: 'Blur before finding edges: fewer, softer lines from noise and texture' },
     { key: 'clean', label: 'Clean up', def: 8, min: 0, max: 60, unit: '%', title: 'Drop the faintest lines' },
     { key: 'invert', label: 'Dark lines on white (hand drawn)', def: 1, check: true },
@@ -68,7 +68,7 @@ export function changes(k: FilterKind, p: Params) {
     case 'hsl': return !!(p.hue || p.sat || p.light)
     case 'desaturate': return p.amount > 0
     case 'levels': return !!(p.brightness || p.contrast)
-    case 'edges': return true
+    case 'edges': return p.strength > 0
   }
 }
 /** A short description for undo and the status line: "Gaussian blur 4 px". */

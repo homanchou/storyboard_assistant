@@ -252,6 +252,7 @@ void main() { if (vW.y <= floorTop) discard; gl_FragColor = vec4(0.0); }`
 export type LiveLayer = { canvas: HTMLCanvasElement; depth?: number; opacity: number }
   | { card: { corners: V3[]; src: HTMLCanvasElement }; opacity: number; front?: boolean } // (front: no depth, in front of everything)
 /** A camera in the world: position, rotation, vertical fov (degrees). */
+export type PartMove = { key: string; path: string; pos: V3; quat: [number, number, number, number] }
 export type ShotPose = { position: THREE.Vector3; quaternion: THREE.Quaternion; vfov: number }
 
 function makeTarget(w: number, h: number) {
@@ -311,6 +312,7 @@ export class View3D {
   style: StyleJson = { ...DEFAULT_STYLE }
   selected: THREE.Object3D | null = null
   onChange: () => void = () => {} // the camera, selection or an object changed (for the panel)
+  onRendered: () => void = () => {} // after each picture of the view (a camera move shows in it)
   // the player (Preview.tsx): the shot's camera, set directly. Through it (throughShot), or from the view's own camera
   // (free: its rig, moved with the mouse) with the shot's camera drawn as a model with its frustum
   shotPose: ShotPose | null = null
@@ -327,7 +329,7 @@ export class View3D {
   private actors = new THREE.Group()
   onPlaced: (key: string, pos: V3, yaw: number, tilt: [number, number]) => void = () => {}
   /** One object inside a set piece (key) moved or turned with the gizmo: its place in its parent, as the file's path has it. */
-  onPartMoved: (key: string, path: string, e: { pos: V3; quat: [number, number, number, number] }) => void = () => {}
+  onPartMoved: (moves: PartMove[]) => void = () => {} // objects of sets moved (one drag: all the selected ones)
   /** The stand-ins seen through the sets: where a set hides one, its ghost (a tint) is drawn over it, so it is never lost. */
   xray = false
   private ghost = new THREE.MeshBasicMaterial({ color: 0x8b5cf6, transparent: true, opacity: 0.45, depthTest: true, depthFunc: THREE.GreaterDepth,
@@ -364,11 +366,12 @@ export class View3D {
       g.addEventListener('change', () => this.draw())
       g.addEventListener('dragging-changed', (e) => {
         this.dragging = !!(e as unknown as { value: boolean }).value
-        const o = this.selected
+        const o = this.selected, group = this.group()
         if (this.dragging) {
-          o?.updateMatrixWorld(true)
+          for (const g of group) g.updateMatrixWorld(true)
           this.dragFrom = o ? o.matrix.toArray().join() : null
-          this.proxyFrom = o?.userData.part ? { p: this.proxy.matrixWorld.clone(), o: o.matrixWorld.clone() } : null
+          this.dragFroms = group.map((g) => g.matrix.clone())
+          this.proxyFrom = o?.userData.part ? { p: this.proxy.matrixWorld.clone(), o: group.map((g) => g.matrixWorld.clone()) } : null
           return
         }
         this.proxyFrom = null
@@ -376,18 +379,21 @@ export class View3D {
           // a click on the gizmo (it hardly moved): it is put back as it was; the click swaps the gizmo or picks
           // what is under it (SceneEditor)
           if (o && this.dragFrom && Math.hypot(this.upAt[0] - this.downAt[0], this.upAt[1] - this.downAt[1]) < 4) {
-            new THREE.Matrix4().fromArray(this.dragFrom.split(',').map(Number)).decompose(o.position, o.quaternion, o.scale)
-            o.updateMatrix()
+            group.forEach((g, i) => {
+              const m = this.dragFroms[i]
+              if (m) { m.decompose(g.position, g.quaternion, g.scale); g.updateMatrix() }
+            })
           }
-          if (o?.userData.part) { o.updateMatrixWorld(true); this.placeProxy() }
+          if (o?.userData.part) { for (const g of group) g.updateMatrixWorld(true); this.placeProxy() }
           this.updateBox()
           const key = o ? keyOf(o) : null
           if (o && key !== null && o.matrix.toArray().join() !== this.dragFrom) {
             const e = new THREE.Euler().setFromQuaternion(o.quaternion, 'YXZ')
             this.onPlaced(key, o.position.toArray() as V3, e.y, [e.x, e.z])
-          } else if (o && key === null && o.userData.part && o.matrix.toArray().join() !== this.dragFrom) {
-            const { key: pk, path } = o.userData.part as { key: string; path: string }
-            this.onPartMoved(pk, path, { pos: o.position.toArray() as V3, quat: o.quaternion.toArray() as [number, number, number, number] })
+          } else if (o && key === null && o.userData.part) {
+            const moves = group.flatMap((g, i): PartMove[] => g.userData.part && this.dragFroms[i] && !g.matrix.equals(this.dragFroms[i])
+              ? [{ ...(g.userData.part as { key: string; path: string }), pos: g.position.toArray() as V3, quat: g.quaternion.toArray() as PartMove['quat'] }] : [])
+            if (moves.length) this.onPartMoved(moves)
           }
           this.onChange()
         }
@@ -583,14 +589,29 @@ export class View3D {
     return { kind: 'part', key: p.userData.piece as string, path: this.pathOf(m), name: nameOf(m) }
   }
   /** One object of a set piece selected (the gizmo on it: it moves and turns on its own). False: it is not there. */
-  selectPart(key: string, path: string) {
-    const lift = this.piece(key)?.children[0]
-    const o = lift ? byPathIn(lift, path) : null
-    if (!o) { if (this.selected?.userData.part) this.select(null); return false }
-    o.userData.part = { key, path }
-    if (o !== this.selected) this.select(o)
+  selectPart(key: string, path: string) { return this.selectParts([{ key, path }]) }
+  /** Objects of set pieces selected (Shift-click adds one): one gizmo at the middle of them all moves and turns them
+   *  together. The first is the main one. False: none of them is there. */
+  selectParts(list: { key: string; path: string }[]) {
+    const os = list.flatMap((p) => {
+      const lift = this.piece(p.key)?.children[0], o = lift ? byPathIn(lift, p.path) : null
+      if (o) o.userData.part = { key: p.key, path: p.path }
+      return o ? [o] : []
+    }).filter((o, i, a) => a.indexOf(o) === i)
+    if (!os.length) { if (this.selected?.userData.part) this.select(null); return false }
+    const extra = os.slice(1)
+    if (os[0] !== this.selected) { this.extra = extra; this.select(os[0]); return true }
+    if (extra.length !== this.extra.length || extra.some((o, i) => o !== this.extra[i])) {
+      this.extra = extra
+      this.placeProxy(); this.updateBox(); this.draw(); this.onChange()
+    }
     return true
   }
+  /** What the gizmo moves: the selected one, and with it the other objects selected (Shift-click). */
+  private group() { return this.selected ? [this.selected, ...(this.selected.userData.part ? this.extra : [])] : [] }
+  private extra: THREE.Object3D[] = []
+  private extraBoxes: THREE.Box3Helper[] = []
+  private dragFroms: THREE.Matrix4[] = []
   /** The set piece or stand-in with this key selected (the gizmo on it), or none. */
   selectKey(key: string | null) {
     const o = key === null ? null : this.actors.children.find((c) => c.userData.key === key) ?? this.piece(key)
@@ -1133,6 +1154,7 @@ export class View3D {
     this.showFocus()
     r.render(this.overlay, this.camera)
     r.autoClear = true
+    this.onRendered()
   }
   /** The stand-ins' parts behind the sets (the scene's depth is in the buffer: farther than it), as a tint. */
   private drawGhosts() {
@@ -1509,6 +1531,7 @@ export class View3D {
   }
 
   select(o: THREE.Object3D | null) {
+    if (!o?.userData.part) this.extra = []
     this.selected = o
     if (o?.userData.part) { this.placeProxy(); this.gizmo.attach(this.proxy) } // (one object of a set: the gizmo on its middle)
     else if (o) this.gizmo.attach(o)
@@ -1548,11 +1571,12 @@ export class View3D {
   // one object of a set: the gizmo sits on a stand-in at the object's middle (a file's objects often have their origin
   // far from them: the room's middle), and what the stand-in does, the object does
   private proxy = new THREE.Object3D()
-  private proxyFrom: { p: THREE.Matrix4; o: THREE.Matrix4 } | null = null
+  private proxyFrom: { p: THREE.Matrix4; o: THREE.Matrix4[] } | null = null
   private placeProxy() {
     const o = this.selected
     if (!o) return
-    const b = new THREE.Box3().setFromObject(o)
+    const b = new THREE.Box3()
+    for (const g of this.group()) b.expandByObject(g)
     if (b.isEmpty()) o.getWorldPosition(this.proxy.position)
     else b.getCenter(this.proxy.position)
     this.proxy.quaternion.identity()
@@ -1560,20 +1584,32 @@ export class View3D {
   }
   /** The object where the gizmo's stand-in has taken it (as it moved and turned since the drag began). */
   private followProxy() {
-    const o = this.selected, f = this.proxyFrom
-    if (!o?.userData.part || !f || !o.parent) return
+    const f = this.proxyFrom
+    if (!this.selected?.userData.part || !f) return
     this.proxy.updateMatrixWorld()
-    const world = this.proxy.matrixWorld.clone().multiply(f.p.clone().invert()).multiply(f.o)
-    const keep = o.scale.clone()
-    o.parent.updateWorldMatrix(true, false)
-    o.parent.matrixWorld.clone().invert().multiply(world).decompose(o.position, o.quaternion, new THREE.Vector3())
-    o.scale.copy(keep)
-    o.updateMatrixWorld(true)
+    const delta = this.proxy.matrixWorld.clone().multiply(f.p.clone().invert())
+    this.group().forEach((o, i) => {
+      if (!o.parent || !f.o[i]) return
+      const world = delta.clone().multiply(f.o[i])
+      const keep = o.scale.clone()
+      o.parent.updateWorldMatrix(true, false)
+      o.parent.matrixWorld.clone().invert().multiply(world).decompose(o.position, o.quaternion, new THREE.Vector3())
+      o.scale.copy(keep)
+      o.updateMatrixWorld(true)
+    })
   }
   private updateBox() {
     const o = this.selected
     this.box.visible = !!o
     if (o) this.box.box.setFromObject(o)
+    const ex = o?.userData.part ? this.extra : []
+    while (this.extraBoxes.length < ex.length) {
+      const h = new THREE.Box3Helper(new THREE.Box3(), 0x3da5ff)
+      ;(h.material as THREE.Material).depthTest = false
+      this.overlay.add(h)
+      this.extraBoxes.push(h)
+    }
+    this.extraBoxes.forEach((h, i) => { h.visible = i < ex.length; if (h.visible) h.box.setFromObject(ex[i]) })
   }
 
   setHidden(o: THREE.Object3D, hidden: boolean) { o.visible = !hidden; this.updateBox(); this.draw(); this.onChange() }

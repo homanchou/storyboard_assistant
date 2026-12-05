@@ -13,7 +13,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Box, Brush, LocateFixed, Check, ChevronDown, ChevronRight, Eye, EyeOff, FilePlus2, Info, Layers, Lightbulb, LightbulbOff, ListTree,
   Loader2, Move3d, Crosshair, MoveHorizontal, Rotate3d, Save, Scaling, Video, X } from 'lucide-react'
 import { CameraControls, NO_MOVE, PADS, jogPad, stepPad, type CamMoves, type Jog, type Pad } from './camMoves'
-import { View3D, normStyle, toneSteps, DEFAULT_STYLE, type GizmoMode, type NavStyle, type SceneNode } from './view3d'
+import { View3D, normStyle, toneSteps, DEFAULT_STYLE, type GizmoMode, type NavStyle, type SceneNode, type ShotPose, type PartMove } from './view3d'
 import { borderIn, store, useSize, clamp } from './AssetWindow'
 import { alphaBox, isAnchor, sceneOf, shown, DEFAULT_DEPTH, type FrameDoc } from './doc'
 import { plant, planeOf, poseOf } from './cards'
@@ -133,6 +133,11 @@ export function shotOf(x: View3D, pieces: SetPiece[], w: number, h: number): Sho
 
 /** The live view under Storyboarding's drawing, for it to drive: Alt-drag in the frame moves the camera here (the view
  *  shows while it goes), the frame takes the new view at the end; and the view kept lined up with the drawing's. */
+/** The story camera's place as it moves (the story view tells, the admin view draws it), not only once it is saved. */
+export type StoryLink = { last: ShotPose | null; subs: Set<(p: ShotPose) => void> }
+export const storyLink = (): StoryLink => ({ last: null, subs: new Set() })
+const samePose = (a: ShotPose | null, b: ShotPose) => !!a && a.position.equals(b.position) && a.quaternion.equals(b.quaternion) && a.vfov === b.vfov
+
 export type SceneBus = {
   ready: () => boolean
   start: () => void
@@ -146,6 +151,7 @@ type Props = {
   under?: boolean
   focus?: boolean // (focus mode: Esc leaves it, the app's own key, so the view lets Esc by)
   bus?: React.MutableRefObject<SceneBus | null>
+  link?: StoryLink // (live) the story camera, live, from the story view to the admin view
   asset: Asset | null // (not live) the 3D asset on its own
   assets: Asset[]
   /** live: the frame whose scene this is (every change goes into it); else the asset on its own */
@@ -167,8 +173,9 @@ type Props = {
   panel?: boolean // (its panel shown: false when the other view's is)
   onActivate?: () => void // (a press in the view: its panel is the one shown)
   part?: Part | null // (live) one object of a set piece with the gizmo on it (the anvil of the forge)
-  onPickPart?: (p: Part | null) => void // (live) one object of a set piece clicked in the view
-  onMovePart?: (key: string, path: string, e: { pos: V3; quat: [number, number, number, number] }, name: string) => void // (live) it moved, in this frame
+  onPickPart?: (p: Part | null, add?: boolean) => void // (live) one object of a set piece clicked in the view (add: Shift-click, it joins the others or leaves them)
+  more?: Part[] // (live) the other objects selected with the part (Shift-click): the gizmo moves them all
+  onMovePart?: (moves: (PartMove & { name: string })[]) => void // (live) they moved, in this frame
   onHide?: (key: string, path: string, hidden: boolean) => void // (live) a set piece's object hidden or shown again (its edits, in the frame)
   onShowAll?: () => void // (live) every hidden object of the frame's sets shown again
   onSaveModel: (name: string, glb: ArrayBuffer) => Promise<void>
@@ -349,7 +356,17 @@ export default function SceneEditor(props: Props) {
     view3.setSize(view.current!.clientWidth, view.current!.clientHeight)
     view3.onChange = () => { tick((n) => n + 1); schedule() }
     view3.onPlaced = (key, pos, yaw, tilt) => cur.current.props.onPlace?.(key, pos, yaw, tilt)
-    view3.onPartMoved = (key, path, e) => cur.current.props.onMovePart?.(key, path, e, view3.objectName(key, path) ?? 'Object')
+    view3.onPartMoved = (ms) => cur.current.props.onMovePart?.(ms.map((m) => ({ ...m, name: view3.objectName(m.key, m.path) ?? 'Object' })))
+    const link = props.link
+    if (link && !admin) view3.onRendered = () => {
+      if (cur.current.state !== 'ready' || switching.current) return
+      const p = view3.pose()
+      if (samePose(link.last, p)) return
+      link.last = p
+      for (const f of link.subs) f(p)
+    }
+    const follow = (p: ShotPose) => { if (cur.current.state === 'ready') { view3.shotPose = p; view3.draw() } }
+    if (link && admin) link.subs.add(follow)
     let stop = false
     ;(async () => {
       try {
@@ -374,7 +391,7 @@ export default function SceneEditor(props: Props) {
       } catch (e) { if (!stop) { setError(`Could not open the model: ${(e as Error).message}`); setState('error') } }
     })()
     return () => {
-      stop = true; view3.dispose(); canvas.remove(); v.current = null
+      stop = true; link?.subs.delete(follow); view3.dispose(); canvas.remove(); v.current = null
     }
   }, []) // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -419,7 +436,7 @@ export default function SceneEditor(props: Props) {
     window.clearTimeout(lazy.current)
     if (props.under && !driving.current) lazy.current = window.setTimeout(syncScene, 400)
     else syncScene()
-  }, [live?.version, live?.doc, state, props.selected, props.under, props.part?.key, props.part?.path]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [live?.version, live?.doc, state, props.selected, props.under, props.part?.key, props.part?.path, props.more?.map((p) => p.key + '/' + p.path).join('|')]) // eslint-disable-line react-hooks/exhaustive-deps
   const syncScene = () => {
     const x = v.current, { live, selected } = cur.current.props
     if (!x || !live || cur.current.state !== 'ready') return
@@ -447,7 +464,7 @@ export default function SceneEditor(props: Props) {
       x.setActors(d.layers.flatMap((l) => (shown(l, d.layers) && (l.smart?.kind === 'char' || l.smart?.kind === 'prop') ? [{ key: l.id, obj: standIn(l.smart, pose), opacity: l.opacity }] : [])))
     }
     const part = cur.current.props.part
-    if (part && !selected) x.selectPart(part.key, part.path)
+    if (part && !selected) x.selectParts([part, ...(cur.current.props.more ?? [])])
     else x.selectKey(selected ?? null)
     tick((n) => n + 1)
   }
@@ -564,7 +581,8 @@ export default function SceneEditor(props: Props) {
         if (far) return
         const px = x0 - vr.left, py = y0 - vr.top, h = x.pickAt(px, py), { selected, part } = cur.current.props
         const other = h && (h.kind === 'actor' ? h.key !== selected : !part || h.key !== part.key || h.path !== part.path)
-        if (circling || other) pickIn(x, px, py, circling)
+        const add = e.shiftKey && h?.kind === 'part'
+        if (circling || other || add) pickIn(x, px, py, circling, e.shiftKey)
         else { x.toggleGizmo(); setGizmo(x.gizmoMode) }
       }
       window.addEventListener('pointermove', move)
@@ -623,7 +641,7 @@ export default function SceneEditor(props: Props) {
           const o = x.objectAt(x0 - r.left, y0 - r.top)
           if (o) { cur.current.props.onHide?.(o.key, o.path, true); cur.current.props.onStatus(`Hid “${o.name}” (Hidden shows it again)`) }
         }
-        else if (live) pickIn(x, x0 - r.left, y0 - r.top, !orbit && isOrbitPad(pad))
+        else if (live) pickIn(x, x0 - r.left, y0 - r.top, !orbit && isOrbitPad(pad), e.shiftKey)
         else {
           const o = x.pick(x0 - r.left, y0 - r.top)
           x.select(o)
@@ -641,8 +659,15 @@ export default function SceneEditor(props: Props) {
   }
   /** A click in the view: what is there gets the gizmo (a character, a prop, or one object of a set: the anvil, not the
    *  forge), and with Arc / Crane picked they circle the spot clicked. Empty space lets go. */
-  const pickIn = (x: View3D, px: number, py: number, circle: boolean) => {
+  const pickIn = (x: View3D, px: number, py: number, circle: boolean, add = false) => {
     const p = cur.current.props, h = x.pickAt(px, py)
+    if (add) { // (Shift-click: an object joins the selected ones, or leaves them; nothing else changes)
+      if (h?.kind === 'part') {
+        p.onPickPart?.({ key: h.key, path: h.path, name: h.name }, true)
+        p.onStatus(`${h.name}: Shift-click adds an object or takes it away again; the arrows move them all together (this frame only)`)
+      }
+      return
+    }
     if (circle) {
       const name = x.focusAt(px, py)
       p.onStatus(name ? `Arc and Crane circle “${name}”; its arrows move it (click empty space, or × on the button, for the middle of the frame)` : 'Arc and Crane circle what is in the middle of the frame')
@@ -650,7 +675,7 @@ export default function SceneEditor(props: Props) {
     if (!h) { p.onPickPart?.(null); p.onPick?.(null); return }
     if (h.kind === 'actor') { p.onPickPart?.(null); p.onPick?.(h.key); return }
     p.onPickPart?.({ key: h.key, path: h.path, name: h.name })
-    if (!circle) p.onStatus(`${h.name}: drag its arrows to move it, click its arrows (without dragging) for rings to turn it (this frame only). Esc lets go`)
+    if (!circle) p.onStatus(`${h.name}: drag its arrows to move it, click its arrows (without dragging) for rings to turn it (this frame only). Shift-click more objects to move them together. Esc lets go`)
   }
   // a drag on a move's button: fine, on the moves as they are (Arc and Crane around what is in the middle of the frame)
   const jogAt = useRef<{ m: CamMoves; at: THREE.Vector3 | null } | null>(null)
@@ -815,7 +840,9 @@ export default function SceneEditor(props: Props) {
               <EyeOff size={14} /> {hiding ? 'Hiding: click objects in the view' : 'Hide objects…'}</button>}
             {hiding && <p className="ed-hint sc-aim-hint">Click an object in the view to hide it in this frame; dragging still moves the camera. Click the button or Esc when done.</p>}
             {live && <p className="ed-hint">{sel && props.part && !props.selected
-              ? `${props.part.name} (in ${live.doc.layers.find((l) => l.id === props.part!.key)?.name ?? 'its set'}): drag its arrows in the view to move it, click its arrows (without dragging) for rings to turn it. It moves in this frame only (the bar under the view can do the other frames too). Esc lets go.`
+              ? props.more?.length
+                ? `${props.more.length + 1} objects (${[props.part, ...props.more].map((q) => q.name).join(', ')}): drag the arrows in the view to move them together, click the arrows (without dragging) for rings to turn them. Shift-click one to take it away or add another. They move in this frame only (the bar under the view can do the other frames too). Esc lets go.`
+                : `${props.part.name} (in ${live.doc.layers.find((l) => l.id === props.part!.key)?.name ?? 'its set'}): drag its arrows in the view to move it, click its arrows (without dragging) for rings to turn it. Shift-click more objects to move them together. It moves in this frame only (the bar under the view can do the other frames too). Esc lets go.`
               : sel
               ? `${live.doc.layers.find((l) => l.id === props.selected)?.name ?? 'It'}: drag its arrows in the view to move it (the up arrow lifts it; near the floor it lands on it), its rings to turn it (the green one: about the upright; the red and blue ones tip it over). Its layers go with it. Esc lets go.`
               : 'Click anything in the view to move or turn it: a character, a prop, or one object of a set (the whole set: its layer).'}</p>}
