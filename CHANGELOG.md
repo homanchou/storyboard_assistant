@@ -8,6 +8,7 @@ What changed in each release of Storyboard Assistant. The release build copies a
 
 - **Every move follows the camera's own direction.** Dolly goes along the lens and truck along the camera's sideways line, also after panning, tilting or arcing, and also with the mouse wheel and the Blender / Maya mouse moves. Before, dolly and truck slid off sideways after a few other moves.
 - **Two cameras.** The story camera is the one the timeline and exports use, one per frame, as before. The new admin camera is one camera for the whole project: it stays where you left it from frame to frame and never shows in the timeline. Tabs over the view switch between Story, Admin and Both (side by side, both live). The admin view shows the story camera as a camera shape with its view cone, moving live as the story camera moves.
+- **Blender / Maya orbit keeps its distance.** Middle-drag (Blender) or Alt + left-drag circles the picked object (the middle of the outlined ones), else what is in the middle of the frame, at the same distance all the way round; before, it turned around a point that could be far off, so the camera crept forwards and back. A middle-drag that starts on the gizmo orbits too, instead of doing nothing.
 
 ### 3D Scout: moving objects
 

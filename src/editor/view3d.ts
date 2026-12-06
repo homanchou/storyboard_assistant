@@ -895,6 +895,14 @@ export class View3D {
     this.orbitMemo = { key, t: now, o }
     return o
   }
+  /** What Maya's or Blender's tumble circles: the spot clicked for Arc / Crane, else the middle of what is picked (the
+   *  outlined objects, a set piece, a stand-in), else what is in the middle of the frame. */
+  tumblePoint(): THREE.Vector3 {
+    if (this.focus && isShown(this.focus.obj) && inScene(this.focus.obj)) return this.orbitPoint().at
+    const b = new THREE.Box3()
+    for (const g of this.group()) if (isShown(g) && inScene(g)) b.expandByObject(g)
+    return b.isEmpty() ? this.orbitPoint().at : b.getCenter(new THREE.Vector3())
+  }
   /** Arc (sideways) and crane (up or down) by these degrees around `at`: the whole camera turns around it, so what is
    *  there stays where it is in the frame. The moves keep their totals (the frame's move names); the rig's target moves
    *  so that they give this camera. The view never goes steeper than about 85°. */

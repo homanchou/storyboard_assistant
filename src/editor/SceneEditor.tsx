@@ -568,7 +568,8 @@ export default function SceneEditor(props: Props) {
     // (while hiding, a click hides what is under the gizmo too: the gizmo is left alone)
     // (with Arc / Crane picked, a click sets what they circle and a drag does them: over the gizmo too)
     const circling = cur.current.ctrl === 'buttons' && cur.current.camMode === 'Arc / Crane'
-    if (!cur.current.hiding && x.overGizmo(e.clientX - vr.left, e.clientY - vr.top)) {
+    // (a middle or right press over it moves the view, as anywhere else: the gizmo only takes the left button)
+    if (!cur.current.hiding && e.button === 0 && x.overGizmo(e.clientX - vr.left, e.clientY - vr.top)) {
       // the gizmo drags; a plain click on it that doesn't move swaps its arrows and its rings, or picks a character or
       // prop under it (a gizmo often sits over one: a set's at its origin, where a character may stand)
       if (e.button !== 0 || e.altKey || !live) return
@@ -607,6 +608,9 @@ export default function SceneEditor(props: Props) {
     const depth = x.rig.dist, reach = x.reach()
     // (Arc and Crane: around what is in the middle of the frame when the drag begins)
     const orbitAt = !orbit && isOrbitPad(pad) ? x.orbitPoint().at : null
+    // (Maya's or Blender's tumble: around what is picked, else what is in the middle of the frame, at the same distance
+    //  all the way round; the rig's own centre can be far off from it)
+    const tumbleAt = orbit === 'tumble' ? x.tumblePoint() : null
     const mouse = e.pointerType === 'mouse'
     const move = (ev: PointerEvent) => {
       if (ev.pointerId !== id) return
@@ -619,7 +623,11 @@ export default function SceneEditor(props: Props) {
       if (!moved && mouse && orbit !== 'pick') lockPointer(el)
       moved = true
       if (orbit) { // (each step capped too: never a sudden swing)
-        if (orbit !== 'pick') x.drag(orbit, clamp(dx, -40, 40), clamp(dy, -40, 40))
+        if (tumbleAt) {
+          const k = THREE.MathUtils.radToDeg(0.008)
+          x.orbitBy(-clamp(dx, -40, 40) * k, clamp(dy, -40, 40) * k, tumbleAt)
+          setMoves({ ...x.moves })
+        } else if (orbit !== 'pick') x.drag(orbit, clamp(dx, -40, 40), clamp(dy, -40, 40))
         return
       }
       const out = stepPad(pad, m, dx, dy, depth, reach, ev.shiftKey)
