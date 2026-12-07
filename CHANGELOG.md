@@ -2,7 +2,7 @@
 
 What changed in each release of Storyboard Assistant. The release build copies a version's section here into its GitHub release notes, so keep each bullet on one line (GitHub shows a line break as a break).
 
-## v0.1.4 (not released yet)
+## v0.1.4 (2026-12-06)
 
 ### 3D Scout: the camera
 
